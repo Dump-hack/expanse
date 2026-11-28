@@ -30,7 +30,7 @@ body:
     id: version
     attributes:
       label: Yonder version
-      placeholder: "1.0.12 (Settings → About)"
+      placeholder: "1.0.13 (Settings → About)"
     validations:
       required: true
   - type: input
