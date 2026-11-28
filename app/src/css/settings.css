@@ -43,7 +43,7 @@ nav h4 { margin: 14px 10px 4px; font-size: 11.5px; font-weight: 650; color: var(
 nav a { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 8px; color: var(--ink); font-weight: 500; }
 nav a:hover { background: var(--line); }
 nav a.active { background: var(--panel); box-shadow: var(--shadow); }
-.side-foot { margin-top: auto; padding: 14px 6px 2px; display: grid; gap: 10px; }
+.side-foot { padding: 14px 6px 2px; display: grid; gap: 10px; } /* top margin: 8px from the rule above, matching the logo's */
 .status { font-size: 12px; color: var(--ink-2); display: flex; gap: 8px; align-items: center; padding: 0 4px; }
 .status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
 .status.paused::before { background: var(--sun); }
