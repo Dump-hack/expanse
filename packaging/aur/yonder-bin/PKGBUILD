@@ -1,6 +1,6 @@
 # Maintainer: RMoura98 <https://github.com/RMoura98>
 pkgname=yonder-bin
-pkgver=1.0.12
+pkgver=1.0.13
 pkgrel=1
 pkgdesc="Free, open-source break reminder: 20-20-20 breaks, posture and blink reminders"
 arch=('x86_64')
@@ -17,7 +17,7 @@ options=('!strip' '!debug')
 source=("LICENSE::https://raw.githubusercontent.com/RMoura98/yonder/v${pkgver}/LICENSE")
 source_x86_64=("https://github.com/RMoura98/yonder/releases/download/v${pkgver}/Yonder_${pkgver}_amd64.deb")
 sha256sums=('b6e666b0bdeae772a73732a5d411aeff155aeea945654a8e80f17303e57f825b')
-sha256sums_x86_64=('3b28b6503b8178f130d5278b0898fc76926d416f26efb206709243cd20a36a7f')
+sha256sums_x86_64=('d7b3cca2c3df14ee76a0c8f864c5441adad06382b4557b8fff8d85ccfc714921')
 
 package() {
   # The .deb is an ar archive; makepkg (bsdtar) extracts it into $srcdir,

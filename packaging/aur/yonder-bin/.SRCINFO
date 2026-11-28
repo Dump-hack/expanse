@@ -1,6 +1,6 @@
 pkgbase = yonder-bin
 	pkgdesc = Free, open-source break reminder: 20-20-20 breaks, posture and blink reminders
-	pkgver = 1.0.12
+	pkgver = 1.0.13
 	pkgrel = 1
 	url = https://rmoura98.github.io/yonder/
 	arch = x86_64
@@ -16,9 +16,9 @@ pkgbase = yonder-bin
 	conflicts = yonder
 	options = !strip
 	options = !debug
-	source = LICENSE::https://raw.githubusercontent.com/RMoura98/yonder/v1.0.12/LICENSE
+	source = LICENSE::https://raw.githubusercontent.com/RMoura98/yonder/v1.0.13/LICENSE
 	sha256sums = b6e666b0bdeae772a73732a5d411aeff155aeea945654a8e80f17303e57f825b
-	source_x86_64 = https://github.com/RMoura98/yonder/releases/download/v1.0.12/Yonder_1.0.12_amd64.deb
-	sha256sums_x86_64 = 3b28b6503b8178f130d5278b0898fc76926d416f26efb206709243cd20a36a7f
+	source_x86_64 = https://github.com/RMoura98/yonder/releases/download/v1.0.13/Yonder_1.0.13_amd64.deb
+	sha256sums_x86_64 = d7b3cca2c3df14ee76a0c8f864c5441adad06382b4557b8fff8d85ccfc714921
 
 pkgname = yonder-bin
