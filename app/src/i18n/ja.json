@@ -233,7 +233,6 @@
   "Updates": "アップデート",
   "Yonder {v} is available": "Yonder {v} が利用可能です",
   "Download the new installer from the release page.": "リリースページから新しいインストーラをダウンロードしてください。",
-  "Installed with Homebrew? Run <code>brew upgrade --cask yonder</code>. Otherwise download the new .dmg.": "Homebrew でインストールした場合は <code>brew upgrade --cask yonder</code> を実行してください。そうでない場合は新しい .dmg をダウンロードしてください。",
   "Skip this version": "このバージョンをスキップ",
   "Download": "ダウンロード",
   "Check for updates automatically": "アップデートを自動で確認",
@@ -546,5 +545,12 @@
   "Already added": "追加済み",
   "Trackpad": "トラックパッド",
   "Haptic taps during breaks": "休憩中の触覚フィードバック",
-  "A soft tap when a break starts, a tick on its last 3 seconds and a double pulse at the end. Felt while your finger rests on the trackpad.": "休憩の開始時にやさしいタップ、最後の 3 秒間にティック、終了時にダブルパルス。指をトラックパッドに置いているときに感じられます。"
+  "A soft tap when a break starts, a tick on its last 3 seconds and a double pulse at the end. Felt while your finger rests on the trackpad.": "休憩の開始時にやさしいタップ、最後の 3 秒間にティック、終了時にダブルパルス。指をトラックパッドに置いているときに感じられます。",
+  "Yonder downloads it, installs it and restarts.": "Yonder がダウンロードしてインストールし、再起動します。",
+  "Update now": "今すぐアップデート",
+  "Update with <code>{cmd}</code>.": "<code>{cmd}</code> でアップデートしてください。",
+  "Downloading…": "ダウンロード中…",
+  "Downloading… {p}%": "ダウンロード中… {p}%",
+  "Couldn't update: {e}": "アップデートできませんでした: {e}",
+  "Installing…": "インストール中…"
 }

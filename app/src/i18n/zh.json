@@ -233,7 +233,6 @@
   "Updates": "更新",
   "Yonder {v} is available": "Yonder {v} 现已推出",
   "Download the new installer from the release page.": "请从发布页面下载新的安装程序。",
-  "Installed with Homebrew? Run <code>brew upgrade --cask yonder</code>. Otherwise download the new .dmg.": "通过 Homebrew 安装的？请运行 <code>brew upgrade --cask yonder</code>。否则请下载新的 .dmg。",
   "Skip this version": "跳过此版本",
   "Download": "下载",
   "Check for updates automatically": "自动检查更新",
@@ -546,5 +545,12 @@
   "Already added": "已添加",
   "Trackpad": "触控板",
   "Haptic taps during breaks": "休息时的触觉反馈",
-  "A soft tap when a break starts, a tick on its last 3 seconds and a double pulse at the end. Felt while your finger rests on the trackpad.": "休息开始时轻触一下，最后 3 秒每秒轻敲一下，结束时两次轻微脉冲。手指放在触控板上时才能感觉到。"
+  "A soft tap when a break starts, a tick on its last 3 seconds and a double pulse at the end. Felt while your finger rests on the trackpad.": "休息开始时轻触一下，最后 3 秒每秒轻敲一下，结束时两次轻微脉冲。手指放在触控板上时才能感觉到。",
+  "Yonder downloads it, installs it and restarts.": "Yonder 会下载、安装并重新启动。",
+  "Update now": "立即更新",
+  "Update with <code>{cmd}</code>.": "使用 <code>{cmd}</code> 更新。",
+  "Downloading…": "正在下载…",
+  "Downloading… {p}%": "正在下载… {p}%",
+  "Couldn't update: {e}": "无法更新：{e}",
+  "Installing…": "正在安装…"
 }

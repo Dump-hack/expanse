@@ -70,6 +70,7 @@
           <li><a href="#shortcuts">Keyboard shortcuts</a></li>
           <li><a href="#scripting">Scripting &amp; automation</a></li>
           <li><a href="#stats">Stats</a></li>
+          <li><a href="#updates">Updates</a></li>
           <li><a href="#restarts">Restarts &amp; backups</a></li>
           <li><a href="#logs">Logs &amp; troubleshooting</a></li>
         </ul>
@@ -426,6 +427,12 @@ xdg-open "yonder://break/5"
         <p>One square per day for the last 52 weeks, weeks running Monday to Sunday. Darker means a higher share of due breaks taken; an empty square is a day with no screen time. Hover a square for the date, breaks taken and skipped, and adherence. Month and weekday names follow the app language.</p>
         <h3>Export and reset</h3>
         <p>Stats are stored only on your machine, about a year of daily history in <code>stats.json</code>. Open <em>Settings → Stats</em> and use <strong>Export CSV</strong> (one row per day, ISO dates and seconds, for spreadsheets), <strong>Export Markdown</strong> (a readable journal table, newest first, in your language) or <strong>Export JSON</strong> (the raw file) to save a copy, or <strong>Reset</strong> to start fresh.</p>
+      </section>
+
+      <section class="doc-section" id="updates">
+        <h2>Updates</h2>
+        <p>Every few hours Yonder asks GitHub whether a newer version is out (turn it off in <em>Settings → About</em>; nothing else is sent). When one is, the tray menu and <em>Settings → About</em> say so.</p>
+        <p>If you installed Yonder with its Windows installer, the macOS <code>.dmg</code> or the AppImage, <strong>Update now</strong> downloads the new version, checks that it's signed with Yonder's update key, installs it and restarts. Installed with Homebrew, Scoop or Flatpak? Yonder shows the command to run instead (<code>brew upgrade --cask yonder</code>, <code>scoop update yonder</code>, <code>flatpak update</code>), so your package manager stays in charge. The MSI, the portable zip, apt, AUR and the <code>.deb</code>/<code>.rpm</code> packages get a link to the release page.</p>
       </section>
 
       <section class="doc-section" id="restarts">

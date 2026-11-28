@@ -1429,7 +1429,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                     std::thread::spawn(move || show_popover(&app, None));
                 }
                 "update" => {
-                    let url = state(app).update.lock().unwrap().as_ref().map(|u| u.url.clone());
+                    // in-app updates live in Settings → About; otherwise the release page
+                    let url = state(app).update.lock().unwrap().as_ref().filter(|u| !u.in_app).map(|u| u.url.clone());
                     match url {
                         Some(u) => platform::open_url(&u),
                         None => open_settings(app),
@@ -1564,6 +1565,49 @@ async fn skip_update(app: AppHandle, version: String) {
     *state(&app).update.lock().unwrap() = None;
     set_tray_update(&app, None);
     let _ = app.emit("update-status", Option::<UpdateInfo>::None);
+}
+
+/// Downloads the latest release through the Tauri updater (signature checked against
+/// the public key in tauri.conf.json), installs it and restarts into it. Progress goes
+/// to the settings window as "update-progress" `[downloaded, total]` (total may be null).
+/// Only offered when `UpdateInfo::in_app` is true.
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let fail = |what: &str, e: String| {
+        log_warn!("in-app update: {what} failed: {e}");
+        e
+    };
+    let update = app
+        .updater()
+        .map_err(|e| fail("setup", e.to_string()))?
+        .check()
+        .await
+        .map_err(|e| fail("check", e.to_string()))?
+        .ok_or_else(|| "You're already on the latest version.".to_string())?;
+    log_info!("in-app update: downloading v{}", update.version);
+    let mut done: u64 = 0;
+    let progress = app.clone();
+    let installing = app.clone();
+    update
+        .download_and_install(
+            move |chunk, total| {
+                done += chunk as u64;
+                let _ = progress.emit_to("settings", "update-progress", (done, total));
+            },
+            move || {
+                // On Windows the installer quits Yonder without RunEvent::Exit, so do the
+                // exit-time work now: keep today's stats and state, put the screen colours back.
+                evening_restore(&installing);
+                save_state(&installing);
+                let _ = installing.emit_to("settings", "update-installing", ());
+            },
+        )
+        .await
+        .map_err(|e| fail("download or install", e.to_string()))?;
+    // Windows: the installer has already taken over and quit Yonder; elsewhere restart now.
+    log_info!("in-app update: installed v{}, restarting", update.version);
+    app.restart();
 }
 
 // ------------------------------------------------------ screen recording permission
@@ -1960,6 +2004,7 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--background"])))
         .setup(|app| {
             let _ = STARTED_AT.set(engine::now_epoch());
@@ -2060,6 +2105,7 @@ pub fn run() {
             check_updates_now,
             get_update,
             skip_update,
+            install_update,
             app_version,
             open_logs_folder,
             screen_access,

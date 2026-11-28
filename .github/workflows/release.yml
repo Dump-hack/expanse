@@ -93,12 +93,30 @@ jobs:
             echo "APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID missing: signed but not notarized."
           fi
 
+      # In-app updates: sign the updater files (.sig) with TAURI_SIGNING_PRIVATE_KEY. Inert until that
+      # secret exists, and for pull requests from forks, which can't read it. latest.json is
+      # assembled by the checksums job, after Windows signing has replaced its installers.
+      - name: Updater files (only when the signing key is set)
+        shell: bash
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "No TAURI_SIGNING_PRIVATE_KEY: building without updater files."
+            exit 0
+          fi
+          node -e 'const fs=require("fs"),f="src-tauri/tauri.conf.json",c=JSON.parse(fs.readFileSync(f,"utf8"));c.bundle.createUpdaterArtifacts=true;fs.writeFileSync(f,JSON.stringify(c,null,2)+"\n")'
+          echo "UPDATER=true" >> "$GITHUB_ENV"
+
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: app
           args: ${{ matrix.args }}
+          includeUpdaterJson: false
           tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
           releaseName: ${{ startsWith(github.ref, 'refs/tags/') && format('Yonder {0}', github.ref_name) || '' }}
           releaseBody: "Download the installer for your platform below. Yonder is free and open source — if it helps you, consider [sponsoring](https://github.com/sponsors/RMoura98) ♥\n\n[Code signing policy](https://github.com/RMoura98/yonder/blob/main/CODE_SIGNING.md)"
@@ -155,6 +173,10 @@ jobs:
       - name: Rebuild the installers around the signed yonder.exe
         if: env.SIGN_WINDOWS == 'true'
         shell: pwsh
+        env:
+          # with updater files on, `tauri bundle` signs them too (re-signed after SignPath below)
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           $version = '${{ steps.winsign.outputs.version }}'
           $signed = '../signing/exe-signed/yonder.exe'
@@ -162,8 +184,9 @@ jobs:
           if ($sig.Status -ne 'Valid') { throw "yonder.exe from SignPath isn't validly signed: $($sig.Status) $($sig.StatusMessage)" }
           Copy-Item $signed src-tauri/target/release/yonder.exe -Force
           # `tauri bundle` reuses the compiled binary. --no-binary-patching keeps it byte-for-byte
-          # (patching would break the signature); only the Tauri updater plugin reads that patch,
-          # and Yonder doesn't use it.
+          # (patching would break the signature). The patch only tells the updater plugin which
+          # bundle it came from; without it the plugin asks latest.json for plain "windows-x86_64",
+          # which points at the NSIS installer.
           npx tauri bundle --bundles nsis,msi --no-binary-patching
           if ($LASTEXITCODE -ne 0) { throw "tauri bundle failed" }
           $sig = Get-AuthenticodeSignature src-tauri/target/release/yonder.exe
@@ -215,6 +238,25 @@ jobs:
           Copy-Item $msi src-tauri/target/release/bundle/msi/ -Force
           gh release upload $env:GITHUB_REF_NAME $setup $msi --clobber
 
+      # The .sig files tauri-action uploaded describe the unsigned installers; sign the signed ones.
+      - name: Updater signatures for the signed installers
+        if: env.SIGN_WINDOWS == 'true' && env.UPDATER == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $version = '${{ steps.winsign.outputs.version }}'
+          $files = "src-tauri/target/release/bundle/nsis/Yonder_${version}_x64-setup.exe",
+                   "src-tauri/target/release/bundle/msi/Yonder_${version}_x64_en-US.msi"
+          foreach ($f in $files) {
+            Remove-Item "$f.sig" -ErrorAction SilentlyContinue
+            npx tauri signer sign $f
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$f.sig")) { throw "couldn't sign $f for the updater" }
+          }
+          gh release upload $env:GITHUB_REF_NAME ($files | ForEach-Object { "$_.sig" }) --clobber
+
       # Runs after signing, so on signed releases the zip holds the signed yonder.exe.
       - name: Portable Windows zip
         if: matrix.platform == 'windows-latest'
@@ -259,7 +301,27 @@ jobs:
         run: |
           mkdir assets && cd assets
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" --skip-existing
-          rm -f SHA256SUMS.txt
+          rm -f SHA256SUMS.txt latest.json
           sha256sum * > ../SHA256SUMS.txt
           cat ../SHA256SUMS.txt
           gh release upload "$TAG" ../SHA256SUMS.txt -R "$GITHUB_REPOSITORY" --clobber
+
+      # In-app updates read releases/latest/download/latest.json. Built here, after every build job
+      # (Windows signing included), from the files and .sig signatures on the release; skipped when
+      # the release has no signatures (no TAURI_SIGNING_PRIVATE_KEY).
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+          path: repo
+
+      - name: Attach latest.json (in-app updates)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          rm -f assets/latest.json
+          node repo/.github/scripts/updater-manifest.mjs assets "$TAG" "$GITHUB_REPOSITORY" latest.json
+          if [ -f latest.json ]; then
+            cat latest.json
+            gh release upload "$TAG" latest.json -R "$GITHUB_REPOSITORY" --clobber
+          fi

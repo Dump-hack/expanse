@@ -1125,17 +1125,54 @@ function renderUpdate(u) {
   if (!u) return;
   $("#sideUpdate span").textContent = t("Yonder {v} is available", { v: "v" + u.version });
   $("#updTitle").textContent = t("Yonder {v} is available", { v: "v" + u.version });
-  // our own trusted markup (contains a <code> tag)
-  $("#updHint").innerHTML =
-    platform === "macos"
-      ? t("Installed with Homebrew? Run <code>brew upgrade --cask yonder</code>. Otherwise download the new .dmg.")
+  if (installingUpdate) return; // a download is running: leave its buttons and progress alone
+  const get = $("#updGet");
+  get.disabled = false;
+  $("#updSkip").disabled = false;
+  if (u.in_app) {
+    // installed by our own installer, .dmg or AppImage: download, install, restart
+    $("#updHint").textContent = t("Yonder downloads it, installs it and restarts.");
+    get.textContent = t("Update now");
+    get.onclick = () => installUpdate(u);
+  } else {
+    // a package manager owns this install: show its command (escaped into our own <code> markup)
+    $("#updHint").innerHTML = u.command
+      ? t("Update with <code>{cmd}</code>.", { cmd: esc(u.command) })
       : esc(t("Download the new installer from the release page."));
-  $("#updGet").onclick = () => invoke("open_url", { url: u.url });
+    get.textContent = t("Download");
+    get.onclick = () => invoke("open_url", { url: u.url });
+  }
   $("#updSkip").onclick = async () => {
     await invoke("skip_update", { version: u.version });
     $("#updStatus").textContent = t("Skipped v{v}. You'll hear about the next one.", { v: u.version });
   };
   $("#updStatus").textContent = t("Version {v} is available.", { v: u.version });
+}
+
+let installingUpdate = false;
+async function installUpdate(u) {
+  const get = $("#updGet"), skip = $("#updSkip"), check = $("#updCheck");
+  installingUpdate = true;
+  get.disabled = skip.disabled = check.disabled = true;
+  get.textContent = t("Downloading…");
+  const offProgress = await listen("update-progress", ([done, total]) => {
+    if (total) get.textContent = t("Downloading… {p}%", { p: Math.min(100, Math.floor((done * 100) / total)) });
+  });
+  // downloaded and verified: the installer runs, then Yonder restarts (install_update never returns)
+  const offInstalling = await listen("update-installing", () => (get.textContent = t("Installing…")));
+  try {
+    await invoke("install_update");
+  } catch (e) {
+    const msg = t("Couldn't update: {e}", { e });
+    toast(msg);
+    $("#updStatus").textContent = msg; // stays readable after the toast fades
+    installingUpdate = false;
+    get.disabled = skip.disabled = check.disabled = false;
+    get.textContent = t("Update now");
+  } finally {
+    offProgress?.();
+    offInstalling?.();
+  }
 }
 
 let updateListener; // attached once; renderUpdate always works on the current markup

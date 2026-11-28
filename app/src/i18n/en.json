@@ -233,7 +233,6 @@
   "Updates": "Updates",
   "Yonder {v} is available": "Yonder {v} is available",
   "Download the new installer from the release page.": "Download the new installer from the release page.",
-  "Installed with Homebrew? Run <code>brew upgrade --cask yonder</code>. Otherwise download the new .dmg.": "Installed with Homebrew? Run <code>brew upgrade --cask yonder</code>. Otherwise download the new .dmg.",
   "Skip this version": "Skip this version",
   "Download": "Download",
   "Check for updates automatically": "Check for updates automatically",
@@ -546,5 +545,12 @@
   "Already added": "Already added",
   "Trackpad": "Trackpad",
   "Haptic taps during breaks": "Haptic taps during breaks",
-  "A soft tap when a break starts, a tick on its last 3 seconds and a double pulse at the end. Felt while your finger rests on the trackpad.": "A soft tap when a break starts, a tick on its last 3 seconds and a double pulse at the end. Felt while your finger rests on the trackpad."
+  "A soft tap when a break starts, a tick on its last 3 seconds and a double pulse at the end. Felt while your finger rests on the trackpad.": "A soft tap when a break starts, a tick on its last 3 seconds and a double pulse at the end. Felt while your finger rests on the trackpad.",
+  "Yonder downloads it, installs it and restarts.": "Yonder downloads it, installs it and restarts.",
+  "Update now": "Update now",
+  "Update with <code>{cmd}</code>.": "Update with <code>{cmd}</code>.",
+  "Downloading…": "Downloading…",
+  "Downloading… {p}%": "Downloading… {p}%",
+  "Couldn't update: {e}": "Couldn't update: {e}",
+  "Installing…": "Installing…"
 }

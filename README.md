@@ -44,7 +44,7 @@ desktop into a calm break screen, and stays out of the way while you're in a cal
 - **Logs when you need them.** A small rotating log (about 1 MB) with an *Open logs folder* button and an optional detailed mode, so bug reports come with evidence. It never records what you type or see.
 - **Back up your settings.** Export everything (settings, custom sounds, break background) to one file from Settings → About and import it on another computer.
 - **Private by design.** No account, no telemetry. Settings and stats stay on your machine; the only network request is an optional update check against GitHub Releases (toggle in Settings → About).
-- **Update notifications.** A tray entry and a banner in Settings when a new version is out, with Homebrew instructions on macOS. Skip a version or turn checks off anytime.
+- **Updates in the app.** A tray entry and a banner in Settings when a new version is out. **Update now** downloads it, checks its signature, installs it and restarts (Windows installer, macOS .dmg, AppImage). Installed with Homebrew, Scoop or Flatpak? It shows the command instead. Skip a version or turn checks off anytime.
 - **Multiple monitors.** Every screen gets its own break overlay with its own blurred desktop, monitors plugged in or out mid-break are handled, and the heads-up shows up on the screen you're using, even with mixed display scaling.
 - **Lightweight.** Rust core + the system webview (Tauri 2). A few MB to download, near-zero CPU between breaks; windows only exist while they're on screen.
 

@@ -19,6 +19,13 @@
       "desktop": {
         "schemes": ["yonder"]
       }
+    },
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEFDODMxRTE2QUQ2NUY2M0UKUldRKzltV3RGaDZEckxzdlo3eFMvclpjaEVQd0ZyOE9WTlVmVzM4eE1NM1hDRmNaSVlYdDhPZkkK",
+      "endpoints": ["https://github.com/RMoura98/yonder/releases/latest/download/latest.json"],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   },
   "bundle": {
