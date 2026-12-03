@@ -20,7 +20,7 @@ use stats::Stats;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -870,7 +870,7 @@ fn register_shortcuts(app: &AppHandle) {
         let res = gs.on_shortcut(accel.trim(), move |app, _s, ev| {
             if ev.state == ShortcutState::Pressed {
                 log_debug!("shortcut pressed: {action}");
-                run_action(app, action, None);
+                dispatch_native(app, move |app| run_action(app, action, None));
             }
         });
         if let Err(e) = res {
@@ -957,6 +957,67 @@ fn run_action(app: &AppHandle, name: &str, arg: Option<i64>) {
 
 // ============================================================== scripting
 
+// Tauri holds its plugin-store mutex while delivering native events. A callback
+// that creates a webview inline re-enters the same mutex. Run these actions off
+// the event thread, in arrival order, after application setup has completed.
+type NativeTask = Box<dyn FnOnce() + Send>;
+struct NativeCallbacks(mpsc::Sender<NativeTask>);
+
+impl NativeCallbacks {
+    fn new() -> (Self, impl FnOnce() + Send) {
+        let (sender, receiver) = mpsc::channel::<NativeTask>();
+        (Self(sender), move || {
+            for task in receiver {
+                task();
+            }
+        })
+    }
+
+    fn submit(&self, task: impl FnOnce() + Send + 'static) {
+        if self.0.send(Box::new(task)).is_err() {
+            log_warn!("native action worker is unavailable");
+        }
+    }
+}
+
+fn dispatch_native(app: &AppHandle, action: impl FnOnce(&AppHandle) + Send + 'static) {
+    let handle = app.clone();
+    app.state::<NativeCallbacks>().submit(move || action(&handle));
+}
+
+#[cfg(test)]
+mod native_callback_tests {
+    use super::*;
+
+    #[test]
+    fn a_plugin_callback_can_return_before_its_actions_reenter_the_store() {
+        let (queue, process) = NativeCallbacks::new();
+        let worker = std::thread::spawn(process);
+        let (executed, results) = mpsc::channel();
+        let (returned, callback_done) = mpsc::channel();
+        let store = Arc::new(Mutex::new(()));
+        let callback = std::thread::spawn(move || {
+            let _guard = store.lock().unwrap();
+            for command in ["take_break", "pause"] {
+                let store = Arc::clone(&store);
+                let executed = executed.clone();
+                queue.submit(move || {
+                    let _webview_plugin_access = store.lock().unwrap();
+                    executed.send(command).unwrap();
+                });
+            }
+            // The simulated native callback still holds its plugin-store lock.
+            returned.send(()).unwrap();
+        });
+        let timeout = Duration::from_secs(2);
+        callback_done.recv_timeout(timeout).expect("callback must not block on window creation");
+        assert_eq!(results.recv_timeout(timeout).unwrap(), "take_break");
+        assert_eq!(results.recv_timeout(timeout).unwrap(), "pause");
+        callback.join().unwrap();
+        worker.join().unwrap();
+    }
+}
+
 /// Runs what a command line or a yonder-lan-sync:// link asked for; unknown input is only logged.
 fn run_commands(app: &AppHandle, source: &str, parsed: &cli::Parsed) {
     for bad in &parsed.ignored {
@@ -979,7 +1040,7 @@ fn run_links(app: &AppHandle, urls: Vec<String>) {
         }
         *last = Some((key, Instant::now()));
     }
-    run_commands(app, "link", &cli::parse_args(&urls));
+    dispatch_native(app, move |app| run_commands(app, "link", &cli::parse_args(&urls)));
 }
 
 // ================================================================== commands
@@ -1411,18 +1472,15 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             }
         })
         .on_menu_event(|app, ev| {
-            let id = ev.id().as_ref();
-            match id {
+            let id = ev.id().as_ref().to_owned();
+            dispatch_native(app, move |app| match id.as_str() {
                 "pause_30" => run_action(app, "pause", Some(30)),
                 "pause_60" => run_action(app, "pause", Some(60)),
                 "pause_120" => run_action(app, "pause", Some(120)),
                 "pause_forever" => run_action(app, "pause", None),
-                "show_status" => {
-                    let app = app.clone();
-                    std::thread::spawn(move || show_popover(&app, None));
-                }
+                "show_status" => show_popover(app, None),
                 other => run_action(app, other, None),
-            }
+            });
         })
         .build(app)?;
 
@@ -1834,17 +1892,19 @@ fn setup_deep_links(app: &AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let (native_callbacks, process_native_callbacks) = NativeCallbacks::new();
     tauri::Builder::default()
+        .manage(native_callbacks)
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             let parsed = cli::parse_args(args.get(1..).unwrap_or(&[]));
             if parsed.verbose {
                 logger::set_verbose(true);
             }
             if parsed.is_request() {
-                run_commands(app, "command-line", &parsed);
+                dispatch_native(app, move |app| run_commands(app, "command-line", &parsed));
             } else {
                 log_debug!("second launch without commands: opening settings");
-                open_settings(app);
+                dispatch_native(app, open_settings);
             }
         }))
         .plugin(tauri_plugin_deep_link::init())
@@ -1918,7 +1978,8 @@ pub fn run() {
             }
             setup_deep_links(&handle);
             spawn_ticker(handle.clone());
-            run_commands(&handle, "command-line", &parsed);
+            dispatch_native(&handle, move |app| run_commands(app, "command-line", &parsed));
+            std::thread::Builder::new().name("yonder-native-actions".into()).spawn(process_native_callbacks)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
