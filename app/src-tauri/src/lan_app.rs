@@ -357,15 +357,35 @@ impl Runtime {
         self.clock_anchor.1 + self.clock_anchor.0.elapsed().as_secs() as i64
     }
 
-    fn active_break_id(&self) -> Option<u64> {
-        if let Some(group) = &self.group {
-            group.engine.brk.as_ref()?;
-            group.break_id
+    fn break_control(&self, action: lan::BreakScreenAction) -> Option<lan::BreakScreenControl> {
+        let (host_epoch, break_id, revision) = if let Some(g) = &self.group {
+            g.engine.brk.as_ref()?;
+            (g.host_epoch, g.break_id?, g.revision)
         } else {
-            let update = self.replica.as_ref().filter(|_| self.active_client())?;
-            update.snapshot.brk.as_ref()?;
-            update.snapshot.break_id
+            let u = self.replica.as_ref().filter(|_| self.active_client())?;
+            u.snapshot.brk.as_ref()?;
+            (u.host_epoch, u.snapshot.break_id?, u.revision)
+        };
+        Some(lan::BreakScreenControl {
+            group_id: self.group_id.clone(),
+            host_epoch,
+            break_id,
+            revision,
+            action,
+        })
+    }
+
+    fn accepts_screen_control(&self, incoming: &lan::BreakScreenControl) -> bool {
+        if self.temporary.is_some() || !self.participating || (self.active_client() && !self.live()) {
+            return false;
         }
+        let Some(current) = self.break_control(incoming.action) else {
+            return false;
+        };
+        current.group_id == incoming.group_id
+            && current.host_epoch == incoming.host_epoch
+            && current.break_id == incoming.break_id
+            && current.revision.abs_diff(incoming.revision) <= STALE.as_secs()
     }
 
     fn live_peer(&self, expected: bool) -> Option<DeviceStatus> {
@@ -1136,7 +1156,9 @@ impl LanApp {
         action: lan::BreakScreenAction,
     ) -> Result<(), String> {
         let _presentation = self.presentation.lock().unwrap();
+        let session = self.network.session_id();
         let mut runtime = self.runtime.lock().unwrap();
+        let mut to_peer = None;
         if runtime.role == "standalone" || runtime.temporary.is_some() {
             let st = state(app);
             let core = st.core.lock().unwrap();
@@ -1154,8 +1176,9 @@ impl LanApp {
                 runtime.shown = None;
             }
         } else {
+            let current = runtime.break_control(action);
             let shown = runtime.shown.map(|(id, _)| id);
-            let actual = runtime.active_break_id().or(shown);
+            let actual = current.as_ref().map(|c| c.break_id).or(shown);
             if (actual.is_none() && action == lan::BreakScreenAction::LockScreen)
                 || (actual.is_some() && break_id.is_some_and(|id| Some(id) != actual))
             {
@@ -1165,10 +1188,25 @@ impl LanApp {
                 runtime.dismissed_break = actual;
                 runtime.shown = None;
             }
+            // The UI stays usable when offline. An unconfirmed/stale local break
+            // can be dismissed, but it cannot request any remote side effect.
+            if break_id == actual
+                && runtime.participating
+                && (!runtime.active_client() || runtime.live())
+            {
+                to_peer = session.zip(current);
+            }
         }
         drop(runtime);
+        // Queue the authenticated peer's request before locking this OS session.
+        // No network round trip is needed for either local escape or local lock.
+        let delivery = if let Some((session, command)) = to_peer {
+            self.network.send_break_screen(session, command)
+        } else {
+            Ok(())
+        };
         Self::apply_screen_control(app, action);
-        Ok(())
+        delivery
     }
 
     fn apply_screen_control(app: &AppHandle, action: lan::BreakScreenAction) {
@@ -1179,6 +1217,38 @@ impl LanApp {
                 super::end_break_windows(app, 0);
             }
         }
+    }
+
+    fn receive_screen_control(
+        &self,
+        app: &AppHandle,
+        session: uuid::Uuid,
+        received: Instant,
+        command: lan::BreakScreenControl,
+    ) {
+        let _presentation = self.presentation.lock().unwrap();
+        if received.elapsed() >= STALE || self.network.session_id() != Some(session) {
+            return;
+        }
+        let mut runtime = self.runtime.lock().unwrap();
+        if !runtime.accepts_screen_control(&command) {
+            return;
+        }
+        match command.action {
+            lan::BreakScreenAction::LockScreen => {
+                // Observe actual OS state at execution. An old activity heartbeat
+                // must not put an already locked/sleeping Mac back into the lock flow.
+                if !matches!(platform::sync_screen_state(), Some((false, false))) {
+                    return;
+                }
+            }
+            lan::BreakScreenAction::CloseOverlay => {
+                runtime.dismissed_break = Some(command.break_id);
+                runtime.shown = None;
+            }
+        }
+        drop(runtime);
+        Self::apply_screen_control(app, command.action);
     }
 
     pub fn active_reminder_ids(&self) -> Vec<u64> {
@@ -2481,7 +2551,13 @@ impl LanApp {
                     lan::LanEvent::Message { kind, payload, session, at } => {
                         sync.receive(&app, &kind, payload, SnapshotReceipt { session, at });
                     }
-                    lan::LanEvent::BreakScreen { .. } => {}
+                    lan::LanEvent::BreakScreen {
+                        session,
+                        at,
+                        control,
+                    } => {
+                        sync.receive_screen_control(&app, session, at, control);
+                    }
                 }
             }
             sync.request_asset();
@@ -2985,6 +3061,46 @@ mod tests {
         assert!(group.update_prebreak(&core.tick_group(Some(2), None, 121, 1)));
         assert!(core.e.brk.is_some());
         assert!(!group.prebreak_visible);
+    }
+
+    #[test]
+    fn screen_controls_apply_only_to_the_live_matching_group_break() {
+        let settings = Settings::default();
+        let mut core = Core::new(settings.clone(), Stats::default());
+        core.take_break_now(None);
+        let mut g = new_authority("group-a".into(), &settings);
+        g.host_epoch = 3;
+        g.revision = 35;
+        g.break_id = Some(7);
+        g.engine = core.e;
+        let mut runtime = Runtime::new();
+        runtime.role = "host".into();
+        runtime.group_id = g.group_id.clone();
+        runtime.group = Some(g);
+        let cmd = runtime
+            .break_control(lan::BreakScreenAction::LockScreen)
+            .unwrap();
+        assert!(runtime.accepts_screen_control(&cmd));
+        let mut stale = cmd.clone();
+        stale.break_id += 1;
+        assert!(!runtime.accepts_screen_control(&stale));
+        stale = cmd.clone();
+        stale.host_epoch -= 1;
+        assert!(!runtime.accepts_screen_control(&stale));
+        stale = cmd.clone();
+        stale.group_id = "other-group".into();
+        assert!(!runtime.accepts_screen_control(&stale));
+        stale = cmd.clone();
+        stale.revision = 5;
+        assert!(!runtime.accepts_screen_control(&stale));
+        runtime.participating = false;
+        assert!(!runtime.accepts_screen_control(&cmd));
+        runtime.participating = true;
+        runtime.temporary = Some(OfflineMode::Manual);
+        assert!(!runtime.accepts_screen_control(&cmd));
+        runtime.temporary = None;
+        runtime.group.as_mut().unwrap().engine.brk = None;
+        assert!(!runtime.accepts_screen_control(&cmd));
     }
 
     #[test]

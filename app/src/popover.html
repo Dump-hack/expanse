@@ -157,7 +157,8 @@
       $("#connection").hidden = !s.sync;
       $("#take").disabled = !!brk;
       $("#exitLocal").hidden = !brk || s.break_id == null;
-      $("#exitLocal").innerHTML = withIcon("close", t("Dismiss on this Mac only"));
+      const bothMacs = s.sync?.connection === "connected" && s.sync.devices === 2;
+      $("#exitLocal").innerHTML = withIcon("close", t(bothMacs ? "Dismiss overlays on both Macs" : "Dismiss on this Mac only"));
       $("#skip").disabled = s.skip_difficulty === "hardcore" || !!brk;
       $("#pause").innerHTML = paused ? withIcon("play_arrow", t("Resume")) : withIcon("pause", t("Pause"));
       if (paused) $("#pauseMenu").hidden = true;

@@ -217,6 +217,8 @@ function render(s) {
   breakId ??= s.break_id;
   const bothMacs = breakId != null && s.sync?.connection === "connected" && s.sync.devices === 2;
   $("end").querySelector(".lbl").textContent = t(bothMacs ? "End break on both Macs" : "End break");
+  $("lock").querySelector(".lbl").textContent = t(bothMacs ? "Lock both Macs" : "Lock screen");
+  $("exitLocal").querySelector(".lbl").textContent = t(bothMacs ? "Dismiss overlays on both Macs" : "Dismiss on this Mac only");
   $("exitLocal").hidden = breakId == null;
   setTime(b.total_secs - b.elapsed_secs);
   $("bar").style.transform = `scaleX(${Math.min(1, (b.elapsed_secs + 1) / b.total_secs)})`;
@@ -249,7 +251,7 @@ function render(s) {
   }
   if (settings.break_style === "gentle") {
     if (breakId != null) {
-      hint.textContent = t("Dismiss this overlay from the tray on this Mac.");
+      hint.textContent = t(bothMacs ? "Dismiss overlays on both Macs from the tray." : "Dismiss this overlay from the tray on this Mac.");
       return;
     }
     const acc = settings.shortcuts?.skip_break;
