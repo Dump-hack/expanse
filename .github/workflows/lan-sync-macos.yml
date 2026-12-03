@@ -1,0 +1,41 @@
+name: Yonder LAN Sync macOS
+
+on:
+  pull_request:
+    paths:
+      - "app/**"
+      - "install-dev-deps.sh"
+      - "build-macos.sh"
+      - ".github/workflows/lan-sync-macos.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository != 'RMoura98/yonder'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./install-dev-deps.sh
+      - name: Run desktop tests
+        shell: bash
+        run: |
+          source ./install-dev-deps.sh
+          yonder_configure_toolchain check
+          cargo test --locked --manifest-path app/src-tauri/Cargo.toml
+          node --test app/src/js/*.test.mjs
+      - name: Build unsigned application
+        run: ./build-macos.sh release
+      - name: Archive application
+        shell: bash
+        run: |
+          source ./install-dev-deps.sh
+          yonder_configure_toolchain check
+          bundle="app/src-tauri/target/macos-local/build/$YONDER_TARGET/release/bundle/macos/Yonder LAN Sync.app"
+          ditto -c -k --keepParent "$bundle" Yonder-LAN-Sync.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Yonder-LAN-Sync-macOS
+          path: Yonder-LAN-Sync.zip
