@@ -21,13 +21,11 @@ tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-deep-link = "2"
 tauri-plugin-notification = "2"
-tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 base64 = "0.22"
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
-ureq = { version = "2", default-features = false, features = ["tls"] }
 sys-locale = "0.3"
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]

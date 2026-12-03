@@ -552,5 +552,8 @@
   "Downloading…": "正在下载…",
   "Downloading… {p}%": "正在下载… {p}%",
   "Couldn't update: {e}": "无法更新：{e}",
-  "Installing…": "正在安装…"
+  "Installing…": "正在安装…",
+  "A local-network edition of Yonder, released under the MIT license.": "Yonder 的局域网协同版本，采用 MIT 许可。",
+  "Support upstream Yonder": "支持上游 Yonder",
+  "Built-in updates are disabled. To upgrade, replace Yonder LAN Sync with a newer build of this fork.": "本版已停用内置更新。升级时，请用此 Fork 的新构建替换 Yonder LAN Sync。"
 }

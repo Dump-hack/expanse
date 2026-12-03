@@ -1,5 +1,5 @@
-//! Scripting: turns command-line flags (`yonder --pause 30`) and `yonder://`
-//! links (`yonder://pause/30`) into the same actions the tray menu and the
+//! Scripting: turns command-line flags (`yonder --pause 30`) and `yonder-lan-sync://`
+//! links (`yonder-lan-sync://pause/30`) into the same actions the tray menu and the
 //! global shortcuts use. Pure parsing only; `lib.rs` runs the result.
 
 /// One validated command, ready for `run_action`.
@@ -36,6 +36,13 @@ struct Spec {
     range: Option<(i64, i64)>,
 }
 
+pub const LINK_SCHEME: &str = "yonder-lan-sync";
+
+fn link_path(url: &str) -> Option<&str> {
+    let (scheme, path) = url.trim().split_once(":/")?;
+    scheme.eq_ignore_ascii_case(LINK_SCHEME).then_some(path.trim_start_matches('/'))
+}
+
 const SPECS: &[Spec] = &[
     Spec { name: "break", action: "take_break", range: Some((1, 120)) },
     Spec { name: "end-break", action: "end_break", range: None },
@@ -70,13 +77,9 @@ fn build(name: &str, number: Option<&str>) -> Result<Command, String> {
     Ok(Command { action: spec.action, arg })
 }
 
-/// `yonder://pause/30`, `yonder://pause?minutes=30`, `yonder://break`.
+/// `yonder-lan-sync://pause/30`, `yonder-lan-sync://pause?minutes=30`, `yonder-lan-sync://break`.
 pub fn parse_url(url: &str) -> Result<Command, String> {
-    let url = url.trim();
-    let rest = match url.get(..8) {
-        Some(p) if p.eq_ignore_ascii_case("yonder:/") => url[8..].trim_start_matches('/'),
-        _ => return Err("not a yonder:// link".into()),
-    };
+    let rest = link_path(url).ok_or_else(|| "not a yonder-lan-sync:// link".to_string())?;
     let rest = rest.split('#').next().unwrap_or("");
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
     let mut segs = path.split('/').filter(|s| !s.is_empty());
@@ -102,7 +105,7 @@ pub fn parse_args<S: AsRef<str>>(args: &[S]) -> Parsed {
     while i < args.len() {
         let a = args[i].as_ref();
         i += 1;
-        if a.len() >= 8 && a.get(..8).map_or(false, |p| p.eq_ignore_ascii_case("yonder:/")) {
+        if link_path(a).is_some() {
             match parse_url(a) {
                 Ok(c) => out.commands.push(c),
                 Err(e) => out.ignored.push(format!("{a} ({e})")),
@@ -182,28 +185,36 @@ mod tests {
     }
 
     #[test]
+    fn scheme_matches_the_bundle_registration() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(conf["plugins"]["deep-link"]["desktop"]["schemes"], serde_json::json!([LINK_SCHEME]));
+        assert!(parse_args(&["yonder://break"]).commands.is_empty());
+    }
+
+    #[test]
     fn urls_map_to_actions() {
-        assert_eq!(parse_url("yonder://break"), Ok(cmd("take_break", None)));
-        assert_eq!(parse_url("yonder://break/5"), Ok(cmd("take_break", Some(5))));
-        assert_eq!(parse_url("yonder://pause/30/"), Ok(cmd("pause", Some(30))));
-        assert_eq!(parse_url("yonder://pause?minutes=45"), Ok(cmd("pause", Some(45))));
-        assert_eq!(parse_url("YONDER://Pause-Tomorrow"), Ok(cmd("pause_tomorrow", None)));
-        assert_eq!(parse_url("yonder:///resume"), Ok(cmd("resume", None)));
-        assert_eq!(parse_url("yonder://toggle_pause#x"), Ok(cmd("toggle_pause", None)));
-        assert_eq!(parse_url("yonder://focus/25"), Ok(cmd("start_focus", Some(25))));
+        assert_eq!(parse_url("yonder-lan-sync://break"), Ok(cmd("take_break", None)));
+        assert_eq!(parse_url("yonder-lan-sync://break/5"), Ok(cmd("take_break", Some(5))));
+        assert_eq!(parse_url("yonder-lan-sync://pause/30/"), Ok(cmd("pause", Some(30))));
+        assert_eq!(parse_url("yonder-lan-sync://pause?minutes=45"), Ok(cmd("pause", Some(45))));
+        assert_eq!(parse_url("YONDER-LAN-SYNC://Pause-Tomorrow"), Ok(cmd("pause_tomorrow", None)));
+        assert_eq!(parse_url("yonder-lan-sync:///resume"), Ok(cmd("resume", None)));
+        assert_eq!(parse_url("yonder-lan-sync://toggle_pause#x"), Ok(cmd("toggle_pause", None)));
+        assert_eq!(parse_url("yonder-lan-sync://focus/25"), Ok(cmd("start_focus", Some(25))));
     }
 
     #[test]
     fn rejects_bad_input() {
         for bad in [
-            "yonder://",
-            "yonder://nope",
-            "yonder://pause/abc",
-            "yonder://pause/0",
-            "yonder://pause/-5",
-            "yonder://pause/99999",
-            "yonder://skip/5",
-            "yonder://pause/1/2",
+            "yonder-lan-sync://",
+            "yonder-lan-sync://nope",
+            "yonder-lan-sync://pause/abc",
+            "yonder-lan-sync://pause/0",
+            "yonder-lan-sync://pause/-5",
+            "yonder-lan-sync://pause/99999",
+            "yonder-lan-sync://skip/5",
+            "yonder-lan-sync://pause/1/2",
+            "yonder://break",
             "https://example.com",
             "yonder",
         ] {
@@ -224,7 +235,7 @@ mod tests {
 
     #[test]
     fn mixes_urls_and_flags_and_keeps_background() {
-        let p = parse_args(&["C:\\Yonder\\yonder.exe", "--background", "--verbose", "yonder://break/2"]);
+        let p = parse_args(&["C:\\Yonder\\yonder.exe", "--background", "--verbose", "yonder-lan-sync://break/2"]);
         assert!(p.background && p.verbose);
         assert_eq!(p.commands, vec![cmd("take_break", Some(2))]);
         assert!(p.ignored.is_empty());

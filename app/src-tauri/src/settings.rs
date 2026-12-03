@@ -287,7 +287,7 @@ pub struct Settings {
     /// system | light | dark
     pub theme: String,
     pub onboarded: bool,
-    /// Ask GitHub for a newer release every few hours.
+    /// Legacy backup field. This fork has no built-in updater.
     pub check_updates: bool,
     /// Write debug-level detail to the log file (also `--verbose`).
     pub verbose_logging: bool,
@@ -360,7 +360,7 @@ impl Default for Settings {
             launch_at_login: true,
             theme: "system".into(),
             onboarded: false,
-            check_updates: true,
+            check_updates: false,
             verbose_logging: false,
             tray_countdown: true,
             tray_icon_countdown: false,

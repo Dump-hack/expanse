@@ -52,7 +52,7 @@ Tauri 的 `frontendDist` 直接指向 `app/src/`。HTML 定义页面结构，CSS
 | [platform.rs](../app/src-tauri/src/platform.rs) · [monitors.rs](../app/src-tauri/src/monitors.rs) · [wayland_idle.rs](../app/src-tauri/src/wayland_idle.rs) | 平台代码采集空闲、全屏、进程和屏幕信息，进程扫描使用 `sysinfo`。显示器的矩形匹配和坐标换算集中在几何模块，Wayland 空闲监听有单独实现。 |
 | [evening.rs](../app/src-tauri/src/evening.rs) · [gamma.rs](../app/src-tauri/src/gamma.rs) | 前者根据时间表和色温计算滤镜强度，后者通过各平台显示接口应用或恢复色彩曲线。 |
 | [media.rs](../app/src-tauri/src/media.rs) · [haptics.rs](../app/src-tauri/src/haptics.rs) | 媒体模块记录本次休息暂停了哪些播放器，结束时按记录恢复。触感模块在支持 Force Touch 的 Mac 上通过 AppKit 产生反馈。 |
-| [updates.rs](../app/src-tauri/src/updates.rs) | 用 `ureq` 向 GitHub Releases 查询版本，并根据安装渠道和更新清单确定更新方式。支持应用内更新的安装由 Tauri updater 下载并验证签名。 |
+| [上游基线的 updates.rs](https://github.com/RMoura98/yonder/blob/a25a10461323c104cb67564bc5f0a01db7c566f0/app/src-tauri/src/updates.rs) | 上游用 `ureq` 向 GitHub Releases 查询版本，并由 Tauri updater 下载、验签。Yonder LAN Sync 自用版已停用内置更新。 |
 
 三个桌面平台共用前端页面与计时引擎。系统 WebView 和原生接口随编译目标选择，部分功能还取决于桌面环境。[Rust 依赖清单](../app/src-tauri/Cargo.toml) · [依赖锁文件](../app/src-tauri/Cargo.lock)
 

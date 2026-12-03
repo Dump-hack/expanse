@@ -1118,86 +1118,12 @@ function renderState(s) {
   side.className = "status " + (s.phase === "paused" || s.phase === "offhours" ? "paused" : s.phase === "break" ? "break" : "");
 }
 
-// ---------------------------------------------------------------- updates
-function renderUpdate(u) {
-  $("#updateBanner").hidden = !u;
-  $("#sideUpdate").hidden = !u;
-  if (!u) return;
-  $("#sideUpdate span").textContent = t("Yonder {v} is available", { v: "v" + u.version });
-  $("#updTitle").textContent = t("Yonder {v} is available", { v: "v" + u.version });
-  if (installingUpdate) return; // a download is running: leave its buttons and progress alone
-  const get = $("#updGet");
-  get.disabled = false;
-  $("#updSkip").disabled = false;
-  if (u.in_app) {
-    // installed by our own installer, .dmg or AppImage: download, install, restart
-    $("#updHint").textContent = t("Yonder downloads it, installs it and restarts.");
-    get.textContent = t("Update now");
-    get.onclick = () => installUpdate(u);
-  } else {
-    // a package manager owns this install: show its command (escaped into our own <code> markup)
-    $("#updHint").innerHTML = u.command
-      ? t("Update with <code>{cmd}</code>.", { cmd: esc(u.command) })
-      : esc(t("Download the new installer from the release page."));
-    get.textContent = t("Download");
-    get.onclick = () => invoke("open_url", { url: u.url });
-  }
-  $("#updSkip").onclick = async () => {
-    await invoke("skip_update", { version: u.version });
-    $("#updStatus").textContent = t("Skipped v{v}. You'll hear about the next one.", { v: u.version });
-  };
-  $("#updStatus").textContent = t("Version {v} is available.", { v: u.version });
-}
-
-let installingUpdate = false;
-async function installUpdate(u) {
-  const get = $("#updGet"), skip = $("#updSkip"), check = $("#updCheck");
-  installingUpdate = true;
-  get.disabled = skip.disabled = check.disabled = true;
-  get.textContent = t("Downloading…");
-  const offProgress = await listen("update-progress", ([done, total]) => {
-    if (total) get.textContent = t("Downloading… {p}%", { p: Math.min(100, Math.floor((done * 100) / total)) });
-  });
-  // downloaded and verified: the installer runs, then Yonder restarts (install_update never returns)
-  const offInstalling = await listen("update-installing", () => (get.textContent = t("Installing…")));
-  try {
-    await invoke("install_update");
-  } catch (e) {
-    const msg = t("Couldn't update: {e}", { e });
-    toast(msg);
-    $("#updStatus").textContent = msg; // stays readable after the toast fades
-    installingUpdate = false;
-    get.disabled = skip.disabled = check.disabled = false;
-    get.textContent = t("Update now");
-  } finally {
-    offProgress?.();
-    offInstalling?.();
-  }
-}
-
-let updateListener; // attached once; renderUpdate always works on the current markup
-async function initUpdates() {
+// ------------------------------------------------------------------- about
+async function initAbout() {
   const version = await invoke("app_version");
-  $("#aboutVersion").textContent = `${t("Version {v}", { v: version })} · ${t("Look up. Look far. Get back to it.")}`;
+  $("#aboutVersion").textContent = t("Version {v}", { v: version });
   $("#sideVersion").textContent = t("Version {v}", { v: version });
-  renderUpdate(await invoke("get_update"));
-  if (!updateListener) updateListener = listen("update-status", (u) => renderUpdate(u));
   $("#openLogs").onclick = () => invoke("open_logs_folder");
-  $("#updCheck").onclick = async () => {
-    const btn = $("#updCheck");
-    btn.disabled = true;
-    $("#updStatus").textContent = t("Checking…");
-    try {
-      const u = await invoke("check_updates_now");
-      renderUpdate(u);
-      const time = new Date().toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
-      if (!u) $("#updStatus").textContent = t("You're on the latest version (checked {time}).", { time });
-    } catch (e) {
-      $("#updStatus").textContent = tr(String(e));
-    } finally {
-      btn.disabled = false;
-    }
-  };
 }
 
 // --------------------------------------------------------- window controls
@@ -1370,7 +1296,7 @@ function renderAll() {
   initShortcuts();
   initStats();
   initBackup();
-  initUpdates();
+  initAbout();
   initSetup();
   refreshVisibility();
   refreshSummaries();

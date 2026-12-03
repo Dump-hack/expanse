@@ -1,3 +1,13 @@
+## Yonder LAN Sync（macOS Fork）
+
+本仓库基于 Yonder 1.0.13 开发双 Mac 局域网协同版。macOS 本地构建先运行 `./install-dev-deps.sh`，再运行 `./build-macos.sh`，按菜单选择 dev 或 release。将输出的 `Yonder LAN Sync.app` 复制到「应用程序」即可与原版并存。自用 release 跳过 App 包签名和公证。
+
+Fork 的标识为 `io.github.dump-hack.yonder-lan-sync`，设置与数据位于 `~/Library/Application Support/io.github.dump-hack.yonder-lan-sync/`。首次运行会创建独立数据。自动化链接使用 `yonder-lan-sync://`，例如 `yonder-lan-sync://settings`。本版已停用内置更新，升级时用本 Fork 的新构建替换同名 App，保留原数据目录。
+
+以下是上游 Yonder 的介绍、公开下载渠道和 MIT 许可说明。Fork 的构建入口见根目录的[依赖脚本](install-dev-deps.sh)和[编译脚本](build-macos.sh)。
+
+---
+
 <p align="center">
   <img src="brand/logo.svg" width="112" alt="Yonder logo" />
 </p>

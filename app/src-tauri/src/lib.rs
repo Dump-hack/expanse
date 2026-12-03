@@ -10,12 +10,10 @@ mod monitors;
 mod platform;
 mod settings;
 mod stats;
-mod updates;
 mod wayland_idle;
 
 use engine::{Core, Effect, Snapshot};
 use logger::{log_debug, log_info, log_warn};
-use updates::UpdateInfo;
 use settings::{Reminder, Settings};
 use stats::Stats;
 
@@ -52,7 +50,6 @@ struct Paths {
 }
 
 struct TrayItems {
-    menu: Menu<Wry>,
     status: MenuItem<Wry>,
     skip: MenuItem<Wry>,
     /// "Start/Stop focus session"; the label follows the session state.
@@ -61,8 +58,6 @@ struct TrayItems {
     evening: MenuItem<Wry>,
     pause: Submenu<Wry>,
     resume: MenuItem<Wry>,
-    /// "Update available…" entry, inserted at the top only when there is one.
-    update: Option<(MenuItem<Wry>, PredefinedMenuItem<Wry>)>,
     /// Static items and their English source text, for re-labelling.
     labeled: Vec<(MenuItem<Wry>, &'static str)>,
 }
@@ -86,13 +81,11 @@ struct AppState {
     tray: Mutex<Option<TrayItems>>,
     /// (light taskbar, paused) the tray glyph was last drawn for
     tray_look: Mutex<Option<TrayLook>>,
-    /// Newer release found by the update checker (and not skipped).
-    update: Mutex<Option<UpdateInfo>>,
     /// Where the tray icon is (physical x, y, w, h), or the cursor, for placing the popover.
     popover_anchor: Mutex<Option<(f64, f64, f64, f64)>>,
     /// When the popover last closed, so the tray click that blurred it doesn't reopen it.
     popover_closed: Mutex<Option<Instant>>,
-    /// The last yonder:// link handled, to drop the duplicate some platforms deliver.
+    /// The last yonder-lan-sync:// link handled, to drop the duplicate some platforms deliver.
     last_link: Mutex<Option<(String, Instant)>>,
     /// Folder holding the log files.
     log_dir: PathBuf,
@@ -173,7 +166,7 @@ fn open_settings(app: &AppHandle) {
     #[cfg(not(target_os = "macos"))]
     let builder = builder.decorations(false).shadow(true);
     let _ = builder
-        .title("Yonder")
+        .title(&app.package_info().name)
         .inner_size(960.0, 680.0)
         .min_inner_size(780.0, 540.0)
         .center()
@@ -214,7 +207,7 @@ fn monitor_at(app: &AppHandle, pos: Option<(f64, f64)>) -> Option<tauri::Monitor
 
 fn floating_window(app: &AppHandle, label: &str, url: &str, w: f64, h: f64) -> Option<WebviewWindow> {
     WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
-        .title("Yonder")
+        .title(&app.package_info().name)
         .inner_size(w, h)
         .decorations(false)
         .transparent(true)
@@ -389,7 +382,7 @@ fn show_popover(app: &AppHandle, anchor: Option<(f64, f64, f64, f64)>) {
     let anchor = anchor.or_else(|| app.cursor_position().ok().map(|p| (p.x, p.y, 0.0, 0.0)));
     *state(app).popover_anchor.lock().unwrap() = anchor;
     let Ok(w) = WebviewWindowBuilder::new(app, "popover", WebviewUrl::App("popover.html".into()))
-        .title("Yonder")
+        .title(&app.package_info().name)
         .inner_size(POPOVER_W, 420.0)
         .decorations(false)
         .transparent(true)
@@ -485,12 +478,12 @@ fn notify_break(app: &AppHandle) {
     };
     if let Some(b) = brk {
         let body = break_notice_body(lang, &b.kind, b.total_secs);
-        let _ = app.notification().builder().title("Yonder").body(body).show();
+        let _ = app.notification().builder().title(&app.package_info().name).body(body).show();
     }
     if sound && app.get_webview_window("break-sound").is_none() {
         // closed with the other "break-" windows when the break ends
         let _ = WebviewWindowBuilder::new(app, "break-sound", WebviewUrl::App("sound.html".into()))
-            .title("Yonder sound")
+            .title(format!("{} sound", app.package_info().name))
             .focusable(false)
             .focused(false)
             .skip_taskbar(true)
@@ -596,7 +589,7 @@ fn open_break_window(app: &AppHandle, m: &tauri::Monitor, is_primary: bool, shot
     }
     let Ok(w) = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
         .focusable(!gentle)
-        .title("Yonder break")
+        .title(format!("{} break", app.package_info().name))
         .decorations(false)
         .transparent(true)
         .always_on_top(true)
@@ -755,7 +748,7 @@ fn apply(app: &AppHandle, fx: Vec<Effect>) {
             Effect::NotifyDue { kind, secs } => {
                 let lang = i18n::resolve(&state(app).core.lock().unwrap().settings.language);
                 let body = break_notice_body(lang, &kind, secs);
-                let _ = app.notification().builder().title("Yonder").body(body).show();
+                let _ = app.notification().builder().title(&app.package_info().name).body(body).show();
             }
             Effect::Haptic(cue) => haptics::play(app, cue),
             Effect::Lock => platform::lock_screen(),
@@ -837,7 +830,7 @@ fn update_tray(app: &AppHandle, snap: &Snapshot) {
             let _ = tray.set_icon_as_template(cfg!(target_os = "macos"));
         }
         drop(last);
-        let _ = tray.set_tooltip(Some(format!("Yonder — {}", menu_status(&snap.label))));
+        let _ = tray.set_tooltip(Some(format!("{} — {}", app.package_info().name, menu_status(&snap.label))));
         // Text next to the tray icon (macOS menu bar, some Linux panels; ignored on Windows).
         // Icon-only when the user turned the countdown off (the tooltip still has it).
         let show = st.core.lock().unwrap().settings.tray_countdown;
@@ -964,7 +957,7 @@ fn run_action(app: &AppHandle, name: &str, arg: Option<i64>) {
 
 // ============================================================== scripting
 
-/// Runs what a command line or a yonder:// link asked for; unknown input is only logged.
+/// Runs what a command line or a yonder-lan-sync:// link asked for; unknown input is only logged.
 fn run_commands(app: &AppHandle, source: &str, parsed: &cli::Parsed) {
     for bad in &parsed.ignored {
         log_warn!("ignored {source} command: {bad}");
@@ -975,7 +968,7 @@ fn run_commands(app: &AppHandle, source: &str, parsed: &cli::Parsed) {
     }
 }
 
-/// Handles `yonder://` links. The same link can arrive twice (arguments and an OS event).
+/// Handles `yonder-lan-sync://` links. The same link can arrive twice (arguments and an OS event).
 fn run_links(app: &AppHandle, urls: Vec<String>) {
     let key = urls.join(" ");
     {
@@ -1360,7 +1353,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     TrayIconBuilder::with_id("main")
         .icon(tray_icon(platform::taskbar_is_light(), false))
         .icon_as_template(cfg!(target_os = "macos"))
-        .tooltip("Yonder")
+        .tooltip(&app.package_info().name)
         .menu(&menu)
         // Left click opens the popover (right click keeps the menu); Linux hosts keep the menu.
         .show_menu_on_left_click(linux)
@@ -1428,14 +1421,6 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                     let app = app.clone();
                     std::thread::spawn(move || show_popover(&app, None));
                 }
-                "update" => {
-                    // in-app updates live in Settings → About; otherwise the release page
-                    let url = state(app).update.lock().unwrap().as_ref().filter(|u| !u.in_app).map(|u| u.url.clone());
-                    match url {
-                        Some(u) => platform::open_url(&u),
-                        None => open_settings(app),
-                    }
-                }
                 other => run_action(app, other, None),
             }
         })
@@ -1444,14 +1429,12 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let mut labeled = vec![take.clone(), skip.clone(), p30, p60, p120, ptomorrow, pforever, resume.clone(), settings_item.clone(), quit.clone()];
     labeled.push(show_status.clone());
     *state(app).tray.lock().unwrap() = Some(TrayItems {
-        menu,
         status,
         skip: skip.0,
         focus: focus.0,
         evening: evening.0,
         pause,
         resume: resume.0,
-        update: None,
         labeled,
     });
     Ok(())
@@ -1471,143 +1454,6 @@ fn relabel_tray(app: &AppHandle) {
     }
     let active = state(app).evening.lock().unwrap().active();
     relabel_evening(app, active, gamma::support().is_ok());
-    let update = state(app).update.lock().unwrap().clone();
-    set_tray_update(app, update.as_ref());
-}
-
-// ==================================================================== updates
-
-/// Shows (or clears) the "Update available" entry at the top of the tray menu.
-fn set_tray_update(app: &AppHandle, info: Option<&UpdateInfo>) {
-    let lang = ui_lang(app); // read before taking the tray lock
-    let st = state(app);
-    let mut guard = st.tray.lock().unwrap();
-    let Some(t) = guard.as_mut() else { return };
-    if let Some((item, sep)) = t.update.take() {
-        let _ = t.menu.remove(&item);
-        let _ = t.menu.remove(&sep);
-    }
-    if let Some(u) = info {
-        let label = i18n::tr(lang, "Update available: v{v}…", &[("v", &u.version)]);
-        if let (Ok(item), Ok(sep)) = (
-            MenuItem::with_id(app, "update", label, true, None::<&str>),
-            PredefinedMenuItem::separator(app),
-        ) {
-            let _ = t.menu.insert(&item, 0);
-            let _ = t.menu.insert(&sep, 1);
-            t.update = Some((item, sep));
-        }
-    }
-}
-
-/// Asks GitHub for a newer release. `manual` checks ignore a skipped version.
-fn check_for_updates(app: &AppHandle, manual: bool) -> Result<Option<UpdateInfo>, String> {
-    let current = app.package_info().version.to_string();
-    let found = match updates::fetch_latest(&current) {
-        Ok(f) => f,
-        Err(e) => {
-            log_warn!("update check failed ({}): {e}", if manual { "manual" } else { "automatic" });
-            return Err(e);
-        }
-    };
-    match &found {
-        Some(u) => log_info!("update check: v{} is available (running {current})", u.version),
-        None => log_info!("update check: up to date ({current})"),
-    }
-    let skipped = state(app).core.lock().unwrap().settings.skipped_update.clone();
-    let visible = found.filter(|u| manual || u.version != skipped);
-    let changed = {
-        let st = state(app);
-        let mut slot = st.update.lock().unwrap();
-        let changed = *slot != visible;
-        *slot = visible.clone();
-        changed
-    };
-    if changed {
-        set_tray_update(app, visible.as_ref());
-        let _ = app.emit("update-status", &visible);
-    }
-    Ok(visible)
-}
-
-fn spawn_update_checker(app: AppHandle) {
-    std::thread::spawn(move || {
-        // Give startup a moment, then check every 6 hours (when enabled).
-        std::thread::sleep(Duration::from_secs(20));
-        loop {
-            let enabled = state(&app).core.lock().unwrap().settings.check_updates;
-            if enabled {
-                let _ = check_for_updates(&app, false);
-            }
-            std::thread::sleep(Duration::from_secs(6 * 60 * 60));
-        }
-    });
-}
-
-#[tauri::command]
-async fn check_updates_now(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
-    check_for_updates(&app, true)
-}
-
-#[tauri::command]
-async fn get_update(app: AppHandle) -> Option<UpdateInfo> {
-    state(&app).update.lock().unwrap().clone()
-}
-
-#[tauri::command]
-async fn skip_update(app: AppHandle, version: String) {
-    {
-        let st = state(&app);
-        let mut core = st.core.lock().unwrap();
-        core.settings.skipped_update = version;
-        core.settings.save(&st.paths.settings);
-    }
-    *state(&app).update.lock().unwrap() = None;
-    set_tray_update(&app, None);
-    let _ = app.emit("update-status", Option::<UpdateInfo>::None);
-}
-
-/// Downloads the latest release through the Tauri updater (signature checked against
-/// the public key in tauri.conf.json), installs it and restarts into it. Progress goes
-/// to the settings window as "update-progress" `[downloaded, total]` (total may be null).
-/// Only offered when `UpdateInfo::in_app` is true.
-#[tauri::command]
-async fn install_update(app: AppHandle) -> Result<(), String> {
-    use tauri_plugin_updater::UpdaterExt;
-    let fail = |what: &str, e: String| {
-        log_warn!("in-app update: {what} failed: {e}");
-        e
-    };
-    let update = app
-        .updater()
-        .map_err(|e| fail("setup", e.to_string()))?
-        .check()
-        .await
-        .map_err(|e| fail("check", e.to_string()))?
-        .ok_or_else(|| "You're already on the latest version.".to_string())?;
-    log_info!("in-app update: downloading v{}", update.version);
-    let mut done: u64 = 0;
-    let progress = app.clone();
-    let installing = app.clone();
-    update
-        .download_and_install(
-            move |chunk, total| {
-                done += chunk as u64;
-                let _ = progress.emit_to("settings", "update-progress", (done, total));
-            },
-            move || {
-                // On Windows the installer quits Yonder without RunEvent::Exit, so do the
-                // exit-time work now: keep today's stats and state, put the screen colours back.
-                evening_restore(&installing);
-                save_state(&installing);
-                let _ = installing.emit_to("settings", "update-installing", ());
-            },
-        )
-        .await
-        .map_err(|e| fail("download or install", e.to_string()))?;
-    // Windows: the installer has already taken over and quit Yonder; elsewhere restart now.
-    log_info!("in-app update: installed v{}, restarting", update.version);
-    app.restart();
 }
 
 // ------------------------------------------------------ screen recording permission
@@ -1962,15 +1808,15 @@ fn log_startup(app: &AppHandle, s: &Settings, parsed: &cli::Parsed) {
     }
 }
 
-/// Registers the yonder:// scheme where the installer can't, and listens for OS link events.
+/// Registers the yonder-lan-sync:// scheme where the installer can't, and listens for OS link events.
 fn setup_deep_links(app: &AppHandle) {
     let links = app.deep_link();
     // AppImages aren't installed, so there is no package to register the scheme.
     #[cfg(target_os = "linux")]
     if std::env::var_os("APPIMAGE").is_some() {
-        match links.register("yonder") {
-            Ok(()) => log_debug!("registered the yonder:// scheme for this AppImage"),
-            Err(e) => log_warn!("couldn't register the yonder:// scheme: {e}"),
+        match links.register(cli::LINK_SCHEME) {
+            Ok(()) => log_debug!("registered the yonder-lan-sync:// scheme for this AppImage"),
+            Err(e) => log_warn!("couldn't register the yonder-lan-sync:// scheme: {e}"),
         }
     }
     let handle = app.clone();
@@ -2004,7 +1850,6 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--background"])))
         .setup(|app| {
             let _ = STARTED_AT.set(engine::now_epoch());
@@ -2048,7 +1893,6 @@ pub fn run() {
                 reminder_queue: Mutex::new(Vec::new()),
                 tray: Mutex::new(None),
                 tray_look: Mutex::new(None),
-                update: Mutex::new(None),
                 popover_anchor: Mutex::new(None),
                 popover_closed: Mutex::new(None),
                 last_link: Mutex::new(None),
@@ -2073,7 +1917,6 @@ pub fn run() {
                 open_settings(&handle);
             }
             setup_deep_links(&handle);
-            spawn_update_checker(handle.clone());
             spawn_ticker(handle.clone());
             run_commands(&handle, "command-line", &parsed);
             Ok(())
@@ -2102,10 +1945,6 @@ pub fn run() {
             fit_window,
             open_url,
             platform_name,
-            check_updates_now,
-            get_update,
-            skip_update,
-            install_update,
             app_version,
             open_logs_folder,
             screen_access,
