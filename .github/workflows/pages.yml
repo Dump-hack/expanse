@@ -25,7 +25,7 @@ jobs:
   # A release event runs on the tag, which the github-pages environment doesn't allow
   # to deploy. Instead of loosening that rule, re-run this workflow on main.
   redeploy-from-main:
-    if: github.event_name == 'release'
+    if: github.repository == 'RMoura98/yonder' && github.event_name == 'release'
     runs-on: ubuntu-latest
     steps:
       - name: Re-run the deploy on main (refreshes the APT repository)
@@ -34,7 +34,7 @@ jobs:
         run: gh workflow run pages.yml --repo "${{ github.repository }}" --ref main
 
   deploy:
-    if: github.event_name != 'release'
+    if: github.repository == 'RMoura98/yonder' && github.event_name != 'release'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

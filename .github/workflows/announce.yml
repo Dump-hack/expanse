@@ -27,7 +27,7 @@ permissions:
 jobs:
   announce:
     # Don't announce pre-releases automatically.
-    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    if: github.repository == 'RMoura98/yonder' && (github.event_name == 'workflow_dispatch' || !github.event.release.prerelease)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

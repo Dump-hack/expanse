@@ -16,6 +16,7 @@ permissions:
 
 jobs:
   aur:
+    if: github.repository == 'RMoura98/yonder'
     runs-on: ubuntu-latest
     env:
       AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}

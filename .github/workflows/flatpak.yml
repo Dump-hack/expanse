@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   bump:
-    if: ${{ github.event_name == 'release' || inputs.tag != '' }}
+    if: github.repository == 'RMoura98/yonder' && (github.event_name == 'release' || inputs.tag != '')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -62,7 +62,7 @@ jobs:
           git push origin HEAD:main || echo "::warning::Could not push to main (branch protection?); skipping."
 
   validate:
-    if: ${{ github.event_name != 'release' }}
+    if: github.repository == 'RMoura98/yonder' && github.event_name != 'release'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
