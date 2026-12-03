@@ -81,7 +81,7 @@ enum OfflineMode {
 #[derive(Clone, Copy)]
 enum OfflineChange {
     Enter(OfflineMode),
-    Return,
+    Return(OfflineMode),
 }
 
 #[derive(Clone, Copy)]
@@ -110,7 +110,8 @@ impl ClientStateLog {
         let recovering = std::mem::take(&mut self.gap_open) || (!first && offline.is_some() && gap >= STALE);
         match (first, offline, recovering) {
             (false, _, false) => None,
-            (_, Some(_), _) => Some("fresh_snapshot_waiting_for_return"),
+            (_, Some(OfflineMode::Manual), _) => Some("fresh_snapshot_waiting_for_return"),
+            (_, Some(OfflineMode::Disconnected), _) => Some("fresh_snapshot_for_automatic_return"),
             (_, None, true) => Some("snapshot_recovered"),
             _ => Some("first_fresh_snapshot"),
         }
@@ -966,6 +967,7 @@ impl LanApp {
     pub fn status(&self) -> Value {
         let status = self.network.status();
         let runtime = self.runtime.lock().unwrap();
+        let manual = runtime.temporary == Some(OfflineMode::Manual);
         let connection = runtime.connection(&status);
         let pending_name = status.pending.as_ref().map(|p| &p.name);
         let peer_name = status.peer.as_ref().map(|p| &p.name);
@@ -978,8 +980,8 @@ impl LanApp {
                 runtime.received.map(|receipt| engine::now_epoch() - receipt.at.elapsed().as_secs() as i64)
             } else { status.last_sync }, "online": status.online,
             "participating": runtime.participating, "temporary_standalone": runtime.temporary.is_some(),
-            "can_return": runtime.temporary.is_some_and(|mode|
-                runtime.can_return(mode, self.network.session_id(), Instant::now())),
+            "manual_temporary": manual,
+            "can_return": manual && runtime.can_return(OfflineMode::Manual, self.network.session_id(), Instant::now()),
             "error": runtime.error.as_ref().or(status.error.as_ref()), "protocol_version": lan::PROTOCOL_VERSION,
             "sequence": runtime.group.as_ref().and_then(|g| g.events.back()).map(|e| e.sequence)
                 .or_else(|| runtime.replica.as_ref().map(|u| u.sequence)),
@@ -1019,7 +1021,7 @@ impl LanApp {
                 self.runtime.lock().unwrap().participating = participating
             }
             Control::Temporary => self.change_temporary(app, OfflineChange::Enter(OfflineMode::Manual))?,
-            Control::Return => self.change_temporary(app, OfflineChange::Return)?,
+            Control::Return => self.change_temporary(app, OfflineChange::Return(OfflineMode::Manual))?,
             Control::Leave { restore_previous } => {
                 self.runtime.lock().unwrap().adopt_on_leave = !restore_previous;
                 let result = self.network.leave();
@@ -1055,8 +1057,7 @@ impl LanApp {
                 Some(OfflineMode::Manual),
                 runtime.active_client() && !(self.network.status().online && runtime.live()),
             ),
-            OfflineChange::Return => (None, runtime.temporary.is_some_and(|mode|
-                runtime.can_return(mode, self.network.session_id(), now))),
+            OfflineChange::Return(mode) => (None, runtime.can_return(mode, self.network.session_id(), now)),
         };
         let enable = target.is_some();
         #[cfg(debug_assertions)]
@@ -1115,7 +1116,8 @@ impl LanApp {
             let (event, reason) = match change {
                 OfflineChange::Enter(OfflineMode::Disconnected) => ("offline_fallback", "snapshot_timeout"),
                 OfflineChange::Enter(OfflineMode::Manual) => ("offline_fallback", "user_request"),
-                OfflineChange::Return => ("return_confirmed", "user_request"),
+                OfflineChange::Return(OfflineMode::Disconnected) => ("return_automatic", "accepted_authority"),
+                OfflineChange::Return(OfflineMode::Manual) => ("return_confirmed", "user_request"),
             };
             super::log_info!("{}", state_log_line(event, reason, runtime.snapshot_age(now), runtime.replica.as_ref()));
             if enable {
@@ -1787,6 +1789,21 @@ impl LanApp {
             // The six-second boundary has already been applied to the imported
             // cadence. Start counting local observations on the next tick.
             super::broadcast(app);
+            return true;
+        }
+        if runtime.temporary == Some(OfflineMode::Disconnected)
+            && runtime.can_return(OfflineMode::Disconnected, self.network.session_id(), now)
+        {
+            // Finish on the ticker thread so a local tick cannot present an offline
+            // effect after the restored authority has taken over.
+            drop(runtime);
+            if let Err(error) = self.change_temporary(app, OfflineChange::Return(OfflineMode::Disconnected)) {
+                let mut runtime = self.runtime.lock().unwrap();
+                if runtime.temporary == Some(OfflineMode::Disconnected) {
+                    runtime.error = Some(error);
+                    return false;
+                }
+            }
             return true;
         }
         if runtime.role == "standalone" {
@@ -2832,7 +2849,7 @@ mod tests {
         assert_eq!(log.fresh_snapshot(true, manual, STALE), Some("fresh_snapshot_waiting_for_return"));
         assert_eq!(log.fresh_snapshot(false, manual, Duration::from_secs(1)), None);
         let disconnected = Some(OfflineMode::Disconnected);
-        assert_eq!(log.fresh_snapshot(true, disconnected, STALE), Some("fresh_snapshot_waiting_for_return"));
+        assert_eq!(log.fresh_snapshot(true, disconnected, STALE), Some("fresh_snapshot_for_automatic_return"));
         assert_eq!(log.fresh_snapshot(false, disconnected, Duration::from_secs(1)), None);
         assert!(log.warning_due("fallback_failed", now));
         assert!(!log.warning_due("fallback_failed", now + Duration::from_secs(29)));
@@ -2920,7 +2937,7 @@ mod tests {
     }
 
     #[test]
-    fn offline_return_requires_current_snapshot_session_and_shared_settings() {
+    fn automatic_return_requires_current_snapshot_session_and_shared_settings() {
         let mut runtime = Runtime::new();
         runtime.role = "client".into();
         runtime.group_id = "test".into();

@@ -101,7 +101,7 @@
   "Reconnecting · not synced": "正在重连 · 未同步",
   "Offline standalone": "单机离线",
   "Local timer": "本机计时",
-  "Host timer available": "主机计时已就绪，可返回协同组",
+  "Host timer available": "主机计时已就绪，点「立即重连」恢复共享计时",
   "Waiting for the host timer": "正在等待主机计时状态",
   "Reconnecting in the background": "正在后台重连主机",
   "Offline · not synced": "离线 · 未同步",

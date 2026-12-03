@@ -31,7 +31,7 @@ function showError(message) {
 export function connectionText(s) {
   if (!s || s.role === "standalone") return "";
   const connection = s.temporary_standalone ? "temporary_standalone" : s.connection;
-  if (connection === "temporary_standalone") return t("Offline standalone");
+  if (connection === "temporary_standalone") return t(s.manual_temporary ? "Temporary standalone mode" : "Offline standalone");
   const label = t(CONNECTION[connection] || "Not synced");
   const devices = s.devices ?? (connection === "connected" ? 2 : 1);
   return t("{status} · {n}/2 devices", { status: label, n: devices });
@@ -66,7 +66,7 @@ function display(s) {
   $("syncGroup").hidden = standalone;
   let connection = standalone ? t("Standalone") : t(ROLE[s.role]) + " · " + connectionText(s);
   if (temporary) {
-    const recovery = s.can_return ? "Host timer available"
+    const recovery = s.manual_temporary && s.can_return ? "Host timer available"
       : s.online ? "Waiting for the host timer" : "Reconnecting in the background";
     connection += " · " + t(recovery);
   }
@@ -108,7 +108,7 @@ function display(s) {
   $("pendingPair").hidden = !host || !s.pending_peer;
   $("syncPendingPeer").textContent = peerName(s.pending_peer) || "";
   $("syncParticipating").checked = !!s.participating;
-  $("syncReconnectForm").hidden = standalone || (temporary && s.can_return);
+  $("syncReconnectForm").hidden = standalone;
   $("syncNetworkHeading").textContent = t(host ? "Host network interface" : "Reconnect to host");
   $("syncRetry").textContent = t(host ? "Apply address and port" : "Retry connection");
   $("syncRetryAddressRow").hidden = host;
@@ -119,8 +119,6 @@ function display(s) {
   if (!prev || prev.host_ip !== s.host_ip || !$("syncRetryIp").value) $("syncRetryIp").value = s.host_ip || "";
   if (!prev || prev.port !== s.port || !$("syncRetryPort").value) $("syncRetryPort").value = s.port || 17685;
   $("syncTemporary").hidden = !client || !["offline", "disconnected"].includes(s.connection) || temporary;
-  $("syncReturn").hidden = !client || !temporary;
-  $("syncReturn").disabled = !s.can_return;
   $("syncRevoke").hidden = !host || !s.peer_name;
   onChange(s, prev);
 }
@@ -209,6 +207,9 @@ export function bindDeviceSync() {
     const port = $("syncRetryPort").valueAsNumber;
     const request = { op: "reconnect", ip, port };
     if (host) return confirmAction("Apply address and port", t("Restart the group listener on this address and port?"), request);
+    if (current.manual_temporary && current.can_return && ip === current.host_ip && port === current.port) {
+      return confirmAction("Retry connection", t("Stop the temporary timer and resume the host's timer? Offline history stays separate."), { op: "return" });
+    }
     return control(request);
   };
   $("syncNewCode").onclick = () => control({ op: "pair_code" });
@@ -217,7 +218,6 @@ export function bindDeviceSync() {
   }
   $("syncRevoke").onclick = () => confirmAction("Revoke device", t("Revoke access for {name}?", { name: current.peer_name }), { op: "revoke" });
   $("syncTemporary").onclick = () => confirmAction("Use temporary standalone mode", t("Start a separate local timer until you choose to return to the group?"), { op: "temporary" });
-  $("syncReturn").onclick = () => confirmAction("Return to the group", t("Stop the temporary timer and resume the host's timer? Offline history stays separate."), { op: "return" });
   $("syncLeave").onclick = () => confirmAction("Leave group", t("Leave this sync group and return to single-device use?"), { op: "leave" }, true);
   $("syncParticipating").onchange = (e) => control({ op: "participate", participating: e.target.checked });
   $("syncCopyAddress").onclick = () => copy($("syncEndpoint").textContent);
