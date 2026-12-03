@@ -4,6 +4,7 @@ mod evening;
 mod gamma;
 mod haptics;
 mod i18n;
+#[cfg(debug_assertions)]
 mod logger;
 mod media;
 mod monitors;
@@ -13,7 +14,6 @@ mod stats;
 mod wayland_idle;
 
 use engine::{Core, Effect, Snapshot};
-use logger::{log_debug, log_info, log_warn};
 use settings::{Reminder, Settings};
 use stats::Stats;
 
@@ -30,6 +30,42 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
+
+macro_rules! log_info {
+    ($($arg:tt)*) => {{
+        #[cfg(debug_assertions)]
+        $crate::logger::info(&format!($($arg)*));
+    }};
+}
+
+macro_rules! log_warn {
+    ($($arg:tt)*) => {{
+        #[cfg(debug_assertions)]
+        $crate::logger::warn(&format!($($arg)*));
+    }};
+}
+
+macro_rules! log_debug {
+    ($($arg:tt)*) => {{
+        #[cfg(debug_assertions)]
+        if $crate::logger::verbose() {
+            $crate::logger::debug(&format!($($arg)*));
+        }
+    }};
+}
+
+macro_rules! log_debug_once {
+    ($key:literal, $($arg:tt)*) => {{
+        #[cfg(debug_assertions)]
+        if $crate::logger::verbose() {
+            $crate::logger::debug_once($key, &format!($($arg)*));
+        }
+    }};
+}
+
+pub(crate) use {log_debug_once, log_warn};
+#[cfg(target_os = "linux")]
+pub(crate) use log_info;
 
 struct Paths {
     settings: PathBuf,
@@ -88,6 +124,7 @@ struct AppState {
     /// The last yonder-lan-sync:// link handled, to drop the duplicate some platforms deliver.
     last_link: Mutex<Option<(String, Instant)>>,
     /// Folder holding the log files.
+    #[cfg(debug_assertions)]
     log_dir: PathBuf,
     /// macOS: what to restore when a focused break or the popover ends (see `remember_before_focus`).
     before_focus: Mutex<Option<BeforeFocus>>,
@@ -504,8 +541,14 @@ fn start_break_windows(app: &AppHandle) {
     }
     let mons = match app.available_monitors() {
         Ok(m) if !m.is_empty() => m,
-        Ok(_) => return log_warn!("no monitors reported for the break"),
-        Err(e) => return log_warn!("couldn't list monitors for the break: {e}"),
+        Ok(_) => {
+            log_warn!("no monitors reported for the break");
+            return;
+        }
+        Err(_error) => {
+            log_warn!("couldn't list monitors for the break: {_error}");
+            return;
+        }
     };
     let needs_shot = {
         let st = state(app);
@@ -725,6 +768,7 @@ fn apply(app: &AppHandle, fx: Vec<Effect>) {
                 close_window(app, "cursor");
             }
             Effect::StartBreak => {
+                #[cfg(debug_assertions)]
                 {
                     let st = state(app);
                     let c = st.core.lock().unwrap();
@@ -867,13 +911,14 @@ fn register_shortcuts(app: &AppHandle) {
         if accel.trim().is_empty() {
             return;
         }
-        let res = gs.on_shortcut(accel.trim(), move |app, _s, ev| {
+        let _result = gs.on_shortcut(accel.trim(), move |app, _s, ev| {
             if ev.state == ShortcutState::Pressed {
                 log_debug!("shortcut pressed: {action}");
                 dispatch_native(app, move |app| run_action(app, action, None));
             }
         });
-        if let Err(e) = res {
+        #[cfg(debug_assertions)]
+        if let Err(e) = _result {
             log_warn!("couldn't register shortcut '{}' for {action}: {e}", accel.trim());
         }
     };
@@ -886,9 +931,15 @@ fn register_shortcuts(app: &AppHandle) {
 // =================================================================== actions
 
 fn run_action(app: &AppHandle, name: &str, arg: Option<i64>) {
+    #[cfg(debug_assertions)]
     match name {
         "reminder_done" | "open_settings" | "test_prebreak" | "test_reminder" => log_debug!("action: {name}"),
-        _ => log_info!("action: {name}{}", arg.map(|a| format!(" {a}")).unwrap_or_default()),
+        "toggle_evening" | "evening_preview" | "lock" | "quit" => log_info!("action: {name}"),
+        "take_break" | "skip" | "skip_held" | "end_break" | "snooze" | "start_focus" | "stop_focus"
+        | "toggle_focus" | "start_now" | "pause" | "pause_tomorrow" | "resume" | "toggle_pause" | "reset_timer" => {
+            log_info!("action: {name}{}", arg.map(|a| format!(" {a}")).unwrap_or_default());
+        }
+        _ => log_debug!("ignored unknown local action"),
     }
     match name {
         "take_break" => with_core(app, |c| c.take_break_now(arg.map(|a| a as u32))),
@@ -1019,12 +1070,13 @@ mod native_callback_tests {
 }
 
 /// Runs what a command line or a yonder-lan-sync:// link asked for; unknown input is only logged.
-fn run_commands(app: &AppHandle, source: &str, parsed: &cli::Parsed) {
-    for bad in &parsed.ignored {
-        log_warn!("ignored {source} command: {bad}");
+fn run_commands(app: &AppHandle, _source: &str, parsed: &cli::Parsed) {
+    #[cfg(debug_assertions)]
+    if parsed.ignored_count != 0 {
+        log_warn!("ignored {_source} commands count={}", parsed.ignored_count);
     }
     for c in &parsed.commands {
-        log_info!("{source} command: {}{}", c.action, c.arg.map(|a| format!(" {a}")).unwrap_or_default());
+        log_info!("{_source} command: {}{}", c.action, c.arg.map(|a| format!(" {a}")).unwrap_or_default());
         run_action(app, c.action, c.arg);
     }
 }
@@ -1059,6 +1111,7 @@ async fn save_settings(app: AppHandle, settings: Settings) -> Result<(), String>
 /// Stores new settings and refreshes everything that depends on them.
 fn apply_settings(app: &AppHandle, settings: Settings) {
     let launch = settings.launch_at_login;
+    #[cfg(debug_assertions)]
     if settings.verbose_logging != state(app).core.lock().unwrap().settings.verbose_logging {
         log_info!("verbose logging {}", if settings.verbose_logging { "on" } else { "off" });
         logger::set_verbose(settings.verbose_logging || std::env::args().any(|a| a == "--verbose"));
@@ -1076,7 +1129,9 @@ fn apply_settings(app: &AppHandle, settings: Settings) {
     relabel_tray(app);
     let al = app.autolaunch();
     if launch != al.is_enabled().unwrap_or(false) {
-        if let Err(e) = if launch { al.enable() } else { al.disable() } {
+        let _result = if launch { al.enable() } else { al.disable() };
+        #[cfg(debug_assertions)]
+        if let Err(e) = _result {
             log_warn!("couldn't {} launch at login: {e}", if launch { "enable" } else { "disable" });
         }
     }
@@ -1223,8 +1278,8 @@ async fn import_settings(app: AppHandle, text: String) -> Result<Settings, Strin
     let mut b = b;
     match &b.css {
         Some(css) => {
-            if let Err(e) = settings::write_break_css(&st.paths.break_css, css) {
-                log_warn!("couldn't restore the break screen stylesheet ({e}); importing without it");
+            if let Err(_error) = settings::write_break_css(&st.paths.break_css, css) {
+                log_warn!("couldn't restore the break screen stylesheet ({_error}); importing without it");
                 settings::remove_break_css(&st.paths.break_css);
                 b.settings.break_css.clear();
             }
@@ -1539,7 +1594,9 @@ async fn request_screen_access(app: AppHandle, page: String, step: u8) {
     }
     let resume = Resume { page, step, at: engine::now_epoch() };
     if let Ok(json) = serde_json::to_string(&resume) {
-        if let Err(e) = std::fs::write(&st.paths.resume, json) {
+        let _result = std::fs::write(&st.paths.resume, json);
+        #[cfg(debug_assertions)]
+        if let Err(e) = _result {
             log_warn!("couldn't remember the settings screen: {e}");
         }
     }
@@ -1570,6 +1627,12 @@ async fn take_resume(app: AppHandle) -> Option<Resume> {
     (started - resume.at < 30 * 60).then_some(resume)
 }
 
+#[tauri::command]
+fn runtime_logging_available() -> bool {
+    cfg!(debug_assertions)
+}
+
+#[cfg(debug_assertions)]
 #[tauri::command]
 async fn open_logs_folder(app: AppHandle) {
     let dir = state(&app).log_dir.clone();
@@ -1607,6 +1670,7 @@ impl SmartHold {
     }
 
     /// English description for the log, including the app name.
+    #[cfg(debug_assertions)]
     fn log_text(&self) -> String {
         self.text("en")
     }
@@ -1677,6 +1741,7 @@ fn spawn_ticker(app: AppHandle) {
     std::thread::spawn(move || {
         let mut scanner = platform::ProcessScanner::new();
         let mut cache: Option<(SmartHold, bool)> = None;
+        #[cfg(debug_assertions)]
         let mut last_hold: Option<(SmartHold, bool)> = None;
         let mut frame: u64 = 0;
         loop {
@@ -1690,6 +1755,7 @@ fn spawn_ticker(app: AppHandle) {
             } else {
                 smart_reason(&settings, &mut scanner, frame, &mut cache)
             };
+            #[cfg(debug_assertions)]
             if hold != last_hold {
                 match &hold {
                     Some((h, _)) => log_info!("smart pause on: {}", h.log_text()),
@@ -1766,16 +1832,21 @@ fn evening_tick(app: &AppHandle) {
                 let _ = std::fs::write(&st.paths.evening_marker, b"1");
                 log_debug!("evening filter {:.0}%", c.strength() * 100.0);
             }
-            Err(e) => {
+            Err(_error) => {
                 c.apply_failed();
-                static WARNED: AtomicBool = AtomicBool::new(false);
-                if !WARNED.swap(true, Ordering::Relaxed) {
-                    log_warn!("evening filter couldn't be applied: {e}");
+                #[cfg(debug_assertions)]
+                {
+                    static WARNED: AtomicBool = AtomicBool::new(false);
+                    if !WARNED.swap(true, Ordering::Relaxed) {
+                        log_warn!("evening filter couldn't be applied: {_error}");
+                    }
                 }
             }
         },
         evening::Step::Reset => {
-            if let Err(e) = gamma::reset() {
+            let _result = gamma::reset();
+            #[cfg(debug_assertions)]
+            if let Err(e) = _result {
                 log_warn!("evening filter couldn't be removed: {e}");
             }
             let _ = std::fs::remove_file(&st.paths.evening_marker);
@@ -1809,10 +1880,13 @@ fn evening_startup(app: &AppHandle) {
     let marker = st.paths.evening_marker.exists();
     let enabled = st.core.lock().unwrap().settings.evening.enabled;
     if (marker || enabled) && gamma::support().is_ok() {
+        #[cfg(debug_assertions)]
         if marker {
             log_info!("evening filter was left on by a previous run; resetting the display");
         }
-        if let Err(e) = gamma::reset() {
+        let _result = gamma::reset();
+        #[cfg(debug_assertions)]
+        if let Err(e) = _result {
             log_warn!("couldn't reset the display on start: {e}");
         }
     }
@@ -1824,7 +1898,9 @@ fn evening_restore(app: &AppHandle) {
     let st = state(app);
     let was_on = st.evening.lock().unwrap().applied().is_some() || st.paths.evening_marker.exists();
     if was_on {
-        if let Err(e) = gamma::reset() {
+        let _result = gamma::reset();
+        #[cfg(debug_assertions)]
+        if let Err(e) = _result {
             log_warn!("couldn't restore the display on quit: {e}");
         }
         st.evening.lock().unwrap().mark_reset();
@@ -1835,12 +1911,14 @@ fn evening_restore(app: &AppHandle) {
 
 // ======================================================================= run
 
+#[cfg(debug_assertions)]
 fn log_startup(app: &AppHandle, s: &Settings, parsed: &cli::Parsed) {
     let os = sysinfo::System::long_os_version().unwrap_or_else(|| std::env::consts::OS.into());
     log_info!(
-        "Yonder {} starting on {os} ({}), language {}",
+        "Yonder {} starting on {os} ({}) pid={}, language {}",
         app.package_info().version,
         std::env::consts::ARCH,
+        std::process::id(),
         i18n::resolve(&s.language)
     );
     #[cfg(target_os = "linux")]
@@ -1874,7 +1952,7 @@ fn setup_deep_links(app: &AppHandle) {
     if std::env::var_os("APPIMAGE").is_some() {
         match links.register(cli::LINK_SCHEME) {
             Ok(()) => log_debug!("registered the yonder-lan-sync:// scheme for this AppImage"),
-            Err(e) => log_warn!("couldn't register the yonder-lan-sync:// scheme: {e}"),
+            Err(_error) => log_warn!("couldn't register the yonder-lan-sync:// scheme: {_error}"),
         }
     }
     let handle = app.clone();
@@ -1886,7 +1964,7 @@ fn setup_deep_links(app: &AppHandle) {
     match links.get_current() {
         Ok(Some(urls)) => run_links(app, urls.iter().map(|u| u.to_string()).collect()),
         Ok(None) => {}
-        Err(e) => log_warn!("couldn't read the launch link: {e}"),
+        Err(_error) => log_warn!("couldn't read the launch link: {_error}"),
     }
 }
 
@@ -1897,6 +1975,7 @@ pub fn run() {
         .manage(native_callbacks)
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             let parsed = cli::parse_args(args.get(1..).unwrap_or(&[]));
+            #[cfg(debug_assertions)]
             if parsed.verbose {
                 logger::set_verbose(true);
             }
@@ -1929,14 +2008,21 @@ pub fn run() {
                 screen_asked: data.join("screen-asked"),
                 evening_marker: data.join("evening-active"),
             };
-            let log_dir = app.path().app_log_dir()?;
-            logger::init(log_dir.clone());
-            logger::install_panic_hook();
+            #[cfg(debug_assertions)]
+            let log_dir = {
+                let dir = app.path().app_log_dir()?;
+                logger::init(dir.clone());
+                logger::install_panic_hook();
+                dir
+            };
             let args: Vec<String> = std::env::args().collect();
             let parsed = cli::parse_args(args.get(1..).unwrap_or(&[]));
             let settings = Settings::load(&paths.settings);
-            logger::set_verbose(parsed.verbose || settings.verbose_logging);
-            log_startup(app.handle(), &settings, &parsed);
+            #[cfg(debug_assertions)]
+            {
+                logger::set_verbose(parsed.verbose || settings.verbose_logging);
+                log_startup(app.handle(), &settings, &parsed);
+            }
             let stats = Stats::load(&paths.stats);
             let first_run = !settings.onboarded;
             let launch = settings.launch_at_login;
@@ -1956,6 +2042,7 @@ pub fn run() {
                 popover_anchor: Mutex::new(None),
                 popover_closed: Mutex::new(None),
                 last_link: Mutex::new(None),
+                #[cfg(debug_assertions)]
                 log_dir,
                 before_focus: Mutex::new(None),
             });
@@ -1968,7 +2055,9 @@ pub fn run() {
             evening_startup(&handle);
             register_shortcuts(&handle);
             if first_run && launch {
-                if let Err(e) = handle.autolaunch().enable() {
+                let _result = handle.autolaunch().enable();
+                #[cfg(debug_assertions)]
+                if let Err(e) = _result {
                     log_warn!("couldn't enable launch at login: {e}");
                 }
             }
@@ -2007,6 +2096,8 @@ pub fn run() {
             open_url,
             platform_name,
             app_version,
+            runtime_logging_available,
+            #[cfg(debug_assertions)]
             open_logs_folder,
             screen_access,
             request_screen_access,

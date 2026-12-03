@@ -58,7 +58,6 @@ pub use linux::idle_ms;
 #[cfg(target_os = "linux")]
 mod linux {
     use super::{IdleTracker, TIMEOUT};
-    use crate::logger;
     use std::sync::atomic::{AtomicU8, Ordering};
     use std::sync::{Arc, Mutex, Once};
     use std::time::Instant;
@@ -90,8 +89,8 @@ mod linux {
             let spawned = std::thread::Builder::new()
                 .name("wayland-idle".into())
                 .spawn(|| {
-                    if let Err(e) = run() {
-                        logger::info(&format!("wayland idle detection unavailable: {e}"));
+                    if let Err(_error) = run() {
+                        crate::log_info!("wayland idle detection unavailable: {_error}");
                     }
                     STATUS.store(UNAVAILABLE, Ordering::Release);
                 });
@@ -138,7 +137,7 @@ mod linux {
         let mut state = State { tracker };
         queue.roundtrip(&mut state).map_err(|e| format!("roundtrip: {e}"))?;
         STATUS.store(READY, Ordering::Release);
-        logger::info("wayland idle detection: using ext-idle-notify-v1");
+        crate::log_info!("wayland idle detection: using ext-idle-notify-v1");
 
         loop {
             queue

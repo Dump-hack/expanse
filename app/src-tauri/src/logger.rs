@@ -1,4 +1,4 @@
-//! A small rotating log file for bug reports. Written to the app's log folder
+//! A small rotating log file for debug builds. Written to the app's log folder
 //! (see `init`), `yonder.log` plus up to two older files, about 1 MB in total.
 //! Info level by default; debug level with `--verbose` or the setting.
 //! Nothing personal is logged: only app/process names and Yonder's own events.
@@ -71,7 +71,7 @@ fn write(level: &str, msg: &str) {
     // One line per event: keep multi-line messages (panics, errors) on one line.
     let line = format!(
         "{} {level:<5} {}\n",
-        chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"),
+        chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f %:z"),
         msg.replace(['\r', '\n'], " | ")
     );
     if sink.size + line.len() as u64 > MAX_BYTES {
@@ -110,7 +110,7 @@ pub fn debug_once(key: &'static str, msg: &str) {
     }
 }
 
-/// Log panics too (a release build aborts right after the hook returns).
+/// Also record panics in the debug log.
 pub fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -118,17 +118,6 @@ pub fn install_panic_hook() {
         previous(info);
     }));
 }
-
-macro_rules! log_info {
-    ($($arg:tt)*) => { $crate::logger::info(&format!($($arg)*)) };
-}
-macro_rules! log_warn {
-    ($($arg:tt)*) => { $crate::logger::warn(&format!($($arg)*)) };
-}
-macro_rules! log_debug {
-    ($($arg:tt)*) => { if $crate::logger::verbose() { $crate::logger::debug(&format!($($arg)*)) } };
-}
-pub(crate) use {log_debug, log_info, log_warn};
 
 #[cfg(test)]
 mod tests {

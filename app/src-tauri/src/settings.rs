@@ -374,13 +374,14 @@ impl Default for Settings {
 impl Settings {
     pub fn load(path: &PathBuf) -> Self {
         let mut s: Settings = match std::fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
-                crate::logger::warn(&format!("settings.json is not valid ({e}); using defaults"));
+            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|_error| {
+                crate::log_warn!("settings.json is not valid ({_error}); using defaults");
                 Settings::default()
             }),
-            Err(e) => {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    crate::logger::warn(&format!("couldn't read settings.json ({e}); using defaults"));
+            Err(_error) => {
+                #[cfg(debug_assertions)]
+                if _error.kind() != std::io::ErrorKind::NotFound {
+                    crate::log_warn!("couldn't read settings.json ({_error}); using defaults");
                 }
                 Settings::default()
             }

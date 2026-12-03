@@ -27,8 +27,8 @@ pub fn today_key() -> String {
 impl Stats {
     pub fn load(path: &PathBuf) -> Self {
         match std::fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
-                crate::logger::warn(&format!("stats.json is not valid ({e}); starting with empty stats"));
+            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|_error| {
+                crate::log_warn!("stats.json is not valid ({_error}); starting with empty stats");
                 Stats::default()
             }),
             Err(_) => Stats::default(),

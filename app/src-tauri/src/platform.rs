@@ -274,8 +274,9 @@ fn dnd_raw() -> bool {
             &mut size,
         )
     };
+    #[cfg(debug_assertions)]
     if status != 0 {
-        crate::logger::debug_once("dnd-wnf", &format!("Do Not Disturb: WNF query failed (status {status:#x}), treating as off"));
+        crate::log_debug_once!("dnd-wnf", "Do Not Disturb: WNF query failed (status {status:#x}), treating as off");
     }
     status == 0 && parse_wnf_profile(&buf[..(size as usize).min(buf.len())])
 }
@@ -290,8 +291,8 @@ fn dnd_raw() -> bool {
     let path = std::path::Path::new(&home).join("Library/DoNotDisturb/DB/Assertions.json");
     match std::fs::read_to_string(path) {
         Ok(s) => parse_macos_assertions(&s),
-        Err(e) => {
-            crate::logger::debug_once("dnd-macos", &format!("Do Not Disturb: can't read Assertions.json ({e}), treating as off"));
+        Err(_error) => {
+            crate::log_debug_once!("dnd-macos", "Do Not Disturb: can't read Assertions.json ({_error}), treating as off");
             false
         }
     }
@@ -330,7 +331,7 @@ fn dnd_raw() -> bool {
         )
     });
     if o.is_none() {
-        crate::logger::debug_once("dnd-linux", "Do Not Disturb: neither busctl nor gdbus answered, treating as off");
+        crate::log_debug_once!("dnd-linux", "Do Not Disturb: neither busctl nor gdbus answered, treating as off");
     }
     o.map(|s| parse_inhibited(&s)).unwrap_or(false)
 }
@@ -1251,6 +1252,7 @@ pub fn open_url(url: &str) {
 }
 
 /// Opens a folder in the file manager.
+#[cfg(debug_assertions)]
 pub fn open_folder(dir: &std::path::Path) {
     #[cfg(windows)]
     let _ = quiet(Command::new("explorer.exe").arg(dir)).spawn();
@@ -1412,8 +1414,8 @@ pub fn request_screen_access(asked_before: bool) {
         return;
     }
     let pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
-    if let Err(e) = std::process::Command::new("open").arg(pane).spawn() {
-        crate::logger::warn(&format!("couldn't open System Settings: {e}"));
+    if let Err(_error) = std::process::Command::new("open").arg(pane).spawn() {
+        crate::log_warn!("couldn't open System Settings: {_error}");
     }
 }
 
@@ -1524,15 +1526,16 @@ pub fn screenshots_for(wanted: &[(crate::monitors::Rect, f64)]) -> Vec<Option<St
 pub fn screenshots_for(wanted: &[(crate::monitors::Rect, f64)]) -> Vec<Option<String>> {
     let rects: Vec<MonitorRect> = wanted.iter().map(|w| w.0).collect();
     let rects = &rects[..];
+    #[cfg(debug_assertions)]
     let started = std::time::Instant::now();
     match linux_shot::capture_desktop() {
         Some(img) => {
             let out = crop_to_monitors(&img, rects);
-            crate::logger::info(&format!("screenshot ok in {} ms", started.elapsed().as_millis()));
+            crate::log_info!("screenshot ok in {} ms", started.elapsed().as_millis());
             out
         }
         None => {
-            crate::logger::info("screenshot unavailable on this session; using the backdrop");
+            crate::log_info!("screenshot unavailable on this session; using the backdrop");
             vec![None; rects.len()]
         }
     }

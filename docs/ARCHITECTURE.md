@@ -72,7 +72,7 @@ Rust 使用 `serde` 和 `serde_json` 读写本地 JSON 文件，使用 `chrono` 
 | 应用数据目录 | `stats.json` | 按本地日期累计的屏幕使用秒数、已休息及跳过次数、提醒次数等。见 [stats.rs](../app/src-tauri/src/stats.rs)。 |
 | 应用数据目录 | `state.json` | 用于短时间重启后恢复的部分计时状态，如已工作秒数、推迟时长与暂停状态。正在显示的休息窗口不会从快照重建。见 [SavedState 定义](../app/src-tauri/src/engine.rs)。 |
 | 应用数据目录 | `background.txt`、`break-theme.css`、`sounds/` | 分别保存用户自选背景、自定义休息页 CSS 和导入的声音。见 [资源读写命令](../app/src-tauri/src/lib.rs)。 |
-| 应用日志目录 | `yonder.log` 及轮转文件 | 记录运行与诊断信息。见 [logger.rs](../app/src-tauri/src/logger.rs)。 |
+| 应用日志目录（dev） | `yonder.log` 及轮转文件 | 记录运行与诊断信息。release 构建排除日志写入和诊断实现。见 [logger.rs](../app/src-tauri/src/logger.rs)。 |
 
 ## 5. 构建、测试与分发
 

@@ -32,6 +32,7 @@ const BREAK_LENGTHS = [10, 15, 20, 30, 45, 60, 90, 120, 180, 300];
 
 let S; // settings
 let platform = "windows";
+let runtimeLoggingAvailable = false;
 
 // ------------------------------------------------------------------ helpers
 const get = (path) => path.split(".").reduce((o, k) => o?.[k], S);
@@ -1123,7 +1124,6 @@ async function initAbout() {
   const version = await invoke("app_version");
   $("#aboutVersion").textContent = t("Version {v}", { v: version });
   $("#sideVersion").textContent = t("Version {v}", { v: version });
-  $("#openLogs").onclick = () => invoke("open_logs_folder");
 }
 
 // --------------------------------------------------------- window controls
@@ -1276,6 +1276,13 @@ async function relocalize() {
 
 /** Everything that builds or wires up the window's DOM (safe to run again on fresh markup). */
 function renderAll() {
+  const logging = $("#runtimeLogging");
+  if (runtimeLoggingAvailable) {
+    $("#openLogs").onclick = () => invoke("open_logs_folder");
+    logging.hidden = false;
+  } else {
+    logging.remove();
+  }
   // Translate the static markup before anything dynamic is rendered
   // (dynamic content is built with t() directly).
   applyI18n(document);
@@ -1304,7 +1311,9 @@ function renderAll() {
 
 /** One-time startup: load settings, then render; global listeners are attached only here. */
 async function init() {
-  [S, platform] = await Promise.all([invoke("get_settings"), invoke("platform_name")]);
+  [S, platform, runtimeLoggingAvailable] = await Promise.all([
+    invoke("get_settings"), invoke("platform_name"), invoke("runtime_logging_available").catch(() => false),
+  ]);
   if (platform === "macos") screenGranted = await invoke("screen_access");
   applyTheme(S.theme);
   await initI18n(S.language);

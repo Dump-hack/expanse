@@ -13,11 +13,12 @@ pub struct Command {
 #[derive(Debug, Default, PartialEq)]
 pub struct Parsed {
     pub commands: Vec<Command>,
-    /// Unknown or invalid commands, as typed, for the log.
-    pub ignored: Vec<String>,
+    /// Counts unknown or invalid commands without retaining their contents.
+    pub ignored_count: usize,
     /// `--background`: start without opening the settings window.
     pub background: bool,
-    /// `--verbose`: debug-level logging for this run.
+    /// `--verbose`: more detailed logging for this debug run.
+    #[cfg(any(debug_assertions, test))]
     pub verbose: bool,
 }
 
@@ -25,7 +26,7 @@ impl Parsed {
     /// True when the arguments asked for something (even if it was invalid), so
     /// a script's typo doesn't pop the settings window open.
     pub fn is_request(&self) -> bool {
-        !self.commands.is_empty() || !self.ignored.is_empty() || self.background
+        !self.commands.is_empty() || self.ignored_count != 0 || self.background
     }
 }
 
@@ -108,7 +109,7 @@ pub fn parse_args<S: AsRef<str>>(args: &[S]) -> Parsed {
         if link_path(a).is_some() {
             match parse_url(a) {
                 Ok(c) => out.commands.push(c),
-                Err(e) => out.ignored.push(format!("{a} ({e})")),
+                Err(_) => out.ignored_count += 1,
             }
             continue;
         }
@@ -123,7 +124,10 @@ pub fn parse_args<S: AsRef<str>>(args: &[S]) -> Parsed {
                 continue;
             }
             "verbose" => {
-                out.verbose = true;
+                #[cfg(any(debug_assertions, test))]
+                {
+                    out.verbose = true;
+                }
                 continue;
             }
             _ => {}
@@ -140,7 +144,7 @@ pub fn parse_args<S: AsRef<str>>(args: &[S]) -> Parsed {
         }
         match build(name, number) {
             Ok(c) => out.commands.push(c),
-            Err(e) => out.ignored.push(format!("{a} ({e})")),
+            Err(_) => out.ignored_count += 1,
         }
     }
     out
@@ -226,11 +230,11 @@ mod tests {
     fn invalid_and_unknown_are_ignored_not_fatal() {
         let p = parse_args(&["--bogus", "--pause", "0", "--skip"]);
         assert_eq!(p.commands, vec![cmd("skip", None)]);
-        assert_eq!(p.ignored.len(), 2);
+        assert_eq!(p.ignored_count, 2);
         assert!(p.is_request());
         let p = parse_args(&["--resume=5"]);
         assert!(p.commands.is_empty());
-        assert_eq!(p.ignored.len(), 1);
+        assert_eq!(p.ignored_count, 1);
     }
 
     #[test]
@@ -238,7 +242,7 @@ mod tests {
         let p = parse_args(&["C:\\Yonder\\yonder.exe", "--background", "--verbose", "yonder-lan-sync://break/2"]);
         assert!(p.background && p.verbose);
         assert_eq!(p.commands, vec![cmd("take_break", Some(2))]);
-        assert!(p.ignored.is_empty());
+        assert_eq!(p.ignored_count, 0);
     }
 
     #[test]
