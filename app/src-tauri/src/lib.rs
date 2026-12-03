@@ -4,6 +4,9 @@ mod evening;
 mod gamma;
 mod haptics;
 mod i18n;
+// The transport is exercised directly until the desktop controller is connected.
+#[allow(dead_code)]
+mod lan;
 #[cfg(debug_assertions)]
 mod logger;
 mod media;
@@ -64,8 +67,10 @@ macro_rules! log_debug_once {
 }
 
 pub(crate) use {log_debug_once, log_warn};
-#[cfg(target_os = "linux")]
+#[cfg(any(debug_assertions, target_os = "linux"))]
 pub(crate) use log_info;
+#[cfg(debug_assertions)]
+pub(crate) use log_debug;
 
 struct Paths {
     settings: PathBuf,

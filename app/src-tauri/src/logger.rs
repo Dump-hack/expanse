@@ -9,6 +9,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
+#[cfg(test)]
+pub(crate) use tests::TestLog;
+
 /// Rotate once the current file passes this size (3 files x 350 KB, about 1 MB).
 const MAX_BYTES: u64 = 350_000;
 /// Files kept besides the current one.
@@ -123,20 +126,43 @@ pub fn install_panic_hook() {
 mod tests {
     use super::*;
 
+    static TEST_LOG: Mutex<()> = Mutex::new(());
+
+    pub(crate) struct TestLog {
+        dir: PathBuf,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl TestLog {
+        pub(crate) fn new() -> Self {
+            let lock = TEST_LOG.lock().unwrap_or_else(|error| error.into_inner());
+            let dir = std::env::temp_dir().join(format!("yonder-log-test-{}", uuid::Uuid::new_v4()));
+            init(dir.clone());
+            Self { dir, _lock: lock }
+        }
+
+        pub(crate) fn read(&self) -> String {
+            fs::read_to_string(path(&self.dir, 0)).unwrap()
+        }
+    }
+
+    impl Drop for TestLog {
+        fn drop(&mut self) {
+            *SINK.lock().unwrap() = None;
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
     #[test]
     fn rotates_and_keeps_few_files() {
-        let dir = std::env::temp_dir().join(format!("yonder-log-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        init(dir.clone());
+        let log = TestLog::new();
         let line = "x".repeat(1000);
         for _ in 0..2000 {
             info(&line);
         }
-        let count = fs::read_dir(&dir).unwrap().count();
+        let count = fs::read_dir(&log.dir).unwrap().count();
         assert_eq!(count, KEEP_OLD + 1);
-        let total: u64 = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().metadata().unwrap().len()).sum();
+        let total: u64 = fs::read_dir(&log.dir).unwrap().map(|e| e.unwrap().metadata().unwrap().len()).sum();
         assert!(total <= MAX_BYTES * (KEEP_OLD as u64 + 1) + 2000, "total {total}");
-        *SINK.lock().unwrap() = None;
-        let _ = fs::remove_dir_all(&dir);
     }
 }
