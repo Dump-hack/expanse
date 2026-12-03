@@ -80,7 +80,7 @@ enum OfflineMode {
 
 #[derive(Clone, Copy)]
 enum OfflineChange {
-    EnterManual,
+    Enter(OfflineMode),
     Return,
 }
 
@@ -251,6 +251,10 @@ impl Runtime {
         (self.snapshot_age(now).saturating_add(self.one_way_delay)).min(STALE)
     }
 
+    fn should_fall_back(&self, now: Instant) -> bool {
+        self.active_client() && self.replica.is_some() && self.snapshot_age(now) > STALE
+    }
+
     fn accepts_snapshot(&self, update: &Update, receipt: SnapshotReceipt, session: Option<Uuid>, now: Instant) -> bool {
         self.role == "client"
             && Some(receipt.session) == session
@@ -275,7 +279,7 @@ impl Runtime {
     #[cfg(debug_assertions)]
     fn observe_gap(&mut self, reason: &'static str, now: Instant) {
         if self.active_client() && self.received.is_some() && self.diagnostics.start_gap() {
-            super::log_info!("{}", state_log_line("snapshot_gap_started", reason, self.snapshot_age(now), self.replica.as_ref()));
+            super::log_info!("{}", state_log_line("projection_started", reason, self.snapshot_age(now), self.replica.as_ref()));
         }
     }
 
@@ -1014,7 +1018,7 @@ impl LanApp {
             Control::Participate { participating } => {
                 self.runtime.lock().unwrap().participating = participating
             }
-            Control::Temporary => self.change_temporary(app, OfflineChange::EnterManual)?,
+            Control::Temporary => self.change_temporary(app, OfflineChange::Enter(OfflineMode::Manual))?,
             Control::Return => self.change_temporary(app, OfflineChange::Return)?,
             Control::Leave { restore_previous } => {
                 self.runtime.lock().unwrap().adopt_on_leave = !restore_previous;
@@ -1040,7 +1044,14 @@ impl LanApp {
         let mut runtime = self.runtime.lock().unwrap();
         let now = Instant::now();
         let (target, allowed) = match change {
-            OfflineChange::EnterManual => (
+            OfflineChange::Enter(OfflineMode::Disconnected) => {
+                // A snapshot may have arrived between the ticker's check and the transition.
+                if !runtime.should_fall_back(now) {
+                    return Ok(());
+                }
+                (Some(OfflineMode::Disconnected), true)
+            }
+            OfflineChange::Enter(OfflineMode::Manual) => (
                 Some(OfflineMode::Manual),
                 runtime.active_client() && !(self.network.status().online && runtime.live()),
             ),
@@ -1102,7 +1113,8 @@ impl LanApp {
         #[cfg(debug_assertions)]
         {
             let (event, reason) = match change {
-                OfflineChange::EnterManual => ("offline_fallback", "user_request"),
+                OfflineChange::Enter(OfflineMode::Disconnected) => ("offline_fallback", "snapshot_timeout"),
+                OfflineChange::Enter(OfflineMode::Manual) => ("offline_fallback", "user_request"),
                 OfflineChange::Return => ("return_confirmed", "user_request"),
             };
             super::log_info!("{}", state_log_line(event, reason, runtime.snapshot_age(now), runtime.replica.as_ref()));
@@ -1758,7 +1770,6 @@ impl LanApp {
 
     pub fn tick(&self, app: &AppHandle, idle: u64, protection: Option<Protection>) -> bool {
         let mut runtime = self.runtime.lock().unwrap();
-        #[cfg(debug_assertions)]
         let now = Instant::now();
         #[cfg(debug_assertions)]
         if runtime.diagnostics.inherited_overlay.is_some_and(|(_, deadline)| now >= deadline) {
@@ -1767,6 +1778,16 @@ impl LanApp {
         #[cfg(debug_assertions)]
         if runtime.snapshot_age(now) >= MISSED_SNAPSHOT {
             runtime.observe_gap("snapshot_gap", now);
+        }
+        if runtime.should_fall_back(now) {
+            drop(runtime);
+            if let Err(error) = self.change_temporary(app, OfflineChange::Enter(OfflineMode::Disconnected)) {
+                self.runtime.lock().unwrap().error = Some(error);
+            }
+            // The six-second boundary has already been applied to the imported
+            // cadence. Start counting local observations on the next tick.
+            super::broadcast(app);
+            return true;
         }
         if runtime.role == "standalone" {
             return false;
@@ -2684,7 +2705,7 @@ fn decorate(runtime: &Runtime, snapshot: &mut Snapshot, network: &lan::LanStatus
     if let Some(g) = &runtime.group {
         snapshot.break_id = g.break_id;
     }
-    if let Some(update) = runtime.replica.as_ref().filter(|_| connected && runtime.active_client()) {
+    if let Some(update) = runtime.replica.as_ref().filter(|_| runtime.active_client()) {
         let elapsed = runtime.projection_age(Instant::now()).as_secs();
         project_countdown(snapshot, elapsed, update.server_time_ms, language);
     }
@@ -2825,8 +2846,8 @@ mod tests {
         update.snapshot.phase = "working";
         update.snapshot.work_secs = 12;
         update.snapshot.next_break_in = 49;
-        assert_eq!(state_log_line("offline_fallback", "user_request", Duration::from_millis(6_025), Some(&update)),
-            "lan state: offline_fallback reason=user_request elapsed_ms=6025 epoch=2 revision=15 cycle=4 phase=working work_secs=12 next_break_secs=49 rest_remaining_secs=0");
+        assert_eq!(state_log_line("offline_fallback", "snapshot_timeout", Duration::from_millis(6_025), Some(&update)),
+            "lan state: offline_fallback reason=snapshot_timeout elapsed_ms=6025 epoch=2 revision=15 cycle=4 phase=working work_secs=12 next_break_secs=49 rest_remaining_secs=0");
     }
 
     fn replica_from(core: &Core) -> Update {
@@ -2838,7 +2859,7 @@ mod tests {
     }
 
     #[test]
-    fn client_countdown_retains_last_value_during_a_snapshot_gap() {
+    fn client_countdown_keeps_moving_during_a_short_snapshot_gap() {
         let mut runtime = Runtime::new();
         runtime.role = "client".into();
         runtime.last_snapshot = Instant::now() - Duration::from_secs(3);
@@ -2852,7 +2873,7 @@ mod tests {
         let mut snap = core.snapshot();
         let before = snap.next_break_in;
         decorate(&runtime, &mut snap, &status, "en");
-        assert_eq!(snap.next_break_in, before);
+        assert_eq!(snap.next_break_in, before - 3);
         assert_eq!(snap.phase, "working");
         assert!(snap.brk.is_none());
         assert_eq!(runtime.replica.as_ref().unwrap().snapshot.next_break_in, before);
@@ -2861,32 +2882,37 @@ mod tests {
         status.connection = "reconnecting";
         let mut disconnected = core.snapshot();
         decorate(&runtime, &mut disconnected, &status, "en");
-        assert_eq!(disconnected.next_break_in, before);
+        assert_eq!(disconnected.next_break_in, before - 3);
         assert_eq!(disconnected.sync.unwrap().connection, "reconnecting");
         runtime.one_way_delay = Duration::from_millis(250);
         assert_eq!(runtime.projection_age(runtime.last_snapshot + Duration::from_millis(800)).as_secs(), 1);
     }
 
     #[test]
-    fn manual_offline_handoff_preserves_local_history_and_shared_cadence() {
+    fn offline_handoff_waits_for_six_seconds_and_never_adopts_shared_stats() {
         let mut runtime = Runtime::new();
         let mut core = Core::new(Settings::default(), Stats::default());
         core.settings.work_mins = 29;
         core.e.work_secs = 87;
         core.stats.on_date("2026-11-30".to_string()).screen_secs = 87;
         runtime.role = "client".into();
+        let received = runtime.last_snapshot;
+        assert!(!runtime.should_fall_back(received + STALE + Duration::from_secs(2)));
         runtime.replica = Some(replica_from(&core));
-        runtime.received = None;
-        let switch_time = runtime.last_snapshot + Duration::from_secs(8);
+        runtime.received = None; // explicit transport disconnect retains the last authority sample
+        assert!(!runtime.should_fall_back(received + STALE));
+        let boundary = received + STALE + Duration::from_millis(1);
+        assert!(runtime.should_fall_back(boundary));
         let mut prior = Stats::default();
         prior.on_date("2026-11-29".to_string()).screen_secs = 5;
-        let offline = runtime.offline_core(core.settings.clone(), prior, switch_time);
+        let offline = runtime.offline_core(core.settings.clone(), prior, boundary);
         assert_eq!(offline.settings.work_mins, 29);
         assert_eq!(offline.e.work_secs, 87);
         assert_eq!(offline.stats.days.len(), 1);
         assert_eq!(offline.stats.days["2026-11-29"].screen_secs, 5);
         runtime.temporary = Some(OfflineMode::Manual);
         runtime.received = Some(SnapshotReceipt { session: Uuid::new_v4(), at: Instant::now() });
+        assert!(!runtime.should_fall_back(boundary));
         assert!(!runtime.active_client());
         assert!(!runtime.accepts_offline_action(&offline, Some(20), None));
         assert!(!runtime.accepts_offline_action(&offline, None, Some(25)));
