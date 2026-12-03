@@ -10,6 +10,7 @@ const primary = new URLSearchParams(location.search).get("primary") === "1";
 let settings;
 let stopAnim = () => {};
 let ended = false;
+let breakId;
 let ready = false; // render only once the language is loaded
 
 const HOLD_MS = 2000; // Firm mode: how long Skip must be held
@@ -211,6 +212,12 @@ let lastKind, exercises = null;
 function render(s) {
   const b = s.break;
   if (!b || ended || !ready) return;
+  // A delayed click in this window must never act on a subsequent break.
+  if (breakId && s.break_id && breakId !== s.break_id) return;
+  breakId ??= s.break_id;
+  const bothMacs = breakId != null && s.sync?.connection === "connected" && s.sync.devices === 2;
+  $("end").querySelector(".lbl").textContent = t(bothMacs ? "End break on both Macs" : "End break");
+  $("exitLocal").hidden = breakId == null;
   setTime(b.total_secs - b.elapsed_secs);
   $("bar").style.transform = `scaleX(${Math.min(1, (b.elapsed_secs + 1) / b.total_secs)})`;
 
@@ -241,12 +248,16 @@ function render(s) {
     skip.querySelector(".lbl").textContent = firm ? t("Hold to skip") : s.can_skip ? t("Skip break") : t("Skip in {n}s", { n: s.skip_in });
   }
   if (settings.break_style === "gentle") {
+    if (breakId != null) {
+      hint.textContent = t("Dismiss this overlay from the tray on this Mac.");
+      return;
+    }
     const acc = settings.shortcuts?.skip_break;
     if (acc) hint.innerHTML = t("Skip from the tray or press {keys}", { keys: `<kbd>${prettyAccel(acc)}</kbd>` });
     else hint.textContent = t("Skip from the tray menu");
-  } else if (s.can_end) hint.innerHTML = t("Press <kbd>Esc</kbd> to end the break");
-  else if (firm) hint.innerHTML = t("Hold <kbd>Esc</kbd> to skip");
-  else if (s.can_skip) hint.innerHTML = t("Press <kbd>Esc</kbd> twice to skip");
+  } else if (s.can_end) hint.innerHTML = t(bothMacs ? "Press <kbd>Esc</kbd> to end the break on both Macs" : "Press <kbd>Esc</kbd> to end the break");
+  else if (firm) hint.innerHTML = t(bothMacs ? "Hold <kbd>Esc</kbd> to skip on both Macs" : "Hold <kbd>Esc</kbd> to skip");
+  else if (s.can_skip) hint.innerHTML = t(bothMacs ? "Press <kbd>Esc</kbd> twice to skip on both Macs" : "Press <kbd>Esc</kbd> twice to skip");
   else if (s.skip_difficulty === "hardcore") hint.textContent = t("Hardcore mode. No skipping — you've got this.");
   else hint.textContent = "";
 }
@@ -276,7 +287,7 @@ function startHold() {
   holdTimer = setTimeout(() => {
     holdTimer = null;
     $("skip").classList.remove("holding");
-    action("skip_held");
+    if (firm && !ended) action("skip_held", null, { breakId });
   }, HOLD_MS);
 }
 function stopHold() {
@@ -284,22 +295,37 @@ function stopHold() {
   holdTimer = null;
   $("skip").classList.remove("holding");
 }
-$("skip").onclick = () => { if (!firm) action("end_break"); };
+$("skip").onclick = () => { if (!firm) action("end_break", null, { breakId }); };
 $("skip").addEventListener("pointerdown", (e) => { if (e.button === 0) startHold(); });
 for (const ev of ["pointerup", "pointercancel", "pointerleave", "blur"]) $("skip").addEventListener(ev, stopHold);
-$("skip").addEventListener("keydown", (e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); startHold(); } });
+$("skip").addEventListener("keydown", (e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); if (!e.repeat) startHold(); } });
 $("skip").addEventListener("keyup", stopHold);
-$("end").onclick = () => action("end_break");
-$("lock").onclick = () => action("lock");
-let lastEsc = 0;
+$("end").onclick = () => action("end_break", null, { breakId });
+$("exitLocal").onclick = async () => {
+  try { await invoke("sync_emergency_exit", { breakId }); }
+  catch (e) { $("hint").textContent = tr(String(e)); }
+};
+$("lock").onclick = () => action("lock", null, { breakId });
+let lastEsc = null;
+let escPending = false;
 addEventListener("keyup", (e) => { if (e.key === "Escape") stopHold(); });
-addEventListener("keydown", (e) => {
+addEventListener("keydown", async (e) => {
   if (e.key !== "Escape") return;
-  if (firm && $("end").hidden) return startHold(); // hold Esc to skip
-  const now = Date.now();
-  // End early: one press. Skip: two presses within 1.5 s, so it's never an accident.
-  if (!$("end").hidden || now - lastEsc < 1500) action("end_break");
-  lastEsc = now;
+  e.preventDefault();
+  if (e.repeat || !ready || ended || escPending) return;
+  if ($("end").hidden) {
+    if ($("skip").hidden || $("skip").disabled) return;
+    if (firm) return startHold();
+    const now = performance.now();
+    if (lastEsc == null || now - lastEsc >= 1500) {
+      lastEsc = now;
+      return;
+    }
+  }
+  lastEsc = null;
+  escPending = true;
+  try { await action("end_break", null, { breakId }); }
+  finally { escPending = false; }
 });
 
 listen("state", render);

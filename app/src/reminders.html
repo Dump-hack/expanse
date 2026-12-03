@@ -40,6 +40,8 @@
       display: inline-flex; align-items: center; gap: 4px; transition: opacity .3s;
     }
     .stage.waiting .done-pill { opacity: 1; }
+    .sync-dismiss { border: 0; border-radius: 999px; cursor: pointer; padding: 4px 8px; font-size: 12px; color: var(--ink); background: var(--panel); }
+    .stage .sync-dismiss { position: absolute; right: 0; top: 0; }
 
     /* ---------- pill card for custom reminders */
     .card {
@@ -87,12 +89,20 @@
     let active = []; // {r, el}: at most one plays at a time
     let queue = []; // {r, sound}: due reminders waiting for the current one to finish
     let folded = [];
+    let listening = false;
+    let pulling = false;
+    let pullAgain = false;
+    let appliedIds;
 
-    const fit = () => requestAnimationFrame(() => {
-      if (!active.length && !queue.length && !folded.length) return invoke("fit_window", { width: 0, height: 0 });
+    const fit = () => {
+      if (!listening || pulling) return;
+      if (!active.length && !queue.length && !folded.length) {
+        return invoke("fit_window", { width: 0, height: 0 });
+      }
+      // The native window starts hidden. Its first show must not need a paint frame.
       const r = wrap.getBoundingClientRect();
       invoke("fit_window", { width: Math.ceil(r.width), height: Math.ceil(r.height) });
-    });
+    };
 
     // ----------------------------------------------------------- choreography
     // A dot swells into a glass bead; the orb pops in; the glass stretches upward
@@ -163,10 +173,19 @@
 
     async function playWidget(item) {
       const { r, el } = item;
-      const waitForTap = (holdMs) => r.sticky
-        ? new Promise((res) => { el.classList.add("waiting", "clickable"); el.addEventListener("click", res, { once: true }); })
-            .then(() => { el.classList.remove("waiting"); action("reminder_done"); })
-        : sleep(holdMs);
+      const waitForTap = async (holdMs) => {
+        if (!r.sticky) return sleep(holdMs);
+        el.classList.add("waiting", "clickable");
+        do {
+          if (item.cancelled) return;
+          await new Promise(resolve => {
+            item.release = resolve;
+            el.addEventListener("click", resolve, { once: true });
+          });
+          if (item.cancelled) return;
+        } while (!await action("reminder_done", null, { occurrenceId: r.occurrence_id }));
+        el.classList.remove("waiting");
+      };
       await (r.id === "posture" ? posture : blink)(el, waitForTap);
       finish(item);
     }
@@ -183,21 +202,37 @@
     async function playCard(item) {
       const { r, el } = item;
       await run(el, [{ opacity: 0, transform: "translateY(-14px) scale(.9)", filter: "blur(6px)" }, { opacity: 1, transform: "none", filter: "blur(0)", easing: SPRING }], 520);
+      if (item.cancelled) return;
       await new Promise((res) => {
-        el.querySelector(".done").addEventListener("click", () => { action("reminder_done"); res(); }, { once: true });
+        item.release = res;
+        const done = el.querySelector(".done");
+        done.onclick = async () => {
+          done.disabled = true;
+          if (await action("reminder_done", null, { occurrenceId: r.occurrence_id })) res();
+          else done.disabled = false;
+        };
         if (!r.sticky) setTimeout(res, r.size === "large" ? 14000 : 9000);
       });
+      if (item.cancelled) return;
       await run(el, [{ opacity: 1, transform: "none", filter: "blur(0)" }, { opacity: 0, transform: "translateY(-10px) scale(.95)", filter: "blur(4px)", easing: EASE }], 380);
       finish(item);
     }
 
     function finish(item) {
+      if (!active.includes(item)) return;
       item.el.remove();
       active = active.filter((a) => a !== item);
       if (!active.some((a) => a.r.sticky) && folded.length) show(folded.splice(0), true);
       next();
       renderStack();
       fit();
+    }
+
+    function discard(item) {
+      item.cancelled = true;
+      item.release?.();
+      for (const a of item.el.getAnimations({ subtree: true })) a.cancel();
+      finish(item);
     }
 
     function renderStack() {
@@ -235,17 +270,60 @@
       const isWidget = r.id === "posture" || r.id === "blink";
       const el = isWidget ? widget(r) : card(r);
       const item = { r, el };
+      if (r.occurrence_id != null) {
+        const dismiss = document.createElement("button");
+        dismiss.className = "sync-dismiss";
+        dismiss.textContent = t("Dismiss reminder");
+        dismiss.onclick = async event => {
+          event.stopPropagation();
+          dismiss.disabled = true;
+          if (await action("reminder_dismiss", null, { occurrenceId: r.occurrence_id })) discard(item);
+          else dismiss.disabled = false;
+        };
+        el.appendChild(dismiss);
+      }
       wrap.appendChild(el);
       active.push(item);
-      isWidget ? playWidget(item) : playCard(item);
+      (isWidget ? playWidget(item) : playCard(item)).catch(err => {
+        if (!item.cancelled) { console.error(err); finish(item); }
+      });
+    }
+
+    function reconcile({ items, active_ids }) {
+      appliedIds = active_ids.join(",");
+      const validOccurrences = new Set(active_ids);
+      const isValid = r => r.occurrence_id == null || validOccurrences.has(r.occurrence_id);
+      queue = queue.filter(({r}) => isValid(r));
+      folded = folded.filter(isValid);
+      for (const item of [...active]) {
+        if (!isValid(item.r)) discard(item);
+      }
+      if (items.length) show(items);
+      renderStack();
     }
 
     async function pull() {
-      const list = await invoke("take_reminders");
-      if (list.length) show(list);
+      pullAgain = true;
+      if (!listening || pulling) return;
+      pulling = true;
+      try {
+        do {
+          pullAgain = false;
+          reconcile(await invoke("take_reminders"));
+        } while (pullAgain);
+      } finally {
+        pulling = false;
+      }
+      fit();
     }
-    listen("reminders-updated", pull);
-    pull();
+    // Events can arrive after a newer queue delivery. Re-read current IDs and
+    // cards together so an old notification cannot discard a newly due card.
+    await listen("sync-reminders", ids => {
+      if (pulling || ids.join(",") !== appliedIds) return pull();
+    });
+    await listen("reminders-updated", pull);
+    listening = true;
+    await pull();
   </script>
 </body>
 </html>

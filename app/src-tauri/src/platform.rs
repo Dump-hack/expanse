@@ -1,6 +1,43 @@
 //! Small, dependency-light OS integrations: idle time, fullscreen / meeting
 //! detection, screen locking, running hooks and taking screenshots.
 
+#[cfg(target_os = "macos")]
+pub fn sync_screen_state() -> Option<(bool, bool)> {
+    use core_foundation::base::{CFType, TCFType};
+    use core_foundation::boolean::CFBoolean;
+    use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+    use core_foundation::number::CFNumber;
+    use core_foundation::string::CFString;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayIsAsleep(display: u32) -> i32;
+    }
+
+    unsafe {
+        let sleeping = CGDisplayIsAsleep(CGMainDisplayID()) != 0;
+        let raw = CGSessionCopyCurrentDictionary();
+        if raw.is_null() {
+            return sleeping.then_some((true, true));
+        }
+        let session = CFDictionary::<CFString, CFType>::wrap_under_create_rule(raw);
+        let flag = |key| session.find(CFString::new(key)).and_then(|v| {
+            v.downcast::<CFBoolean>().map(bool::from)
+                .or_else(|| v.downcast::<CFNumber>().and_then(|n| n.to_i64()).map(|n| n != 0))
+        });
+        let locked = flag("CGSSessionScreenIsLocked").unwrap_or(false)
+            || flag("kCGSSessionOnConsoleKey") == Some(false);
+        Some((locked, sleeping))
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn sync_screen_state() -> Option<(bool, bool)> {
+    None
+}
+
 use std::process::Command;
 
 #[cfg(windows)]
@@ -1275,6 +1312,32 @@ pub fn lock_screen() {
             let _ = Command::new("xdg-screensaver").arg("lock").spawn();
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+pub fn lock_break_screen() {
+    use core_foundation::{bundle::CFBundle, string::CFString, url::CFURL};
+
+    // The explicit button requests the login window immediately. Display sleep
+    // can leave the session unlocked until the user's password delay elapses.
+    let login = CFURL::from_path("/System/Library/PrivateFrameworks/login.framework", true)
+        .and_then(CFBundle::new);
+    if let Some(login) = login {
+        let symbol = login.function_pointer_for_name(CFString::new("SACLockScreenImmediate"));
+        if !symbol.is_null() {
+            // The private export is resolved at runtime so its absence cannot
+            // prevent the app from starting on a future macOS version.
+            let lock: unsafe extern "C" fn() = unsafe { std::mem::transmute(symbol) };
+            unsafe { lock() };
+            return;
+        }
+    }
+    super::log_warn!("macOS immediate screen lock is unavailable");
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn lock_break_screen() {
+    lock_screen();
 }
 
 // -------------------------------------------------------------------- hooks

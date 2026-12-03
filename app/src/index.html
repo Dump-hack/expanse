@@ -15,6 +15,7 @@
     <nav id="nav">
       <a data-page="today" data-tile="sun" data-ic="today">Today</a>
       <a data-page="general" data-tile="slate" data-ic="settings">General</a>
+      <a data-page="sync" data-tile="blue" data-ic="desktop_windows">Device sync</a>
       <h4>Focus &amp; Wellbeing</h4>
       <a data-page="breaks" data-tile="lagoon" data-ic="wb_twilight">Screen Breaks</a>
       <a data-page="smart" data-tile="blue" data-ic="pause">Smart Pause</a>
@@ -34,6 +35,7 @@
     </nav>
     <div class="side-foot">
       <div class="status" id="sideStatus">—</div>
+      <button class="btn" id="pendingPair" data-go="sync" hidden>Review pairing request</button>
       <a class="donate" href="https://github.com/sponsors/RMoura98"><i data-icon="favorite_fill" data-size="15"></i>Support upstream Yonder</a>
       <a class="side-version" id="sideVersion" data-go="about"></a>
     </div>
@@ -49,6 +51,7 @@
     </header>
 
     <div class="scroll" id="scroll">
+      <div class="row" id="syncReloadRow" role="status" hidden><label>Some changes could not be saved.</label><button class="btn" id="syncReloadSettings">Retry saving</button></div>
 
     <!-- ============================================================== TODAY -->
     <section class="page" id="page-today" data-title="Today">
@@ -77,6 +80,7 @@
         </div>
       </div>
       <h3>Today so far</h3>
+      <div class="seg" data-history-scope hidden><button data-scope="shared">Shared stats</button><button data-scope="local">Local history</button></div>
       <div class="tiles">
         <div class="stat"><div class="l">Screen time</div><div class="v" id="tScreen">—</div></div>
         <div class="stat"><div class="l">Breaks taken</div><div class="v" id="tTaken">—</div></div>
@@ -120,6 +124,71 @@
           <button data-v="system">System</button><button data-v="light">Light</button><button data-v="dark">Dark</button></div></div>
         <div class="row"><label>Language</label><span class="stepper"><select id="langSel"></select></span></div>
       </div>
+    </section>
+
+    <section class="page" id="page-sync" data-title="Device sync">
+      <p id="syncMessage" class="foot top" role="status" aria-live="polite"></p>
+      <div class="list">
+        <div class="row"><label>Connection</label><span id="syncConnection">—</span></div>
+        <div class="row" id="syncGroupIdRow" hidden><label>Group ID</label><code id="syncGroupId"></code></div>
+        <div class="row" id="syncLocalRow" hidden><label>This Mac</label><span id="syncLocal"></span></div>
+        <div class="row" id="syncMemberRow" hidden><label>Paired device</label><span id="syncPeer"></span></div>
+        <div class="row" id="syncLastRow" hidden><label>Last sync</label><span id="syncLast"></span></div>
+        <div class="row" id="syncCoverageRow" hidden><label>Data coverage</label><span id="syncCoverage"></span></div>
+        <div class="row" id="syncStateRow" hidden><label>Shared timer</label><span id="syncState">—</span></div>
+        <div class="row" id="syncProtectionRow" hidden><label>Protection reason</label><span id="syncProtection"></span></div>
+      </div>
+      <p id="syncError" class="foot" role="alert" hidden></p>
+      <div id="syncSetup" hidden>
+        <p class="foot top">Connect two Macs on the same local network. Choose which Mac will keep the shared timer.</p>
+        <div class="seg" id="syncMode"><button data-mode="host">Create a group</button><button data-mode="join">Connect to another Mac</button></div>
+        <form id="syncPairForm">
+          <div class="list">
+            <div class="row"><label for="syncName">This Mac's name</label><input id="syncName" type="text" required maxlength="48" autocomplete="off"></div>
+            <div class="row" id="syncInterfaceRow"><label for="syncInterface">Listen on interface</label><select id="syncInterface"></select></div>
+            <div class="row" id="syncAddressRow" hidden><label for="syncAddress">Host IP address</label><input id="syncAddress" type="text" autocomplete="off" spellcheck="false"></div>
+            <div class="row"><label for="syncPort">Port</label><input id="syncPort" type="number" min="1" max="65535" required></div>
+            <div class="row" id="syncCodeRow" hidden><label for="syncCode">One-time pairing code</label><input id="syncCode" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off"></div>
+            <div class="row col" id="syncPinRow" hidden><label for="syncPin">Host certificate fingerprint<small>Copy the full fingerprint shown on the host Mac.</small></label><input id="syncPin" class="mono" type="text" autocomplete="off" spellcheck="false"></div>
+          </div>
+          <div class="btn-row"><button id="syncPair" class="btn primary" type="submit">Create group</button></div>
+        </form>
+      </div>
+      <div id="syncGroup" hidden>
+        <h3>Group connection</h3>
+        <div class="list">
+          <div class="row"><label>Host address</label><code id="syncEndpoint"></code><button class="btn" id="syncCopyAddress">Copy address</button></div>
+          <div class="row col"><label>Host certificate fingerprint</label><code id="syncFingerprint"></code><button class="btn" id="syncCopyPin">Copy fingerprint</button></div>
+          <div class="row" id="syncHostCodeRow" hidden><label>One-time pairing code<small id="syncExpiry"></small></label><code id="syncHostCode"></code><button id="syncNewCode" class="btn">New code</button></div>
+          <div class="row" id="syncPendingRow" hidden><label>Pairing request<small id="syncPendingPeer"></small></label><button id="syncApprove" class="btn primary">Allow</button><button id="syncReject" class="btn">Deny</button></div>
+          <div class="row"><label for="syncParticipating">Include this Mac in shared activity</label><input id="syncParticipating" type="checkbox" class="switch"></div>
+        </div>
+        <form id="syncReconnectForm" hidden>
+          <h3 id="syncNetworkHeading">Reconnect to host</h3>
+          <div class="list">
+            <div class="row" id="syncRetryAddressRow"><label for="syncRetryIp">Host IP address</label><input id="syncRetryIp" type="text" required autocomplete="off" spellcheck="false"></div>
+            <div class="row" id="syncRetryInterfaceRow" hidden><label for="syncRetryInterface">Listen on interface</label><select id="syncRetryInterface"></select></div>
+            <div class="row"><label for="syncRetryPort">Port</label><input id="syncRetryPort" type="number" min="1" max="65535" required></div>
+          </div>
+          <div class="btn-row"><button class="btn" type="submit" id="syncRetry">Retry connection</button><button class="btn" type="button" id="syncTemporary" hidden>Use temporary standalone mode</button></div>
+        </form>
+        <div class="btn-row">
+          <button class="btn" id="syncReturn" hidden>Return to the group</button>
+          <button class="btn" id="syncDiagnostics">Copy diagnostics</button>
+          <button class="btn danger" id="syncRevoke" hidden>Revoke device</button>
+          <button class="btn danger" id="syncLeave">Leave group</button>
+        </div>
+      </div>
+      <button class="btn" id="syncRefresh">Refresh connection status</button>
+      <dialog id="syncConfirm">
+        <form method="dialog">
+          <p id="syncConfirmText"></p>
+          <div id="syncRestoreChoice" hidden><label for="syncRestore">Single-device settings</label>
+            <select id="syncRestore"><option value="previous">Restore settings from before joining</option><option value="shared">Keep current shared settings</option></select>
+          </div>
+          <div class="btn-row"><button class="btn" value="cancel" autofocus>Cancel</button><button id="syncConfirmAction" class="btn primary" value="ok"></button></div>
+        </form>
+      </dialog>
     </section>
 
     <!-- ============================================================= BREAKS -->
@@ -373,6 +442,7 @@
 
     <!-- ============================================================== STATS -->
     <section class="page" id="page-stats" data-title="Stats">
+      <div class="seg" data-history-scope hidden><button data-scope="shared">Shared stats</button><button data-scope="local">Local history</button></div>
       <div class="tiles">
         <div class="stat"><div class="l">Screen score today</div><div class="v" id="sScore">—</div></div>
         <div class="stat"><div class="l">Avg. screen time (7d)</div><div class="v" id="sAvg">—</div></div>

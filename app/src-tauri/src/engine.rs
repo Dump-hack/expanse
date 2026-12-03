@@ -3,13 +3,14 @@
 
 use crate::i18n;
 use crate::settings::{Reminder, Settings};
-use crate::stats::{today_key, Stats};
+use crate::stats::{group_time_at, DayStats, Stats};
 use chrono::{Datelike, Local, Timelike};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 /// Seconds of inactivity after which screen time stops counting.
-const AWAY_SECS: u64 = 60;
+pub const AWAY_SECS: u64 = 60;
 /// How long we will politely wait for typing to stop before a break.
 const MAX_TYPING_WAIT: u32 = 30;
 /// Seconds the Skip button stays disabled in "balanced" difficulty.
@@ -54,7 +55,7 @@ pub fn haptic_tick_due(remaining: u64) -> bool {
     (1..=HAPTIC_TICK_SECS).contains(&remaining)
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct BreakInfo {
     /// short | long | planned | custom | focus
     pub kind: String,
@@ -71,14 +72,17 @@ impl BreakInfo {
     }
 }
 
+type Phase = &'static str;
+
 /// Where a running focus session stands (see `Core::start_focus`).
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct FocusInfo {
     /// 1-based focus period within the session.
     pub cycle: u32,
     pub total: u32,
     /// work | break
-    pub phase: &'static str,
+    #[serde(deserialize_with = "deserialize_phase")]
+    pub phase: Phase,
     pub secs_left: u64,
     /// The current (or upcoming) break is the session's long one.
     pub long: bool,
@@ -86,7 +90,7 @@ pub struct FocusInfo {
 
 /// Engine-side state of a focus session. The break itself is an ordinary
 /// `BreakInfo` of kind "focus", so only the work phase needs a clock here.
-#[derive(Debug, Clone, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct FocusSession {
     pub cycle: u32,
     /// Active screen seconds spent in the current focus period.
@@ -96,10 +100,11 @@ pub struct FocusSession {
     pub work_mins: Option<u32>,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Snapshot {
     /// working | break | paused | smart | offhours | away
-    pub phase: &'static str,
+    #[serde(deserialize_with = "deserialize_phase")]
+    pub phase: Phase,
     pub label: String,
     pub work_secs: u64,
     pub interval_secs: u64,
@@ -123,14 +128,36 @@ pub struct Snapshot {
     pub overdue: bool,
     /// A running focus session, if any.
     pub focus: Option<FocusInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub break_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync: Option<crate::lan_app::SyncView>,
 }
 
-#[derive(Default)]
+fn deserialize_phase<'de, D>(de: D) -> Result<&'static str, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match String::deserialize(de)?.as_str() {
+        "working" => Ok("working"),
+        "work" => Ok("work"),
+        "break" => Ok("break"),
+        "paused" => Ok("paused"),
+        "smart" => Ok("smart"),
+        "offhours" => Ok("offhours"),
+        "away" => Ok("away"),
+        _ => Err(serde::de::Error::custom("unknown timer phase")),
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
 pub struct Engine {
     pub work_secs: u64,
     pub short_count: u32,
     pub snooze_secs: u64,
     pub prebreak_shown: bool,
+    #[serde(with = "pause_state")]
     pub pause: Option<Option<i64>>,
     pub brk: Option<BreakInfo>,
     pub smart_reason: Option<String>,
@@ -157,6 +184,44 @@ pub struct Engine {
     reminder_shown_at: HashMap<String, u64>,
     msg_index: usize,
     stats_dirty_secs: u32,
+    group_work_mins: Option<u32>,
+    break_started_at: Option<i64>,
+    pub group_break_presented: bool,
+}
+
+/// The scheduler state a paired client needs to continue locally. The view
+/// snapshot alone may show the focus timer instead of the eye-break timer.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct OfflineCadence {
+    work_secs: u64,
+    work_mins: Option<u32>,
+    short_count: u32,
+    snooze_secs: u64,
+    prebreak_shown: bool,
+    focus: Option<FocusSession>,
+    #[serde(with = "pause_state")]
+    pause_remaining: Option<Option<i64>>,
+    time_zone: Option<String>,
+    planned_fired: HashSet<String>,
+    reminder_elapsed: HashMap<String, u64>,
+}
+
+mod pause_state {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S>(value: &Option<Option<i64>>, ser: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        value.map(|until| (until,)).serialize(ser)
+    }
+
+    pub fn deserialize<'de, D>(de: D) -> Result<Option<Option<i64>>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Ok(Option::<(Option<i64>,)>::deserialize(de)?.map(|(until,)| until))
+    }
 }
 
 /// A snapshot older than this is ignored on startup (the gap counts as a break).
@@ -201,6 +266,10 @@ pub struct Core {
     pub settings: Settings,
     pub stats: Stats,
     pub e: Engine,
+    pub group_zone: Option<String>,
+    pub group_now: Option<i64>,
+    offline_schedule_zone: Option<String>,
+    inherited_break_deadline: Option<Instant>,
 }
 
 fn parse_hm(s: &str) -> Option<u32> {
@@ -210,7 +279,129 @@ fn parse_hm(s: &str) -> Option<u32> {
 
 impl Core {
     pub fn new(settings: Settings, stats: Stats) -> Self {
-        Self { settings, stats, e: Engine::default() }
+        Self {
+            settings,
+            stats,
+            e: Engine::default(),
+            group_zone: None,
+            group_now: None,
+            offline_schedule_zone: None,
+            inherited_break_deadline: None,
+        }
+    }
+
+    pub fn offline_cadence(&self) -> OfflineCadence {
+        let day = self.schedule_time(now_epoch()).format("%Y-%m-%d").to_string();
+        OfflineCadence {
+            work_secs: self.e.work_secs,
+            work_mins: self.e.group_work_mins,
+            short_count: self.e.short_count,
+            snooze_secs: self.e.snooze_secs,
+            prebreak_shown: self.e.prebreak_shown,
+            focus: self.e.focus.clone(),
+            pause_remaining: self.e.pause.map(|until| {
+                until.map(|t| t.saturating_sub(self.clock_now()).max(0))
+            }),
+            time_zone: self.offline_schedule_zone.clone().or_else(|| self.group_zone.clone()),
+            planned_fired: self.e.planned_fired.iter()
+                .filter(|key| key.rsplit_once('@').is_some_and(|(_, date)| date == day))
+                .cloned().collect(),
+            reminder_elapsed: self.e.reminder_elapsed.clone(),
+        }
+    }
+
+    pub fn resume_offline(
+        &mut self,
+        cadence: Option<&OfflineCadence>,
+        snapshot: &Snapshot,
+        server_time_ms: i64,
+        elapsed: Duration,
+    ) {
+        let local_wall = now_epoch();
+        let pause_remaining = if let Some(cadence) = cadence {
+            self.e.work_secs = cadence.work_secs;
+            self.e.group_work_mins = cadence.work_mins;
+            self.e.short_count = cadence.short_count;
+            self.e.snooze_secs = cadence.snooze_secs;
+            self.e.prebreak_shown = cadence.prebreak_shown;
+            self.e.focus = cadence.focus.clone();
+            self.offline_schedule_zone = cadence.time_zone.clone();
+            self.e.planned_fired.clone_from(&cadence.planned_fired);
+            self.e.reminder_elapsed.clone_from(&cadence.reminder_elapsed);
+            cadence.pause_remaining
+        } else {
+            // A previously paired host may not send the optional cadence yet.
+            self.e.work_secs = snapshot.work_secs;
+            self.e.snooze_secs = snapshot.interval_secs.saturating_sub(self.interval_secs());
+            self.e.short_count = if snapshot.next_is_long { self.settings.long_every.max(1) } else { 0 };
+            self.e.focus = snapshot.focus.as_ref().map(|focus| FocusSession {
+                cycle: focus.cycle,
+                work_elapsed: if focus.phase == "work" {
+                    self.focus_work_secs().saturating_sub(focus.secs_left)
+                } else {
+                    self.focus_work_secs()
+                },
+                work_mins: None,
+            });
+            snapshot.paused_until.map(|deadline| {
+                (deadline != -1).then(|| deadline.saturating_sub(server_time_ms.div_euclid(1_000)).max(0))
+            })
+        };
+        self.e.pause = match pause_remaining {
+            Some(None) => Some(None),
+            Some(Some(seconds)) => {
+                let left = Duration::from_secs(seconds.max(0) as u64).saturating_sub(elapsed);
+                (!left.is_zero()).then(|| Some(local_wall.saturating_add(remaining_secs(left) as i64)))
+            }
+            None => None,
+        };
+        self.e.held_secs = snapshot.held_secs;
+        self.e.hold_overdue = snapshot.overdue;
+
+        if let Some(mut brk) = snapshot.brk.clone() {
+            let now = Instant::now();
+            let left = Duration::from_secs(brk.remaining()).saturating_sub(elapsed);
+            self.inherited_break_deadline = Some(now.checked_add(left).unwrap_or(now));
+            brk.elapsed_secs = brk.total_secs.saturating_sub(remaining_secs(left));
+            if brk.message.is_empty() {
+                brk.message = self.next_message();
+            }
+            self.e.brk = Some(brk);
+            if left.is_zero() {
+                self.finish_break(true, &mut Vec::new());
+            }
+        }
+    }
+
+    pub fn offline_break_is_inherited(&self) -> bool {
+        self.inherited_break_deadline.is_some()
+    }
+
+    pub fn restore_offline_checkpoint(
+        &mut self,
+        cadence: &OfflineCadence,
+        snapshot: &Snapshot,
+        saved_ms: i64,
+        elapsed: Duration,
+        inherited: bool,
+    ) {
+        if inherited || snapshot.brk.is_none() {
+            self.resume_offline(Some(cadence), snapshot, saved_ms, elapsed);
+            return;
+        }
+
+        // An interrupted local break follows the standalone restart rule. It
+        // resumes with a fresh work countdown and contributes no completion.
+        let mut snapshot = snapshot.clone();
+        snapshot.brk = None;
+        self.resume_offline(Some(cadence), &snapshot, saved_ms, elapsed);
+        self.e.work_secs = 0;
+        self.e.snooze_secs = 0;
+        self.e.prebreak_shown = false;
+        self.reset_hold();
+        if let Some(focus) = &mut self.e.focus {
+            focus.work_elapsed = 0;
+        }
     }
 
     /// Snapshot of the countdown for `state.json`.
@@ -265,7 +456,7 @@ impl Core {
     }
 
     pub fn interval_secs(&self) -> u64 {
-        self.settings.work_mins.max(1) as u64 * 60 + self.e.snooze_secs
+        self.e.group_work_mins.unwrap_or(self.settings.work_mins).max(1) as u64 * 60 + self.e.snooze_secs
     }
 
     fn next_is_long(&self) -> bool {
@@ -304,7 +495,7 @@ impl Core {
         if !oh.enabled {
             return true;
         }
-        let now = Local::now();
+        let now = self.schedule_time(now_epoch());
         let wd = now.weekday().num_days_from_monday() as usize;
         if !oh.days.get(wd).copied().unwrap_or(false) {
             return false;
@@ -315,6 +506,26 @@ impl Core {
             (Some(s), Some(e)) if s > e => mins >= s || mins < e, // overnight
             _ => true,
         }
+    }
+
+    fn clock_now(&self) -> i64 {
+        self.group_now.unwrap_or_else(now_epoch)
+    }
+
+    fn calendar_time(&self, seconds: i64) -> chrono::DateTime<chrono::FixedOffset> {
+        self.group_zone.as_ref().map_or_else(|| Local::now().fixed_offset(), |zone| group_time_at(zone, seconds))
+    }
+
+    fn schedule_time(&self, seconds: i64) -> chrono::DateTime<chrono::FixedOffset> {
+        self.offline_schedule_zone.as_ref().map_or_else(|| self.calendar_time(seconds), |zone| group_time_at(zone, seconds))
+    }
+
+    fn date_key(&self, seconds: i64) -> String {
+        self.calendar_time(seconds).format("%Y-%m-%d").to_string()
+    }
+
+    fn day_at(&mut self, seconds: i64) -> &mut DayStats {
+        self.stats.on_date(self.date_key(seconds))
     }
 
     // ------------------------------------------------------------ snapshot
@@ -363,7 +574,7 @@ impl Core {
             }
             "paused" => match self.e.pause {
                 Some(Some(t)) => {
-                    let left = (t - now_epoch()).max(0) as u64;
+                    let left = (t - self.clock_now()).max(0) as u64;
                     tr("Paused — resumes in {t}", &[("t", &fmt_dur(left))])
                 }
                 _ => tr("Paused", &[]),
@@ -394,7 +605,9 @@ impl Core {
             next_break_in: next_in,
             next_is_long: next_long,
             prebreak_secs: self.settings.prebreak_secs as u64,
-            paused_until: self.e.pause.map(|p| p.unwrap_or(-1)),
+            paused_until: self.e.pause.map(|p| p.map_or(-1, |t| {
+                self.group_now.map_or(t, |now| now_epoch() + (t - now).max(0))
+            })),
             reason: self.e.smart_reason.clone(),
             brk: self.e.brk.clone(),
             can_skip,
@@ -405,6 +618,8 @@ impl Core {
             overdue: self.e.hold_overdue,
             focus,
             holding: self.e.brk.is_none() && next_in <= 0 && self.e.typing_wait > 0,
+            break_id: None,
+            sync: None,
         }
     }
 
@@ -412,7 +627,7 @@ impl Core {
     /// due, when it will start (after the cool-down, or at the hold limit at the latest).
     fn hold_label(&self, next_in: i64, tr: &dyn Fn(&str, &[(&str, &str)]) -> String) -> String {
         let reason = self.e.smart_reason.clone().unwrap_or_default();
-        let now = now_epoch();
+        let now = self.clock_now();
         if !self.e.smart_live {
             // the activity ended; only the cool-down is left
             let left = (self.e.smart_hold_until - now).max(0) as u64;
@@ -470,9 +685,29 @@ impl Core {
     // ---------------------------------------------------------------- tick
 
     pub fn tick(&mut self, idle: u64, smart: Option<String>) -> Vec<Effect> {
-        let mut fx = Vec::new();
-        let now = now_epoch();
+        self.tick_inner(idle, smart, now_epoch(), None, true, 1)
+    }
 
+    #[cfg(test)]
+    pub fn tick_group(&mut self, idle: Option<u64>, smart: Option<String>, monotonic_time: i64, break_step: u64) -> Vec<Effect> {
+        self.tick_group_at(idle, smart, monotonic_time, break_step, now_epoch())
+    }
+
+    pub fn tick_group_at(&mut self, idle: Option<u64>, smart: Option<String>, monotonic_time: i64, break_step: u64, end_utc: i64) -> Vec<Effect> {
+        self.group_now = Some(monotonic_time);
+        if self.e.work_secs == 0 && self.e.brk.is_none() {
+            self.e.group_work_mins = Some(self.settings.work_mins);
+        }
+        self.tick_inner(idle.unwrap_or(AWAY_SECS), smart, monotonic_time, Some(end_utc), idle.is_some(), break_step)
+    }
+
+    fn tick_inner(&mut self, idle: u64, smart: Option<String>, now: i64, group_end_utc: Option<i64>, confirmed: bool, break_step: u64) -> Vec<Effect> {
+        let group = group_end_utc.is_some();
+        let mut fx = Vec::new();
+
+        if !group && self.e.work_secs == 0 && self.e.brk.is_none() {
+            self.e.group_work_mins = None;
+        }
         // Smart pause with a cool-down after the activity ends.
         match smart {
             Some(r) => {
@@ -494,14 +729,30 @@ impl Core {
 
         // Breaks always run down, whatever else happens.
         if let Some(b) = &mut self.e.brk {
-            b.elapsed_secs += 1;
+            if let Some(deadline) = self.inherited_break_deadline {
+                let left = remaining_secs(deadline.saturating_duration_since(Instant::now()));
+                b.elapsed_secs = b.total_secs.saturating_sub(left);
+                if left == 0 {
+                    self.finish_break(true, &mut fx);
+                }
+                return fx;
+            }
+            let step = break_step.min(b.remaining());
+            b.elapsed_secs += step;
             let remaining = b.remaining();
+            if let Some(wall) = group_end_utc.filter(|_| self.e.group_break_presented && step > 0 && break_step <= 3) {
+                for second in 0..step as i64 {
+                    self.day_at(wall - second - 1).rest_secs += 1;
+                }
+            }
             if remaining == 0 {
                 self.finish_break(true, &mut fx);
             } else if self.settings.haptics && haptic_tick_due(remaining) {
                 fx.push(Effect::Haptic(Haptic::Tick));
             }
-            self.tick_reminders(false, &mut fx);
+            if !group {
+                self.tick_reminders(false, &mut fx);
+            }
             return fx;
         }
 
@@ -538,10 +789,10 @@ impl Core {
 
         // Idle handling: away for long enough counts as a natural break.
         let reset_after = self.settings.idle_reset_mins.max(1) as u64 * 60;
-        if idle >= reset_after {
+        if confirmed && idle >= reset_after && !(group && self.e.smart_reason.is_some()) {
             if !self.e.natural_counted && self.e.work_secs > 0 {
                 self.e.natural_counted = true;
-                self.stats.today().natural_breaks += 1;
+                self.day_at(now_epoch()).natural_breaks += 1;
                 fx.push(Effect::SaveStats);
             }
             self.e.work_secs = 0;
@@ -553,6 +804,9 @@ impl Core {
         }
         self.e.away = idle >= AWAY_SECS;
         if self.e.away {
+            if group {
+                self.hide_prebreak(&mut fx);
+            }
             return fx;
         }
         self.e.natural_counted = false;
@@ -561,7 +815,8 @@ impl Core {
         self.e.work_secs += 1;
         {
             let work = self.e.work_secs;
-            let day = self.stats.today();
+            // Group work intervals are half-open: the second ending at midnight belongs to yesterday.
+            let day = self.day_at(group_end_utc.map_or_else(now_epoch, |end| end - 1));
             day.screen_secs += 1;
             day.longest_stretch_secs = day.longest_stretch_secs.max(work);
         }
@@ -573,7 +828,9 @@ impl Core {
         if let Some(f) = &mut self.e.focus {
             f.work_elapsed += 1;
         }
-        self.tick_reminders(true, &mut fx);
+        if !group {
+            self.tick_reminders(true, &mut fx);
+        }
 
         // The next break is either the eye break or (during a focus session) a focus break.
         let (rem, focus_next) = self.next_break();
@@ -638,14 +895,33 @@ impl Core {
                 self.start_scheduled_break(&mut fx);
             }
         }
+        if group && self.e.brk.is_none() && self.e.smart_reason.is_none() {
+            self.tick_reminders(true, &mut fx);
+        }
         fx
     }
 
+    pub fn recover_group_break(&mut self, downtime: u64) {
+        self.e.smart_live = false;
+        self.e.smart_reason = None;
+        self.e.smart_hold_until = 0;
+        if let Some(b) = &mut self.e.brk {
+            if downtime < b.remaining() {
+                b.elapsed_secs += downtime;
+            } else {
+                let mut ignored = Vec::new();
+                let stats = std::mem::take(&mut self.stats);
+                self.finish_break(false, &mut ignored);
+                self.stats = stats;
+            }
+        }
+    }
+
     fn due_planned(&mut self) -> Option<crate::settings::PlannedBreak> {
-        let now = Local::now();
+        let now = self.schedule_time(now_epoch());
         let wd = now.weekday().num_days_from_monday() as usize;
         let mins = now.hour() * 60 + now.minute();
-        let today = today_key();
+        let today = now.format("%Y-%m-%d").to_string();
         for p in &self.settings.planned {
             if !p.enabled || !p.days.get(wd).copied().unwrap_or(false) {
                 continue;
@@ -704,7 +980,7 @@ impl Core {
                 self.e.reminder_seq += 1;
                 self.e.reminder_shown_at.insert(r.id.clone(), self.e.reminder_seq);
             }
-            self.stats.today().reminders_shown += list.len() as u32;
+            self.day_at(now_epoch()).reminders_shown += list.len() as u32;
             if self.settings.wellness.combine {
                 fx.push(Effect::ShowReminders(list));
             } else {
@@ -750,7 +1026,7 @@ impl Core {
         self.hide_prebreak(fx);
         self.e.typing_wait = 0;
         self.reset_hold();
-        self.stats.today().breaks_skipped += 1;
+        self.day_at(now_epoch()).breaks_skipped += 1;
         fx.push(Effect::SaveStats);
         if notify {
             fx.push(Effect::NotifyDue { kind: kind.into(), secs });
@@ -837,6 +1113,10 @@ impl Core {
             total_secs: secs,
             elapsed_secs: 0,
         });
+        if self.group_zone.is_some() {
+            self.e.break_started_at = Some(now_epoch());
+            self.e.group_break_presented = false;
+        }
         self.e.typing_wait = 0;
         self.reset_hold();
         fx.push(Effect::StartBreak);
@@ -856,6 +1136,9 @@ impl Core {
 
     fn finish_break(&mut self, taken: bool, fx: &mut Vec<Effect>) {
         let Some(b) = self.e.brk.take() else { return };
+        let interrupted = taken && self.group_zone.is_some() && !self.e.group_break_presented;
+        let taken = taken && !interrupted;
+        let date = self.e.break_started_at.take().unwrap_or_else(now_epoch);
         match b.kind.as_str() {
             "long" => self.e.short_count = 0,
             "short" => self.e.short_count += 1,
@@ -871,11 +1154,18 @@ impl Core {
         self.e.prebreak_shown = false;
         self.e.typing_wait = 0;
         self.reset_hold();
+        if self.inherited_break_deadline.take().is_some() {
+            if self.settings.wellness.reset_after_break && taken {
+                self.e.reminder_elapsed.clear();
+            }
+            fx.push(Effect::EndBreak { delay_ms: 0 });
+            return;
+        }
         {
-            let day = self.stats.today();
+            let day = self.day_at(date);
             if taken {
                 day.breaks_taken += 1;
-            } else {
+            } else if !interrupted {
                 day.breaks_skipped += 1;
             }
         }
@@ -889,7 +1179,7 @@ impl Core {
         fx.push(Effect::SaveStats);
         fx.push(Effect::Hook {
             cmd: self.settings.hooks.on_break_end.clone(),
-            event: if taken { "break-end" } else { "break-skip" },
+            event: if interrupted { "break-interrupted" } else if taken { "break-end" } else { "break-skip" },
             kind: b.kind,
             secs: b.elapsed_secs,
         });
@@ -960,7 +1250,7 @@ impl Core {
         } else {
             self.e.short_count += 1;
         }
-        self.stats.today().breaks_skipped += 1;
+        self.day_at(now_epoch()).breaks_skipped += 1;
         self.hide_prebreak(&mut fx);
         fx.push(Effect::SaveStats);
         fx
@@ -981,7 +1271,7 @@ impl Core {
             return fx;
         }
         // The next break now happens `mins` minutes from now (counting active time).
-        let base = self.settings.work_mins.max(1) as u64 * 60;
+        let base = self.e.group_work_mins.unwrap_or(self.settings.work_mins).max(1) as u64 * 60;
         let target = self.e.work_secs + mins as u64 * 60;
         self.e.snooze_secs = target.saturating_sub(base);
         self.reset_hold();
@@ -1001,16 +1291,26 @@ impl Core {
 
     pub fn pause(&mut self, mins: Option<i64>) -> Vec<Effect> {
         let mut fx = Vec::new();
-        self.e.pause = Some(mins.map(|m| now_epoch() + m * 60));
+        self.e.pause = Some(mins.map(|m| self.clock_now() + m * 60));
         self.hide_prebreak(&mut fx);
         fx
     }
 
     pub fn pause_until_tomorrow(&mut self) -> Vec<Effect> {
-        let tomorrow = Local::now().date_naive().succ_opt().and_then(|d| d.and_hms_opt(0, 0, 0));
+        let wall = now_epoch();
+        let now = self.schedule_time(wall);
+        let tomorrow = now.date_naive().succ_opt().and_then(|d| d.and_hms_opt(0, 0, 0));
         let mut fx = Vec::new();
-        if let Some(t) = tomorrow.and_then(|t| t.and_local_timezone(Local).single()) {
-            self.e.pause = Some(Some(t.timestamp()));
+        let until = if self.group_zone.is_some() || self.offline_schedule_zone.is_some() {
+            tomorrow.and_then(|t| {
+                let approximate = t.and_local_timezone(*now.offset()).single()?.timestamp();
+                t.and_local_timezone(*self.schedule_time(approximate).offset()).single().map(|t| t.timestamp())
+            })
+        } else {
+            tomorrow.and_then(|t| t.and_local_timezone(Local).single()).map(|t| t.timestamp())
+        };
+        if let Some(t) = until {
+            self.e.pause = Some(Some(self.clock_now() + (t - wall).max(0)));
         } else {
             self.e.pause = Some(None);
         }
@@ -1052,12 +1352,17 @@ impl Core {
     }
 
     pub fn reminder_done(&mut self) {
-        self.stats.today().reminders_done += 1;
+        self.day_at(now_epoch()).reminders_done += 1;
     }
 }
 
+
 pub fn now_epoch() -> i64 {
     chrono::Utc::now().timestamp()
+}
+
+fn remaining_secs(duration: Duration) -> u64 {
+    duration.as_secs().saturating_add(u64::from(duration.subsec_nanos() != 0))
 }
 
 /// A wait in words: "45 seconds", "1 minute", "12 minutes" (rounded up).

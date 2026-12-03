@@ -1,11 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { adherence, level, streaks, weeklySummary, heatmap, toCsv, toMarkdown, dayKey, addDays } from "./stats-logic.js";
+import { adherence, level, streaks, weeklySummary, heatmap, toCsv, toMarkdown, dayKey, addDays, reportDate } from "./stats-logic.js";
 
 const today = new Date(2026, 10, 25); // Wed 25 Nov 2026
 const good = { screen_secs: 3600, breaks_taken: 3 }; // 3 due with 20 min work
 const bad = { screen_secs: 3600, breaks_taken: 1, breaks_skipped: 2 };
 const at = (n) => dayKey(addDays(today, -n));
+
+test("shared Today agrees across midnight even when the two device clocks disagree", () => {
+  const host = { report_day: "2026-12-04" };
+  const slow = new Date(2026, 11, 3, 23, 59);
+  const fast = new Date(2026, 11, 4, 0, 1);
+  assert.equal(dayKey(reportDate(host, slow)), "2026-12-04");
+  assert.equal(dayKey(reportDate(host, fast)), "2026-12-04");
+  assert.equal(reportDate({ days: {} }, slow), slow);
+});
 
 test("adherence", () => {
   assert.equal(adherence(null, 20), null);
@@ -50,6 +59,9 @@ test("exports", () => {
   assert.equal(csv[0].split(",")[0], "date");
   assert.equal(csv[1].split(",")[0], "2026-11-23");
   assert.equal(csv[2], "2026-11-24,3600,3,0,0,4,2,0");
+  const sharedCsv = toCsv(days, { scope: "shared", group_id: 'demo,"sync"' }).split("\r\n");
+  assert.ok(sharedCsv[0].endsWith(",scope,group_id"));
+  assert.ok(sharedCsv[1].endsWith(',"shared","demo,""sync"""'));
   const md = toMarkdown(days, { title: "T", summary: "S", headers: ["a", "b", "c", "d", "e", "f", "g"], fmtDate: (d) => dayKey(d), fmtDur: (s) => `${s}s` });
   assert.match(md, /^# T\n\nS\n\n\| a \| b/);
   assert.ok(md.indexOf("2026-11-24") < md.indexOf("2026-11-23"));

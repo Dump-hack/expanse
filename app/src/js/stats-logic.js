@@ -16,6 +16,12 @@ export const parseKey = (k) => {
   return new Date(y, m - 1, d);
 };
 
+/** The host supplies the calendar day for shared reports, including cached history. */
+export const reportDate = (stats, localToday = new Date()) => {
+  const key = stats.report_day;
+  return key && /^\d{4}-\d{2}-\d{2}$/.test(key) ? parseKey(key) : localToday;
+};
+
 /**
  * Breaks taken (including natural ones) / breaks that were due, capped at 1.
  * "Due" is estimated from screen time and the work interval, the same way the
@@ -115,9 +121,11 @@ export function heatmap(days, workMins, today = new Date()) {
 const CSV_COLS = ["screen_secs", "breaks_taken", "breaks_skipped", "natural_breaks", "reminders_shown", "reminders_done", "longest_stretch_secs"];
 
 /** One row per recorded day, oldest first. Machine-friendly: ISO dates, seconds. */
-export function toCsv(days) {
-  const rows = Object.keys(days).sort().map((k) => [k, ...CSV_COLS.map((c) => days[k][c] || 0)].join(","));
-  return ["date," + CSV_COLS.join(","), ...rows].join("\r\n") + "\r\n";
+export function toCsv(days, metadata = {}) {
+  const columns = metadata.scope === "shared" ? [...CSV_COLS, "rest_secs", "incomplete_secs"] : CSV_COLS;
+  const cells = Object.values(metadata).map(v => '"' + String(v ?? "").replaceAll('"', '""') + '"');
+  const rows = Object.keys(days).sort().map((k) => [k, ...columns.map((c) => days[k][c] || 0), ...cells].join(","));
+  return [["date", ...columns, ...Object.keys(metadata)].join(","), ...rows].join("\r\n") + "\r\n";
 }
 
 /**
@@ -130,7 +138,10 @@ export function toMarkdown(days, L) {
   const lines = [`# ${L.title}`, "", L.summary, "", `| ${head.join(" | ")} |`, `|${head.map((_, i) => (i ? " ---: " : " --- ")).join("|")}|`];
   for (const k of keys) {
     const d = days[k];
-    lines.push(`| ${[L.fmtDate(parseKey(k)), L.fmtDur(d.screen_secs || 0), d.breaks_taken || 0, d.breaks_skipped || 0, d.natural_breaks || 0, `${d.reminders_done || 0}/${d.reminders_shown || 0}`, L.fmtDur(d.longest_stretch_secs || 0)].join(" | ")} |`);
+    const cells = [L.fmtDate(parseKey(k)), L.fmtDur(d.screen_secs || 0), d.breaks_taken || 0, d.breaks_skipped || 0,
+      d.natural_breaks || 0, `${d.reminders_done || 0}/${d.reminders_shown || 0}`, L.fmtDur(d.longest_stretch_secs || 0)];
+    if (L.shared) cells.push(L.fmtDur(d.rest_secs || 0), L.fmtDur(d.incomplete_secs || 0));
+    lines.push(`| ${cells.join(" | ")} |`);
   }
   return lines.join("\n") + "\n";
 }

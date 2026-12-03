@@ -67,6 +67,118 @@ fn work_until_break(c: &mut Core) -> String {
 }
 
 #[test]
+fn offline_takeover_preserves_both_schedules_and_local_statistics() {
+    let mut settings = test_settings();
+    settings.long_enabled = true;
+    settings.long_every = 3;
+    let mut host = core(settings.clone());
+    host.e.work_secs = 28;
+    host.e.group_work_mins = Some(1);
+    host.e.short_count = 2;
+    host.e.snooze_secs = 30;
+    host.e.prebreak_shown = true;
+    host.e.focus = Some(FocusSession { cycle: 2, work_elapsed: 80, work_mins: Some(2) });
+    host.e.reminder_elapsed.insert("drink".into(), 37);
+    host.e.planned_fired.insert(format!("lunch@{}", host.date_key(now_epoch())));
+    let cadence = serde_json::from_value::<OfflineCadence>(serde_json::to_value(host.offline_cadence()).unwrap()).unwrap();
+    let mut client = core(settings);
+    client.stats.today().breaks_taken = 5;
+    client.resume_offline(Some(&cadence), &host.snapshot(), 0, Duration::from_secs(7));
+
+    assert_eq!(client.e.work_secs, 28);
+    assert_eq!(client.interval_secs(), 90);
+    assert_eq!(client.e.short_count, 2);
+    assert!(client.e.prebreak_shown);
+    assert_eq!(client.snapshot().focus, host.snapshot().focus);
+    assert_eq!(client.e.planned_fired, host.e.planned_fired);
+    assert_eq!(client.e.reminder_elapsed, host.e.reminder_elapsed);
+    assert_eq!(taken(&mut client), 5);
+    assert_eq!(client.stats.today().screen_secs, 0);
+    let effects = client.tick(0, None);
+    assert_eq!(starts(&effects), 0);
+    assert_eq!(client.e.work_secs, 29);
+    assert_eq!(client.stats.today().screen_secs, 1);
+}
+
+#[test]
+fn offline_inherited_break_uses_original_deadline_without_a_local_completion() {
+    let settings = test_settings();
+    let mut host = core(settings.clone());
+    host.start_scheduled_break(&mut Vec::new());
+    host.e.brk.as_mut().unwrap().elapsed_secs = 11;
+    let mut client = core(settings);
+    client.stats.today().breaks_taken = 5;
+    client.resume_offline(Some(&host.offline_cadence()), &host.snapshot(), 0, Duration::from_millis(6500));
+
+    assert!(client.offline_break_is_inherited());
+    assert_eq!(client.e.brk.as_ref().unwrap().remaining(), 3);
+    assert_eq!(starts(&client.tick(0, None)), 0);
+    client.inherited_break_deadline = Some(Instant::now() - Duration::from_secs(1));
+    let effects = client.tick(0, None);
+    assert!(matches!(effects.as_slice(), [Effect::EndBreak { delay_ms: 0 }]));
+    assert_eq!(taken(&mut client), 5);
+    assert_eq!(client.stats.today().breaks_skipped, 0);
+    assert_eq!(client.stats.today().rest_secs, 0);
+    assert_eq!(client.e.short_count, 1);
+    assert_eq!(client.snapshot().phase, "working");
+    assert_eq!(client.snapshot().next_break_in, 60);
+}
+
+#[test]
+fn offline_takeover_uses_remaining_pause_instead_of_the_hosts_wall_clock() {
+    let settings = test_settings();
+    let mut host = core(settings.clone());
+    host.group_now = Some(100);
+    host.e.pause = Some(Some(143));
+    let mut client = core(settings.clone());
+    client.resume_offline(Some(&host.offline_cadence()), &host.snapshot(), 0, Duration::from_secs(7));
+    assert!((35..=36).contains(&(client.e.pause.flatten().unwrap() - now_epoch())));
+
+    let mut old_host_view = host.snapshot();
+    old_host_view.paused_until = Some(1_740_000_043);
+    let mut old_host_client = core(settings);
+    old_host_client.resume_offline(None, &old_host_view, 1_740_000_000_000, Duration::from_secs(7));
+    assert!((35..=36).contains(&(old_host_client.e.pause.flatten().unwrap() - now_epoch())));
+}
+
+#[test]
+fn offline_takeover_preserves_the_wait_already_spent_under_local_protection() {
+    let mut settings = test_settings();
+    settings.prebreak_enabled = false;
+    settings.smart.max_hold_mins = 1;
+    let mut host = core(settings.clone());
+    host.e.work_secs = 60;
+    host.e.held_secs = 59;
+    let mut client = core(settings);
+    client.resume_offline(Some(&host.offline_cadence()), &host.snapshot(), 0, Duration::from_secs(7));
+    let effects = client.tick(0, Some("in a call".into()));
+    assert_eq!(starts(&effects), 1);
+}
+
+#[test]
+fn offline_checkpoint_keeps_the_shared_calendar_and_does_not_replay_a_local_break() {
+    let settings = test_settings();
+    let mut host = core(settings.clone());
+    host.group_zone = Some("America/New_York".into());
+    let key = format!("lunch@{}", host.date_key(now_epoch()));
+    host.e.planned_fired.insert(key.clone());
+    let mut client = core(settings.clone());
+    client.resume_offline(Some(&host.offline_cadence()), &host.snapshot(), 0, Duration::from_secs(7));
+    client.e.work_secs = 20;
+    let _ = client.take_break_now(Some(5));
+    let checkpoint = client.offline_cadence();
+    assert_eq!(checkpoint.time_zone.as_deref(), Some("America/New_York"));
+    assert!(checkpoint.planned_fired.contains(&key));
+
+    let mut reopened = core(settings);
+    reopened.restore_offline_checkpoint(&checkpoint, &client.snapshot(), 0, Duration::ZERO, false);
+    assert!(reopened.e.brk.is_none());
+    assert_eq!(reopened.e.work_secs, 0);
+    assert_eq!(taken(&mut reopened), 0);
+    assert!(reopened.offline_cadence().planned_fired.contains(&key));
+}
+
+#[test]
 fn break_starts_after_work_mins() {
     let mut c = core(test_settings());
     assert_eq!(starts(&tick_n(&mut c, 59, 0)), 0);

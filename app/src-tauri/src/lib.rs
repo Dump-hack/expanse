@@ -4,19 +4,22 @@ mod evening;
 mod gamma;
 mod haptics;
 mod i18n;
-// The transport is exercised directly until the desktop controller is connected.
-#[allow(dead_code)]
 mod lan;
+mod lan_app;
+mod lan_state;
 #[cfg(debug_assertions)]
 mod logger;
 mod media;
 mod monitors;
 mod platform;
+mod setting_assets;
+mod setting_entries;
 mod settings;
 mod stats;
 mod wayland_idle;
 
 use engine::{Core, Effect, Snapshot};
+use setting_assets::AssetKey;
 use settings::{Reminder, Settings};
 use stats::Stats;
 
@@ -113,12 +116,13 @@ struct BreakWins {
 
 struct AppState {
     core: Mutex<Core>,
+    lan: lan_app::LanApp,
     paths: Paths,
     evening: Mutex<evening::Controller>,
     snapshots: Mutex<HashMap<String, String>>,
     /// The break windows currently open, one per monitor.
     break_wins: Mutex<BreakWins>,
-    reminder_queue: Mutex<Vec<Reminder>>,
+    reminder_queue: Mutex<Vec<lan_app::PresentedReminder>>,
     tray: Mutex<Option<TrayItems>>,
     /// (light taskbar, paused) the tray glyph was last drawn for
     tray_look: Mutex<Option<TrayLook>>,
@@ -522,7 +526,7 @@ fn notify_break(app: &AppHandle) {
         let body = break_notice_body(lang, &b.kind, b.total_secs);
         let _ = app.notification().builder().title(&app.package_info().name).body(body).show();
     }
-    if sound && app.get_webview_window("break-sound").is_none() {
+    if sound && state(app).lan.sound_allowed() && app.get_webview_window("break-sound").is_none() {
         // closed with the other "break-" windows when the break ends
         let _ = WebviewWindowBuilder::new(app, "break-sound", WebviewUrl::App("sound.html".into()))
             .title(format!("{} sound", app.package_info().name))
@@ -531,6 +535,18 @@ fn notify_break(app: &AppHandle) {
             .skip_taskbar(true)
             .visible(false)
             .build();
+    }
+}
+
+fn notify_break_quiet(app: &AppHandle) {
+    let (lang, brk) = {
+        let st = state(app);
+        let core = st.core.lock().unwrap();
+        (i18n::resolve(&core.settings.language), core.e.brk.clone())
+    };
+    if let Some(b) = brk {
+        let body = break_notice_body(lang, &b.kind, b.total_secs);
+        let _ = app.notification().builder().title("Yonder LAN Sync").body(body).show();
     }
 }
 
@@ -730,26 +746,35 @@ fn sync_break_windows(app: &AppHandle) {
 }
 
 fn end_break_windows(app: &AppHandle, delay_ms: u64) {
-    let _ = app.emit("break-ending", delay_ms);
+    let labels: Vec<String> = app.webview_windows().keys().filter(|l| l.starts_with("break-")).cloned().collect();
+    for label in &labels {
+        let _ = app.emit_to(label, "break-ending", delay_ms);
+    }
+    if labels.is_empty() {
+        return;
+    }
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(delay_ms));
-        let labels: Vec<String> = app
-            .webview_windows()
-            .keys()
-            .filter(|l| l.starts_with("break-"))
-            .cloned()
-            .collect();
-        for l in labels {
-            close_window(&app, &l);
+        for label in &labels {
+            close_window(&app, label);
         }
-        state(&app).snapshots.lock().unwrap().clear();
-        state(&app).break_wins.lock().unwrap().list.clear();
-        restore_after_focus(&app);
+        let st = state(&app);
+        st.snapshots.lock().unwrap().retain(|label, _| !labels.contains(label));
+        let mut windows = st.break_wins.lock().unwrap();
+        windows.list.retain(|(label, _, _)| !labels.contains(label));
+        if windows.list.is_empty() {
+            drop(windows);
+            restore_after_focus(&app);
+        }
     });
 }
 
 fn show_reminders(app: &AppHandle, list: Vec<Reminder>) {
+    show_presented_reminders(app, list.into_iter().map(|reminder| lan_app::PresentedReminder { reminder, occurrence_id: None }).collect());
+}
+
+fn show_presented_reminders(app: &AppHandle, list: Vec<lan_app::PresentedReminder>) {
     state(app).reminder_queue.lock().unwrap().extend(list);
     if app.get_webview_window("reminders").is_some() {
         let _ = app.emit_to("reminders", "reminders-updated", ());
@@ -802,24 +827,21 @@ fn apply(app: &AppHandle, fx: Vec<Effect>) {
             Effect::Haptic(cue) => haptics::play(app, cue),
             Effect::Lock => platform::lock_screen(),
             Effect::Hook { cmd, event, kind, secs } => platform::run_hook(&cmd, event, &kind, secs),
-            Effect::SaveStats => {
-                let st = state(app);
-                let stats = st.core.lock().unwrap().stats.clone();
-                stats.save(&st.paths.stats);
-            }
+            Effect::SaveStats => state(app).lan.save_stats(app),
         }
     }
     broadcast(app);
 }
 
 fn broadcast(app: &AppHandle) {
-    let (snap, heads_up) = {
-        let st = state(app);
-        let core = st.core.lock().unwrap();
-        (core.snapshot(), core.settings.prebreak_enabled)
-    };
+    let st = state(app);
+    let snap = st.lan.get_snapshot(app);
+    let heads_up = st.core.lock().unwrap().settings.prebreak_enabled
+        && !snap.sync.as_ref().is_some_and(|sync| matches!(sync.connection.as_str(), "offline" | "reconnecting"));
     // Final seconds before a break: a countdown pill follows the cursor.
-    if heads_up && snap.phase == "working" && (1..=5).contains(&snap.next_break_in) {
+    if heads_up && snap.phase == "working" && (1..=5).contains(&snap.next_break_in)
+        && st.lan.cursor_authorized()
+    {
         show_cursor_pill(app);
     }
     update_tray(app, &snap);
@@ -849,7 +871,18 @@ fn update_tray(app: &AppHandle, snap: &Snapshot) {
     let guard = st.tray.lock().unwrap();
     let Some(t) = guard.as_ref() else { return };
     // the menu shows only the first sentence: the full hold explanation made it very wide
-    let _ = t.status.set_text(menu_status(&snap.label));
+    let menu_label = if let Some(sync) = &snap.sync {
+        let label = menu_status(&snap.label);
+        let suffix = match sync.connection.as_str() {
+            "reconnecting" => i18n::tr(lang, "Reconnecting", &[]),
+            "offline" => i18n::tr(lang, "Not synced", &[]),
+            "temporary_standalone" => i18n::tr(lang, "Offline standalone", &[]),
+            _ if lang == "zh" => "设备".into(),
+            _ => "devices".into(),
+        };
+        format!("{label} · {}/2 {suffix}", sync.devices)
+    } else { menu_status(&snap.label) };
+    let _ = t.status.set_text(&menu_label);
     let paused = snap.phase == "paused";
     let _ = t.resume.set_enabled(paused);
     let _ = t.pause.set_enabled(!paused);
@@ -879,12 +912,13 @@ fn update_tray(app: &AppHandle, snap: &Snapshot) {
             let _ = tray.set_icon_as_template(cfg!(target_os = "macos"));
         }
         drop(last);
-        let _ = tray.set_tooltip(Some(format!("{} — {}", app.package_info().name, menu_status(&snap.label))));
+        let _ = tray.set_tooltip(Some(format!("{} — {menu_label}", app.package_info().name)));
         // Text next to the tray icon (macOS menu bar, some Linux panels; ignored on Windows).
         // Icon-only when the user turned the countdown off (the tooltip still has it).
         let show = st.core.lock().unwrap().settings.tray_countdown;
         let title = match snap.phase {
             _ if !show => String::new(),
+            _ if snap.sync.as_ref().is_some_and(|sync| matches!(sync.connection.as_str(), "offline" | "reconnecting")) => "···".into(),
             "break" => i18n::tr(lang, "Break", &[]),
             "paused" => i18n::tr(lang, "Paused", &[]),
             "working" | "smart" | "away" => {
@@ -935,29 +969,58 @@ fn register_shortcuts(app: &AppHandle) {
 
 // =================================================================== actions
 
+fn is_timer_action(name: &str) -> bool {
+    matches!(name, "take_break" | "skip" | "skip_held" | "end_break" | "snooze" | "start_focus"
+        | "stop_focus" | "toggle_focus" | "start_now" | "pause" | "pause_tomorrow" | "resume"
+        | "toggle_pause" | "reset_timer" | "reminder_done" | "reminder_dismiss")
+}
+
+fn timer_action_on(c: &mut Core, name: &str, arg: Option<i64>) -> Vec<Effect> {
+    match name {
+        "take_break" => c.take_break_now(arg.map(|a| a as u32)),
+        "skip" => c.skip_next(),
+        "skip_held" => c.skip_held(),
+        "end_break" => c.skip_or_end_break(),
+        "snooze" => c.snooze(arg.unwrap_or(5) as u32),
+        "start_focus" => { c.start_focus_for(arg.map(|a| a as u32)); Vec::new() }
+        "stop_focus" => c.stop_focus(),
+        "toggle_focus" => c.toggle_focus(),
+        "start_now" => c.start_now(),
+        "pause" => c.pause(arg.filter(|a| *a > 0)),
+        "pause_tomorrow" => c.pause_until_tomorrow(),
+        "resume" => { c.resume(); Vec::new() }
+        "toggle_pause" if c.e.pause.is_some() => { c.resume(); Vec::new() }
+        "toggle_pause" => c.pause(None),
+        "reset_timer" => {
+            c.e.work_secs = 0;
+            c.e.snooze_secs = 0;
+            c.e.prebreak_shown = false;
+            vec![Effect::HidePrebreak]
+        }
+        "reminder_done" => { c.reminder_done(); Vec::new() }
+        _ => Vec::new(),
+    }
+}
+
 fn run_action(app: &AppHandle, name: &str, arg: Option<i64>) {
+    if let Some(_result) = state(app).lan.timer_action(app, name, arg, None, None, false) {
+        #[cfg(debug_assertions)]
+        if let Err(error) = _result { log_warn!("shared action {name}: {error}"); }
+        return;
+    }
+    run_local_action(app, name, arg);
+}
+
+fn run_local_action(app: &AppHandle, name: &str, arg: Option<i64>) {
     #[cfg(debug_assertions)]
     match name {
         "reminder_done" | "open_settings" | "test_prebreak" | "test_reminder" => log_debug!("action: {name}"),
         "toggle_evening" | "evening_preview" | "lock" | "quit" => log_info!("action: {name}"),
-        "take_break" | "skip" | "skip_held" | "end_break" | "snooze" | "start_focus" | "stop_focus"
-        | "toggle_focus" | "start_now" | "pause" | "pause_tomorrow" | "resume" | "toggle_pause" | "reset_timer" => {
-            log_info!("action: {name}{}", arg.map(|a| format!(" {a}")).unwrap_or_default());
-        }
+        _ if is_timer_action(name) => log_info!("action: {name}{}", arg.map(|a| format!(" {a}")).unwrap_or_default()),
         _ => log_debug!("ignored unknown local action"),
     }
     match name {
-        "take_break" => with_core(app, |c| c.take_break_now(arg.map(|a| a as u32))),
-        "skip" => with_core(app, |c| c.skip_next()),
-        "skip_held" => with_core(app, |c| c.skip_held()),
-        "end_break" => with_core(app, |c| c.skip_or_end_break()),
-        "snooze" => with_core(app, |c| c.snooze(arg.unwrap_or(5) as u32)),
-        "start_focus" => with_core(app, |c| {
-            c.start_focus_for(arg.map(|a| a as u32));
-            vec![]
-        }),
-        "stop_focus" => with_core(app, |c| c.stop_focus()),
-        "toggle_focus" => with_core(app, |c| c.toggle_focus()),
+        _ if is_timer_action(name) => with_core(app, |c| timer_action_on(c, name, arg)),
         "toggle_evening" => {
             state(app).evening.lock().unwrap().toggle_manual();
             evening_tick(app);
@@ -966,31 +1029,6 @@ fn run_action(app: &AppHandle, name: &str, arg: Option<i64>) {
             state(app).evening.lock().unwrap().start_preview(Instant::now());
             evening_tick(app);
         }
-        "start_now" => with_core(app, |c| c.start_now()),
-        "pause" => with_core(app, |c| c.pause(arg.filter(|a| *a > 0))),
-        "pause_tomorrow" => with_core(app, |c| c.pause_until_tomorrow()),
-        "resume" => with_core(app, |c| {
-            c.resume();
-            vec![]
-        }),
-        "toggle_pause" => with_core(app, |c| {
-            if c.e.pause.is_some() {
-                c.resume();
-                vec![]
-            } else {
-                c.pause(None)
-            }
-        }),
-        "reset_timer" => with_core(app, |c| {
-            c.e.work_secs = 0;
-            c.e.snooze_secs = 0;
-            c.e.prebreak_shown = false;
-            vec![Effect::HidePrebreak]
-        }),
-        "reminder_done" => with_core(app, |c| {
-            c.reminder_done();
-            vec![]
-        }),
         "lock" => platform::lock_screen(),
         "test_prebreak" => show_heads_up(app),
         "test_reminder" => {
@@ -999,12 +1037,8 @@ fn run_action(app: &AppHandle, name: &str, arg: Option<i64>) {
         }
         "open_settings" => open_settings(app),
         "quit" => {
-            let st = state(app);
-            let core = st.core.lock().unwrap();
-            core.stats.save(&st.paths.stats);
-            core.settings.save(&st.paths.settings);
-            core.saved_state().save(&st.paths.state);
-            drop(core);
+            state(app).lan.save_stats(app);
+            save_state(app);
             app.exit(0);
         }
         _ => {}
@@ -1103,19 +1137,33 @@ fn run_links(app: &AppHandle, urls: Vec<String>) {
 // ================================================================== commands
 
 #[tauri::command]
-async fn get_settings(app: AppHandle) -> Settings {
-    state(&app).core.lock().unwrap().settings.clone()
+async fn get_settings(app: AppHandle, window: WebviewWindow) -> Settings {
+    let st = state(&app);
+    let mut settings = st.core.lock().unwrap().settings.clone();
+    if window.label().starts_with("break-") && !st.lan.sound_allowed() {
+        settings.sound_enabled = false;
+    }
+    settings
 }
 
 #[tauri::command]
-async fn save_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
-    apply_settings(&app, settings);
-    Ok(())
+async fn get_settings_snapshot(app: AppHandle) -> serde_json::Value {
+    state(&app).lan.get_settings(&app)
+}
+
+#[tauri::command]
+async fn save_settings(app: AppHandle, settings: Settings, base_settings: Option<Settings>, config_revision: Option<u64>) -> Result<Option<u64>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(result) = state(&app).lan.save_settings(&app, settings.clone(), base_settings, config_revision) {
+            return result;
+        }
+        apply_settings(&app, settings);
+        Ok(None)
+    }).await.map_err(|e| e.to_string())?
 }
 
 /// Stores new settings and refreshes everything that depends on them.
 fn apply_settings(app: &AppHandle, settings: Settings) {
-    let launch = settings.launch_at_login;
     #[cfg(debug_assertions)]
     if settings.verbose_logging != state(app).core.lock().unwrap().settings.verbose_logging {
         log_info!("verbose logging {}", if settings.verbose_logging { "on" } else { "off" });
@@ -1130,6 +1178,17 @@ fn apply_settings(app: &AppHandle, settings: Settings) {
         s.save(&st.paths.settings);
         core.settings = s;
     }
+    refresh_local_settings(app);
+}
+
+fn refresh_local_settings(app: &AppHandle) {
+    let launch = {
+        let st = state(app);
+        let core = st.core.lock().unwrap();
+        #[cfg(debug_assertions)]
+        logger::set_verbose(core.settings.verbose_logging || std::env::args().any(|arg| arg == "--verbose"));
+        core.settings.launch_at_login
+    };
     register_shortcuts(app);
     relabel_tray(app);
     let al = app.autolaunch();
@@ -1145,25 +1204,58 @@ fn apply_settings(app: &AppHandle, settings: Settings) {
 
 #[tauri::command]
 async fn get_state(app: AppHandle) -> Snapshot {
-    state(&app).core.lock().unwrap().snapshot()
+    state(&app).lan.get_snapshot(&app)
 }
 
 #[tauri::command]
-async fn get_stats(app: AppHandle) -> Stats {
-    state(&app).core.lock().unwrap().stats.clone()
+async fn get_stats(app: AppHandle, scope: Option<String>) -> lan_app::StatsReport {
+    state(&app).lan.get_stats(&app, scope.as_deref())
 }
 
 #[tauri::command]
-async fn reset_stats(app: AppHandle) {
+async fn reset_stats(app: AppHandle) -> Result<(), String> {
     let st = state(&app);
+    if !st.lan.is_standalone() { return Err("Switch to standalone mode to reset local history".into()); }
     let mut core = st.core.lock().unwrap();
     core.stats = Stats::default();
     core.stats.save(&st.paths.stats);
+    Ok(())
 }
 
 #[tauri::command]
-async fn action(app: AppHandle, name: String, arg: Option<i64>) {
-    run_action(&app, &name, arg);
+async fn action(app: AppHandle, window: WebviewWindow, name: String, arg: Option<i64>, break_id: Option<u64>, occurrence_id: Option<u64>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if name == "lock" {
+            if !window.label().starts_with("break-") {
+                return Err("No break is open".into());
+            }
+            return state(&app).lan.lock_break_screens(&app, break_id);
+        }
+        if let Some(result) = state(&app).lan.timer_action(&app, &name, arg, break_id, occurrence_id, true) {
+            return result;
+        }
+        run_local_action(&app, &name, arg);
+        Ok(())
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn sync_status(app: AppHandle) -> serde_json::Value {
+    state(&app).lan.status()
+}
+
+#[tauri::command]
+async fn sync_control(app: AppHandle, request: lan_app::Control) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || state(&app).lan.control(&app, request)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn sync_emergency_exit(app: AppHandle, window: WebviewWindow, break_id: Option<u64>) -> Result<(), String> {
+    if window.label() != "popover" && !window.label().starts_with("break-") {
+        return Err("No collaborative break is open".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || state(&app).lan.emergency_exit(&app, break_id))
+        .await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1173,7 +1265,17 @@ async fn get_screenshot(window: WebviewWindow, app: AppHandle) -> Option<String>
 
 #[tauri::command]
 async fn save_background(app: AppHandle, data_url: String) -> Result<(), String> {
-    let st = state(&app);
+    tauri::async_runtime::spawn_blocking(move || save_background_inner(&app, data_url)).await.map_err(|e| e.to_string())?
+}
+
+fn save_background_inner(app: &AppHandle, data_url: String) -> Result<(), String> {
+    let st = state(app);
+    if let Some(result) = st.lan.edit_asset(app, AssetKey::Background, Some(&data_url), |s| {
+        s.has_image = true;
+        s.background = "image".into();
+    }) {
+        return result;
+    }
     if data_url.len() > 25_000_000 {
         return Err("Image is too large (max ~18 MB).".into());
     }
@@ -1185,7 +1287,7 @@ async fn save_background(app: AppHandle, data_url: String) -> Result<(), String>
 
 #[tauri::command]
 async fn get_background(app: AppHandle) -> Option<String> {
-    std::fs::read_to_string(&state(&app).paths.background).ok()
+    std::fs::read_to_string(state(&app).lan.asset_path(&AssetKey::Background)?).ok()
 }
 
 // --------------------------------------------------------- break screen theme
@@ -1193,12 +1295,21 @@ async fn get_background(app: AppHandle) -> Option<String> {
 /// Stores the user's stylesheet for the break screen. Returns the name Settings shows.
 #[tauri::command]
 async fn save_break_css(app: AppHandle, name: String, css: String) -> Result<String, String> {
-    let st = state(&app);
-    settings::write_break_css(&st.paths.break_css, &css)?;
+    tauri::async_runtime::spawn_blocking(move || save_break_css_inner(&app, name, css)).await.map_err(|e| e.to_string())?
+}
+
+fn save_break_css_inner(app: &AppHandle, name: String, css: String) -> Result<String, String> {
+    let st = state(app);
     let name = settings::css_display_name(&name);
+    let css = settings::validate_css(&css)?;
+    if let Some(result) = st.lan.edit_asset(app, AssetKey::Css, Some(&css), |s| s.break_css.clone_from(&name)) {
+        return result.map(|_| name);
+    }
+    settings::write_break_css(&st.paths.break_css, &css)?;
     let mut core = st.core.lock().unwrap();
     core.settings.break_css = name.clone();
-    core.settings.save(&st.paths.settings);
+    drop(core);
+    st.lan.persist_private_settings(app);
     log_info!("break screen stylesheet set ({} bytes)", css.len());
     Ok(name)
 }
@@ -1210,18 +1321,27 @@ async fn get_break_css(app: AppHandle) -> Option<String> {
     if st.core.lock().unwrap().settings.break_css.is_empty() {
         return None;
     }
-    std::fs::read_to_string(&st.paths.break_css).ok()
+    std::fs::read_to_string(st.lan.asset_path(&AssetKey::Css)?).ok()
 }
 
 /// Goes back to the built-in look.
 #[tauri::command]
-async fn clear_break_css(app: AppHandle) {
-    let st = state(&app);
+async fn clear_break_css(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || clear_break_css_inner(&app)).await.map_err(|e| e.to_string())?
+}
+
+fn clear_break_css_inner(app: &AppHandle) -> Result<(), String> {
+    let st = state(app);
+    if let Some(result) = st.lan.edit_asset(app, AssetKey::Css, None, |s| s.break_css.clear()) {
+        return result;
+    }
     settings::remove_break_css(&st.paths.break_css);
     let mut core = st.core.lock().unwrap();
     core.settings.break_css.clear();
-    core.settings.save(&st.paths.settings);
+    drop(core);
+    st.lan.persist_private_settings(app);
     log_info!("break screen stylesheet removed");
+    Ok(())
 }
 
 // ---------------------------------------------------------- backup / restore
@@ -1231,13 +1351,14 @@ async fn clear_break_css(app: AppHandle) {
 async fn export_settings(app: AppHandle) -> Result<String, String> {
     let st = state(&app);
     let settings = st.core.lock().unwrap().settings.clone();
-    let background = if settings.has_image { std::fs::read_to_string(&st.paths.background).ok() } else { None };
-    let css = if settings.break_css.is_empty() { None } else { std::fs::read_to_string(&st.paths.break_css).ok() };
+    let read = |key| st.lan.asset_path(&key).and_then(|path| std::fs::read_to_string(path).ok());
+    let background = settings.has_image.then(|| read(AssetKey::Background)).flatten();
+    let css = (!settings.break_css.is_empty()).then(|| read(AssetKey::Css)).flatten();
     let sounds = settings
         .custom_sounds
         .iter()
         .filter_map(|c| {
-            let data_url = std::fs::read_to_string(st.paths.sounds.join(format!("{}.txt", c.id))).ok()?;
+            let data_url = read(AssetKey::Sound(c.id.clone()))?;
             Some(settings::BackupSound { id: c.id.clone(), name: c.name.clone(), data_url })
         })
         .collect();
@@ -1267,6 +1388,7 @@ async fn check_backup(text: String) -> Result<serde_json::Value, String> {
 /// Replaces the current settings, custom sounds and background with a backup's.
 #[tauri::command]
 async fn import_settings(app: AppHandle, text: String) -> Result<Settings, String> {
+    if !state(&app).lan.is_standalone() { return Err("Switch to standalone mode to restore a local backup".into()); }
     let b = settings::parse_backup(&text)?;
     let st = state(&app);
     if let Some(dir) = st.paths.background.parent() {
@@ -1316,21 +1438,31 @@ use settings::valid_sound_id;
 /// Stores an audio file (as a data URL) and adds it to the user's sound library.
 #[tauri::command]
 async fn add_custom_sound(app: AppHandle, name: String, data_url: String) -> Result<settings::CustomSound, String> {
+    tauri::async_runtime::spawn_blocking(move || add_custom_sound_inner(&app, name, data_url)).await.map_err(|e| e.to_string())?
+}
+
+fn add_custom_sound_inner(app: &AppHandle, name: String, data_url: String) -> Result<settings::CustomSound, String> {
     if !data_url.starts_with("data:audio/") && !data_url.starts_with("data:video/") {
         return Err("That doesn't look like an audio file.".into());
     }
     if data_url.len() > 11_500_000 {
         return Err("That file is too large (max 8 MB).".into());
     }
-    let st = state(&app);
-    let id = format!("s{}", chrono::Utc::now().timestamp_millis());
-    std::fs::create_dir_all(&st.paths.sounds).map_err(|e| e.to_string())?;
-    std::fs::write(st.paths.sounds.join(format!("{id}.txt")), data_url).map_err(|e| e.to_string())?;
+    let st = state(app);
+    let id = format!("s{}", uuid::Uuid::new_v4().simple());
     let name = name.trim().chars().take(60).collect::<String>();
     let sound = settings::CustomSound { id, name: if name.is_empty() { "Sound".into() } else { name } };
+    if let Some(result) = st.lan.edit_asset(app, AssetKey::Sound(sound.id.clone()), Some(&data_url), |s| {
+        s.custom_sounds.push(sound.clone());
+    }) {
+        return result.map(|_| sound);
+    }
+    std::fs::create_dir_all(&st.paths.sounds).map_err(|e| e.to_string())?;
+    std::fs::write(st.paths.sounds.join(format!("{}.txt", sound.id)), data_url).map_err(|e| e.to_string())?;
     let mut core = st.core.lock().unwrap();
     core.settings.custom_sounds.push(sound.clone());
-    core.settings.save(&st.paths.settings);
+    drop(core);
+    st.lan.persist_private_settings(app);
     Ok(sound)
 }
 
@@ -1339,20 +1471,33 @@ async fn get_custom_sound(app: AppHandle, id: String) -> Option<String> {
     if !valid_sound_id(&id) {
         return None;
     }
-    std::fs::read_to_string(state(&app).paths.sounds.join(format!("{id}.txt"))).ok()
+    std::fs::read_to_string(state(&app).lan.asset_path(&AssetKey::Sound(id))?).ok()
 }
 
 /// Deletes a sound; anything that used it falls back to a built-in sound.
 #[tauri::command]
 async fn remove_custom_sound(app: AppHandle, id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || remove_custom_sound_inner(&app, id)).await.map_err(|e| e.to_string())?
+}
+
+fn remove_custom_sound_inner(app: &AppHandle, id: String) -> Result<(), String> {
     if !valid_sound_id(&id) {
         return Err("Unknown sound.".into());
     }
-    let st = state(&app);
+    let st = state(app);
+    if let Some(result) = st.lan.edit_asset(app, AssetKey::Sound(id.clone()), None, |s| remove_custom_sound_settings(s, &id)) {
+        return result;
+    }
     let _ = std::fs::remove_file(st.paths.sounds.join(format!("{id}.txt")));
-    let key = format!("file:{id}");
     let mut core = st.core.lock().unwrap();
-    let s = &mut core.settings;
+    remove_custom_sound_settings(&mut core.settings, &id);
+    drop(core);
+    st.lan.persist_private_settings(app);
+    Ok(())
+}
+
+fn remove_custom_sound_settings(s: &mut Settings, id: &str) {
+    let key = format!("file:{id}");
     s.custom_sounds.retain(|c| c.id != id);
     if s.sound == key {
         s.sound = "chime".into();
@@ -1363,13 +1508,21 @@ async fn remove_custom_sound(app: AppHandle, id: String) -> Result<(), String> {
             r.sound = "none".into();
         }
     }
-    s.save(&st.paths.settings);
-    Ok(())
+}
+
+#[derive(serde::Serialize)]
+struct ReminderDelivery {
+    items: Vec<lan_app::PresentedReminder>,
+    active_ids: Vec<u64>,
 }
 
 #[tauri::command]
-async fn take_reminders(app: AppHandle) -> Vec<Reminder> {
-    std::mem::take(&mut *state(&app).reminder_queue.lock().unwrap())
+async fn take_reminders(app: AppHandle) -> ReminderDelivery {
+    let st = state(&app);
+    let mut items = std::mem::take(&mut *st.reminder_queue.lock().unwrap());
+    let active_ids = st.lan.active_reminder_ids();
+    items.retain(|r| r.occurrence_id.is_none_or(|id| active_ids.contains(&id)));
+    ReminderDelivery { items, active_ids }
 }
 
 #[tauri::command]
@@ -1698,20 +1851,15 @@ fn smart_reason(s: &Settings, scanner: &mut platform::ProcessScanner, frame: u64
         reason = Some(SmartHold { key: "a fullscreen app is running", app: platform::foreground_app_name(scanner) });
         fullscreen = true;
     }
-    // A fullscreen app together with any other reason (DND, sharing, a focus app) keeps holding.
-    if fullscreen && ((s.smart.dnd && platform::dnd_active()) || (s.smart.screen_share && platform::screen_shared_by_system())) {
-        fullscreen = false;
-    }
-    if reason.is_none() && s.smart.dnd && platform::dnd_active() {
-        reason = Some(SmartHold::new("Do Not Disturb is on"));
-    }
-    if reason.is_none() && s.smart.screen_share && platform::screen_shared_by_system() {
+    // Meeting and sharing protection stays identifiable even behind a fullscreen app.
+    if (reason.is_none() || fullscreen) && s.smart.screen_share && platform::screen_shared_by_system() {
         reason = Some(SmartHold::new("you're sharing or recording your screen"));
+        fullscreen = false;
     }
     let need_scan = !s.smart.apps.is_empty()
         || s.smart.screen_share
         || (s.smart.meetings && cfg!(target_os = "macos"));
-    if reason.is_none() && need_scan {
+    if (reason.is_none() || fullscreen) && need_scan {
         let names = scanner.names();
         let meeting_app = if s.smart.meetings {
             names.iter().find(|n| platform::MEETING_PROCESS_HINTS.iter().any(|h| *n == h))
@@ -1721,15 +1869,22 @@ fn smart_reason(s: &Settings, scanner: &mut platform::ProcessScanner, frame: u64
         let capture_app = if s.smart.screen_share { platform::screen_capture_app(&names) } else { None };
         if let Some(n) = meeting_app {
             reason = Some(SmartHold { key: "you're in a call", app: Some(n.clone()) });
+            fullscreen = false;
         } else if let Some(app) = capture_app {
             reason = Some(SmartHold { key: "you're sharing or recording your screen", app: Some(app.to_string()) });
+            fullscreen = false;
         } else if let Some(app) = s.smart.apps.iter().find(|a| {
             let a = a.trim().to_lowercase();
             let a = a.trim_end_matches(".exe").trim_end_matches(".app");
             !a.is_empty() && names.iter().any(|n| n == a || n.starts_with(a))
         }) {
             reason = Some(SmartHold { key: "{app} is open", app: Some(app.trim().to_string()) });
+            fullscreen = false;
         }
+    }
+    if (reason.is_none() || fullscreen) && s.smart.dnd && platform::dnd_active() {
+        reason = Some(SmartHold::new("Do Not Disturb is on"));
+        fullscreen = false;
     }
     let reason = reason.map(|r| (r, fullscreen));
     *cache = reason.clone();
@@ -1738,8 +1893,11 @@ fn smart_reason(s: &Settings, scanner: &mut platform::ProcessScanner, frame: u64
 
 fn save_state(app: &AppHandle) {
     let st = state(app);
-    let saved = st.core.lock().unwrap().saved_state();
-    saved.save(&st.paths.state);
+    if st.lan.is_standalone() {
+        st.core.lock().unwrap().saved_state().save(&st.paths.state);
+    } else {
+        st.lan.checkpoint(app);
+    }
 }
 
 fn spawn_ticker(app: AppHandle) {
@@ -1749,13 +1907,18 @@ fn spawn_ticker(app: AppHandle) {
         #[cfg(debug_assertions)]
         let mut last_hold: Option<(SmartHold, bool)> = None;
         let mut frame: u64 = 0;
+        let cadence = Duration::from_secs(1);
+        let mut next = Instant::now() + cadence;
         loop {
-            std::thread::sleep(Duration::from_secs(1));
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+            let now = Instant::now();
+            next += cadence;
+            if next <= now { next = now + cadence; }
             frame += 1;
             let idle = platform::idle_secs();
             let settings = state(&app).core.lock().unwrap().settings.clone();
             let on_break = state(&app).core.lock().unwrap().e.brk.is_some();
-            let hold = if on_break {
+            let hold = if on_break && state(&app).lan.is_standalone() {
                 cache.clone()
             } else {
                 smart_reason(&settings, &mut scanner, frame, &mut cache)
@@ -1771,6 +1934,17 @@ fn spawn_ticker(app: AppHandle) {
             evening_tick(&app);
             let lang = i18n::resolve(&settings.language);
             let fullscreen_only = hold.as_ref().map_or(false, |h| h.1);
+            let protection = hold.as_ref().map(|(hold, fullscreen)| match hold.key {
+                "you're in a call" => lan_state::Protection::Call,
+                "you're sharing or recording your screen" => lan_state::Protection::Sharing,
+                "Do Not Disturb is on" => lan_state::Protection::Focus,
+                "a fullscreen app is running" if *fullscreen => lan_state::Protection::Fullscreen,
+                _ => lan_state::Protection::App,
+            });
+            if state(&app).lan.tick(&app, idle, protection) {
+                if on_break && frame % 2 == 0 { sync_break_windows(&app); }
+                continue;
+            }
             let reason = hold.map(|h| h.0.text(lang));
             with_core(&app, |c| {
                 c.e.smart_fullscreen = fullscreen_only;
@@ -2030,13 +2204,15 @@ pub fn run() {
             }
             let stats = Stats::load(&paths.stats);
             let first_run = !settings.onboarded;
-            let launch = settings.launch_at_login;
+            let lan = lan_app::LanApp::new(data);
             let mut core = Core::new(settings, stats);
             if let Some(saved) = engine::SavedState::load(&paths.state) {
-                core.restore(&saved, engine::now_epoch());
+                let restored_at = if lan.has_saved_group() { saved.saved_at } else { engine::now_epoch() };
+                core.restore(&saved, restored_at);
             }
             app.manage(AppState {
                 core: Mutex::new(core),
+                lan,
                 paths,
                 evening: Mutex::new(evening::Controller::default()),
                 snapshots: Mutex::new(HashMap::new()),
@@ -2053,13 +2229,14 @@ pub fn run() {
             });
 
             let handle = app.handle().clone();
+            state(&handle).lan.resume(&handle);
             if let Err(e) = build_tray(&handle) {
                 log_warn!("couldn't create the tray icon: {e}");
                 return Err(e.into());
             }
             evening_startup(&handle);
             register_shortcuts(&handle);
-            if first_run && launch {
+            if first_run && state(&handle).core.lock().unwrap().settings.launch_at_login {
                 let _result = handle.autolaunch().enable();
                 #[cfg(debug_assertions)]
                 if let Err(e) = _result {
@@ -2071,6 +2248,7 @@ pub fn run() {
                 open_settings(&handle);
             }
             setup_deep_links(&handle);
+            lan_app::LanApp::spawn(handle.clone());
             spawn_ticker(handle.clone());
             dispatch_native(&handle, move |app| run_commands(app, "command-line", &parsed));
             std::thread::Builder::new().name("yonder-native-actions".into()).spawn(process_native_callbacks)?;
@@ -2078,11 +2256,15 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_settings,
+            get_settings_snapshot,
             save_settings,
             get_state,
             get_stats,
             reset_stats,
             action,
+            sync_status,
+            sync_control,
+            sync_emergency_exit,
             get_screenshot,
             export_settings,
             check_backup,

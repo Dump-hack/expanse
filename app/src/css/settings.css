@@ -348,3 +348,13 @@ button.on > .pv { outline-color: var(--accent); }
 .focus-line[hidden] { display: none; }
 .screen-access .granted { display: flex; color: var(--accent); }
 #screenAccess .list { margin-top: 10px; }
+
+#syncMode, [data-history-scope] { margin: 8px 0 12px; }
+#page-sync [id$="Port"] { width: 6em; }
+#page-sync code, #syncMessage, #syncError { overflow-wrap: anywhere; user-select: text; }
+#syncMessage:empty { display: none; }
+#syncError { color: var(--danger); }
+#syncRefresh { margin-top: 14px; }
+#syncConfirm { max-width: min(420px, 90vw); background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; }
+#syncConfirm::backdrop { background: rgba(0, 0, 0, .35); }
+#syncRestoreChoice label { display: block; margin: 12px 0 4px; }

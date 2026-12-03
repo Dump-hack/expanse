@@ -59,6 +59,7 @@
         <div class="phase" id="phase"></div>
         <div class="sub" id="sub"></div>
         <div class="label" id="label"></div>
+        <div class="label" id="connection" hidden></div>
       </div>
     </div>
 
@@ -70,6 +71,7 @@
 
     <div class="actions">
       <button class="btn primary" id="take"></button>
+      <button class="btn" id="exitLocal" hidden></button>
       <div class="pair">
         <button class="btn" id="pause"></button>
         <button class="btn" id="skip"></button>
@@ -87,6 +89,8 @@
     import { invoke, listen, action, applyTheme, fmtClock, fmtHuman } from "./js/api.js";
     import { icon } from "./js/icons.js";
     import { initI18n, t } from "./js/i18n.js";
+    import { connectionText } from "./js/device-sync.js";
+    import { dayKey, reportDate } from "./js/stats-logic.js";
 
     const $ = (s) => document.querySelector(s);
     const settings = await invoke("get_settings");
@@ -104,7 +108,6 @@
     $('[data-pause="tomorrow"]').textContent = t("Until tomorrow");
 
     const PHASES = { working: "Working", break: "On a break", paused: "Paused", smart: "Holding breaks", offhours: "Off the clock", away: "Away" };
-    const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
     // same formula as the Stats page
     function score(d) {
       if (!d || !d.screen_secs) return "—";
@@ -150,7 +153,11 @@
       $("#phase").textContent = t(PHASES[s.phase] || "Working");
       // the ring already says the countdown; only explain the unusual phases (smart pause, off hours...)
       $("#label").textContent = s.phase === "working" || brk ? "" : s.label;
+      $("#connection").textContent = connectionText(s.sync);
+      $("#connection").hidden = !s.sync;
       $("#take").disabled = !!brk;
+      $("#exitLocal").hidden = !brk || s.break_id == null;
+      $("#exitLocal").innerHTML = withIcon("close", t("Dismiss on this Mac only"));
       $("#skip").disabled = s.skip_difficulty === "hardcore" || !!brk;
       $("#pause").innerHTML = paused ? withIcon("play_arrow", t("Resume")) : withIcon("pause", t("Pause"));
       if (paused) $("#pauseMenu").hidden = true;
@@ -158,17 +165,21 @@
 
     async function refreshStats() {
       const stats = await invoke("get_stats");
-      const d = stats.days[dayKey(new Date())] || {};
+      const d = stats.days[dayKey(reportDate(stats))] || {};
       $("#tScreen").textContent = fmtHuman(d.screen_secs || 0);
       $("#tTaken").textContent = d.breaks_taken || 0;
       $("#tScore").textContent = score(d);
     }
 
     // every action closes the popover, like a menu
-    const act = (name, arg) => { action(name, arg); close(); };
+    const act = async (name, arg) => { if (await action(name, arg)) close(); };
     $("#take").onclick = () => act("take_break");
     $("#skip").onclick = () => act("skip");
     $("#settings").onclick = () => act("open_settings");
+    $("#exitLocal").onclick = async () => {
+      try { await invoke("sync_emergency_exit", { breakId: snap?.break_id }); await close(); }
+      catch (e) { $("#label").textContent = t(String(e)); }
+    };
     $("#pause").onclick = () => {
       if (snap?.phase === "paused") return act("resume");
       $("#pauseMenu").hidden = !$("#pauseMenu").hidden;

@@ -90,3 +90,9 @@ a.btn { color: var(--ink); }
 .btn.primary:hover { filter: brightness(1.04); }
 .btn.ghost { background: transparent; border-color: transparent; box-shadow: none; }
 .btn.danger { color: var(--danger); }
+
+#syncActionFeedback {
+  position: fixed; z-index: 2147483647; top: 12px; left: 50%; transform: translateX(-50%);
+  max-width: 90vw; border-radius: 8px; padding: 6px 12px; color: var(--ink);
+  background: var(--panel); box-shadow: var(--shadow); pointer-events: none;
+}

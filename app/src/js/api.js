@@ -1,8 +1,53 @@
+import { t, tr } from "./i18n.js";
+
 // Thin wrapper around the Tauri globals (withGlobalTauri = true).
 const T = window.__TAURI__;
-export const invoke = (cmd, args) => T.core.invoke(cmd, args);
-export const listen = (ev, cb) => T.event.listen(ev, (e) => cb(e.payload));
-export const action = (name, arg = null) => invoke("action", { name, arg });
+let snapshot;
+export async function invoke(cmd, args) {
+  const value = await T.core.invoke(cmd, args);
+  if (cmd === "get_state") snapshot = value;
+  return value;
+}
+export const listen = (ev, cb) => T.event.listen(ev, (e) => {
+  if (ev === "state") snapshot = e.payload;
+  cb(e.payload);
+});
+
+let messageTimer;
+let pendingActions = 0;
+function actionFeedback(message, timed = true) {
+  let feedback = document.getElementById("syncActionFeedback");
+  if (!feedback && !message) return;
+  if (!feedback) {
+    feedback = document.createElement("div");
+    feedback.id = "syncActionFeedback";
+    feedback.setAttribute("role", "status");
+    document.body.append(feedback);
+  }
+  clearTimeout(messageTimer);
+  feedback.textContent = message;
+  feedback.hidden = !message;
+  if (message && timed) messageTimer = setTimeout(() => { feedback.hidden = true; }, 5000);
+}
+
+export async function action(name, arg = null, { breakId, occurrenceId } = {}) {
+  const shared = !!(snapshot?.break_id || snapshot?.sync || breakId || occurrenceId);
+  if (["skip", "skip_held", "end_break"].includes(name)) breakId ??= snapshot?.break_id;
+  if (shared) {
+    pendingActions++;
+    actionFeedback(t("Processing…"), false);
+  }
+  try {
+    await invoke("action", { name, arg, breakId, occurrenceId });
+    if (shared && pendingActions === 1) actionFeedback("");
+    return true;
+  } catch (e) {
+    actionFeedback(tr(String(e)));
+    return false;
+  } finally {
+    if (shared) pendingActions--;
+  }
+}
 
 export function applyTheme(theme) {
   const root = document.documentElement;

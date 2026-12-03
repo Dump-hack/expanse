@@ -2,8 +2,10 @@ import { invoke, listen, action, applyTheme, fmtClock, fmtHuman } from "./api.js
 import { SOUNDS, playSound } from "./sounds.js";
 import { ANIMATED, GRADIENTS, TEXTURES } from "./backgrounds.js";
 import { icon as baseIcon, hydrateIcons, PICKABLE, ICON_PATHS } from "./icons.js";
-import { adherence, streaks, weeklySummary, heatmap, toCsv, toMarkdown, dayKey } from "./stats-logic.js";
+import { adherence, streaks, weeklySummary, heatmap, toCsv, toMarkdown, dayKey, reportDate } from "./stats-logic.js";
 import { initI18n, applyI18n, t, tr, plural, ordinal, locale, LANGUAGES } from "./i18n.js";
+import { bindDeviceSync, watchDeviceSync, refreshSync, connectionText } from "./device-sync.js";
+import { sameSettings, mergeSettingsDraft } from "./settings-draft.js";
 
 // Prefer a filled glyph when asked for "<name>_fill", falling back to the outline.
 const icon = (name, size, cls) =>
@@ -33,6 +35,80 @@ const BREAK_LENGTHS = [10, 15, 20, 30, 45, 60, 90, 120, 180, 300];
 let S; // settings
 let platform = "windows";
 let runtimeLoggingAvailable = false;
+let configRevision = null;
+let savedSettings;
+let deviceStatus = null;
+let historyScope = "shared";
+let saveQueue = Promise.resolve();
+let refreshQueued = false;
+let saveFailed = false;
+
+async function loadSettings() {
+  const snapshot = await invoke("get_settings_snapshot");
+  S = snapshot.settings;
+  configRevision = snapshot.config_revision ?? null;
+  savedSettings = JSON.parse(JSON.stringify(S));
+}
+function enqueueSettings(operation) {
+  const result = saveQueue.then(operation);
+  saveQueue = result.catch(() => {});
+  return result;
+}
+
+async function refreshSharedSettings() {
+  const snapshot = await invoke("get_settings_snapshot");
+  if (sameSettings(snapshot.settings, savedSettings)) {
+    configRevision = snapshot.config_revision ?? null;
+    return;
+  }
+  // IME composition and native number editors can contain text that is not yet
+  // available as an input value. Their end events request another refresh.
+  if (composing || document.activeElement?.validity?.badInput || $("dialog[open], #page-sync[aria-busy]")) {
+    deferredRefresh = true;
+    return;
+  }
+  const language = mergeSettingsDraft(savedSettings.language, S.language, snapshot.settings.language);
+  if (language !== S.language) await initI18n(language);
+  // A local edit may have arrived while the snapshot or language was loading.
+  const merged = mergeSettingsDraft(savedSettings, S, snapshot.settings);
+  savedSettings = snapshot.settings;
+  configRevision = snapshot.config_revision ?? null;
+  if (!sameSettings(S, merged)) {
+    S = merged;
+    repaintSettings();
+  }
+}
+
+function checkSharedSettings() {
+  if (refreshQueued) return;
+  refreshQueued = true;
+  return enqueueSettings(async () => {
+    refreshQueued = false;
+    await refreshSharedSettings();
+  }).catch(e => toast(tr(String(e))));
+}
+
+function persistSettings() {
+  return enqueueSettings(async () => {
+    const desired = JSON.parse(JSON.stringify(S));
+    if (!sameSettings(savedSettings, desired)) {
+      try {
+        const revision = await invoke("save_settings", { settings: desired, baseSettings: savedSettings, configRevision });
+        configRevision = revision ?? null;
+        savedSettings = desired;
+      } catch (e) {
+        saveFailed = true;
+        $("#syncReloadRow").hidden = false;
+        throw e;
+      }
+    }
+    saveFailed = false;
+    $("#syncReloadRow").hidden = true;
+    // The returned revision acknowledges this write. Read the resulting values
+    // as well: the host may already have accepted changes from the other Mac.
+    if (platform === "macos") checkSharedSettings();
+  });
+}
 
 // ------------------------------------------------------------------ helpers
 const get = (path) => path.split(".").reduce((o, k) => o?.[k], S);
@@ -46,7 +122,7 @@ function save() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
     try {
-      await invoke("save_settings", { settings: S });
+      await persistSettings();
     } catch (e) {
       toast(t("Couldn't save: {e}", { e }));
     }
@@ -256,6 +332,7 @@ function go(page) {
   }
   $("#scroll").scrollTop = 0;
   if (page === "stats") renderStats();
+  if (page === "sync") refreshSync();
 }
 
 function initNav() {
@@ -384,9 +461,9 @@ function pickSoundFile() {
       });
       try {
         const sound = await invoke("add_custom_sound", { name: f.name.replace(/\.[^.]+$/, ""), dataUrl });
-        S.custom_sounds = [...(S.custom_sounds || []), sound];
-        refreshSoundPickers();
-        renderSoundLibrary();
+        // This IPC already persists the library. Use its accepted list as the
+        // baseline so selecting the sound never submits an old library again.
+        await enqueueSettings(refreshSharedSettings);
         toast(t("Sound added"));
         resolve(sound);
       } catch (e) {
@@ -407,14 +484,10 @@ function renderSoundLibrary() {
     const row = el(`<div class="item-row"><button class="btn ghost icon-only play" title="${esc(t("Preview"))}">${icon("play_arrow_fill", 18)}</button><div class="grow">${esc(c.name)}</div><button class="x" title="${esc(t("Remove"))}">${X()}</button></div>`);
     $(".play", row).onclick = () => playSound("file:" + c.id, S.volume);
     $(".x", row).onclick = async () => {
-      await invoke("remove_custom_sound", { id: c.id });
-      // mirror what the app did, so the next save doesn't bring it back
-      const key = "file:" + c.id;
-      S.custom_sounds = S.custom_sounds.filter((x) => x.id !== c.id);
-      if (S.sound === key) S.sound = "chime";
-      for (const r of [S.wellness.posture, S.wellness.blink, ...S.wellness.custom]) if (r.sound === key) r.sound = "none";
-      refreshSoundPickers();
-      renderSoundLibrary();
+      try {
+        await invoke("remove_custom_sound", { id: c.id });
+        await enqueueSettings(refreshSharedSettings);
+      } catch (e) { toast(tr(String(e))); }
     };
     list.appendChild(row);
   }
@@ -430,11 +503,13 @@ document.addEventListener("change", async (e) => {
   if (!(sel instanceof HTMLSelectElement) || sel.value !== "__add") return;
   e.stopImmediatePropagation();
   sel.value = sel.dataset.prev ?? (sel.dataset.none === "1" ? "none" : "chime");
+  const findSelect = locateControl(sel);
   const sound = await pickSoundFile();
-  if (sound) {
-    sel.value = "file:" + sound.id;
-    sel.dataset.prev = sel.value;
-    sel.dispatchEvent(new Event("change", { bubbles: true }));
+  const picker = findSelect();
+  if (sound && picker) {
+    picker.value = "file:" + sound.id;
+    picker.dataset.prev = picker.value;
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
   }
 }, true);
 
@@ -451,20 +526,33 @@ function initCustomCss() {
     if (!f) return;
     if (f.size > 256 * 1024) return toast(t("That stylesheet is too large (max 256 KB)."));
     try {
-      S.break_css = await invoke("save_break_css", { name: f.name, css: await f.text() });
-      paintCss();
+      await invoke("save_break_css", { name: f.name, css: await f.text() });
+      await enqueueSettings(refreshSharedSettings);
       toast(t("Theme saved"));
     } catch (err) {
       toast(t(String(err)));
     }
   };
   $("#cssReset").onclick = async () => {
-    await invoke("clear_break_css");
-    S.break_css = "";
-    paintCss();
-    toast(t("Theme removed"));
+    try {
+      await invoke("clear_break_css");
+      await enqueueSettings(refreshSharedSettings);
+      toast(t("Theme removed"));
+    } catch (e) { toast(tr(String(e))); }
   };
   paintCss();
+}
+
+let imageRead = 0;
+async function refreshImagePreview() {
+  const read = ++imageRead;
+  const img = $('#bgSwatches [data-bg="image"]');
+  if (!img || !S.has_image) return;
+  const data = await invoke("get_background");
+  if (read === imageRead && data) {
+    img.style.backgroundImage = `url(${data})`;
+    $(".plus", img)?.remove();
+  }
 }
 
 function initScreen() {
@@ -504,7 +592,7 @@ function initScreen() {
   }
   const img = el(`<button class="swatch upload" data-bg="image" title="${esc(t("Click to choose, double-click to replace"))}"><span>${esc(t("Your image"))}</span><b class="plus">${icon("add", 26)}</b></button>`);
   box.appendChild(img);
-  if (S.has_image) invoke("get_background").then((u) => { if (u) { img.style.backgroundImage = `url(${u})`; $(".plus", img)?.remove(); } });
+  refreshImagePreview();
   box.addEventListener("click", (e) => {
     const s = e.target.closest(".swatch");
     if (!s) return;
@@ -522,12 +610,15 @@ function initScreen() {
     r.onload = async () => {
       try {
         await invoke("save_background", { dataUrl: r.result });
-        S.has_image = true;
-        S.background = "image";
-        img.style.backgroundImage = `url(${r.result})`;
-        $(".plus", img)?.remove();
-        paint();
-        save();
+        if (deviceStatus && deviceStatus.role !== "standalone" && !deviceStatus.temporary_standalone) {
+          await enqueueSettings(refreshSharedSettings);
+        } else {
+          S.has_image = true;
+          S.background = "image";
+          paint();
+          save();
+        }
+        refreshImagePreview();
         toast(t("Background image saved"));
       } catch (err) {
         toast(String(err));
@@ -605,6 +696,7 @@ function reminderCard(r, { builtin, onRemove }) {
     </div>
     ${builtin ? "" : `<div style="margin-top:8px"><input type="text" class="body" maxlength="80" style="width:100%" value="${esc(tr(r.body))}" placeholder="${esc(t("Optional description"))}" /></div>`}
   </div>`);
+  card.dataset.recordId = r.id;
   $(".pick", card)?.replaceWith(iconPicker(r.icon, (n) => { r.icon = n; save(); }));
   soundOptions($(".snd", card), true);
   $(".snd", card).value = r.sound;
@@ -722,7 +814,7 @@ function initEvening() {
   $("#evPreview").onclick = async () => {
     clearTimeout(saveTimer);
     try {
-      await invoke("save_settings", { settings: S });
+      await persistSettings();
       await action("evening_preview");
       toast(t("Previewing the filter for a few seconds"));
     } catch (e) {
@@ -791,6 +883,7 @@ function initSchedule() {
           <label>${esc(t("For"))} <input type="number" class="du" min="1" max="240" value="${p.duration_mins}" /> ${esc(t("min"))}</label>
           <span class="dp"></span>
         </div></div>`);
+      card.dataset.recordId = p.id;
       $(".dp", card).replaceWith(daysPicker(p.days));
       $(".pick", card).replaceWith(iconPicker(p.icon, (n) => { p.icon = n; save(); }));
       const on = (sel, ev, fn) => $(sel, card).addEventListener(ev, (e) => { fn(e.target); save(); });
@@ -877,10 +970,13 @@ function score(d) {
 }
 
 async function renderStats() {
-  const stats = await invoke("get_stats");
+  const scope = selectedScope();
+  const stats = await selectedStats();
+  if (scope !== selectedScope()) return;
+  const today = reportDate(stats);
   const days = [];
   for (let i = 13; i >= 0; i--) {
-    const d = new Date();
+    const d = new Date(today);
     d.setDate(d.getDate() - i);
     days.push({ date: d, ...(stats.days[dayKey(d)] || {}) });
   }
@@ -892,8 +988,8 @@ async function renderStats() {
   $("#sTaken").textContent = sum(last7, "breaks_taken");
   $("#sNatural").textContent = sum(last7, "natural_breaks");
 
-  renderWeek(stats.days);
-  renderHeat(stats.days);
+  renderWeek(stats.days, today);
+  renderHeat(stats.days, today);
 
   const max = Math.max(3600, ...days.map((d) => d.screen_secs || 0));
   const maxB = Math.max(1, ...days.map((d) => d.breaks_taken || 0));
@@ -916,8 +1012,8 @@ const pct = (a) => Math.round((a ?? 0) * 100);
 const signed = (n, fmt = String) => (n > 0 ? "+" : n < 0 ? "−" : "") + fmt(Math.abs(n));
 const daysLabel = (n) => plural(n, "1 day", "{n} days");
 
-function renderWeek(days) {
-  const { thisWeek: a, lastWeek: b } = weeklySummary(days, S.work_mins);
+function renderWeek(days, today) {
+  const { thisWeek: a, lastWeek: b } = weeklySummary(days, S.work_mins, today);
   const hasLast = b.screen_secs > 0;
   const tile = (label, cur, prev, fmt) => {
     const diff = cur - prev;
@@ -931,17 +1027,17 @@ function renderWeek(days) {
     (a.adherence == null
       ? `<div class="stat"><div class="l">${esc(t("Adherence"))}</div><div class="v">—</div><div class="delta"> </div></div>`
       : tile(t("Adherence"), pct(a.adherence), pct(b.adherence), (n) => n + "%"));
-  const { current, best } = streaks(days, S.work_mins);
+  const { current, best } = streaks(days, S.work_mins, today);
   $("#sStreak").textContent = daysLabel(current);
   $("#sBest").textContent = daysLabel(best);
 }
 
-function renderHeat(days) {
-  const { weeks } = heatmap(days, S.work_mins);
+function renderHeat(days, today) {
+  const { weeks } = heatmap(days, S.work_mins, today);
   const fmt = (o) => new Intl.DateTimeFormat(locale(), o);
   const month = fmt({ month: "short" });
   const full = fmt({ weekday: "long", day: "numeric", month: "long", year: "numeric" });
-  const todayKey = dayKey(new Date());
+  const todayKey = dayKey(today);
   let html = "";
   let lastMonth = -1;
   let lastCol = -9;
@@ -980,33 +1076,79 @@ function download(name, text, type) {
 }
 
 async function exportHistory(kind) {
-  const stats = await invoke("get_stats");
+  const scope = selectedScope();
+  const metadata = reportMetadata(scope);
+  const stats = await selectedStats();
   const keys = Object.keys(stats.days);
   if (!keys.length) return toast(t("Nothing to export yet"));
   const stamp = dayKey(new Date());
-  if (kind === "csv") download(`yonder-history-${stamp}.csv`, toCsv(stats.days), "text/csv");
+  const filename = ["yonder-history", scope, stamp].filter(Boolean).join("-");
+  if (kind === "csv") download(`${filename}.csv`, toCsv(stats.days, metadata), "text/csv");
   else {
     const dfmt = new Intl.DateTimeFormat(locale(), { weekday: "short", year: "numeric", month: "short", day: "numeric" });
+    const shared = scope === "shared";
+    const headers = [t("Date"), t("Screen time"), t("Breaks taken"), t("Skipped"), t("Natural breaks"), t("Reminders done"), t("Longest stretch")];
+    if (shared) headers.push(t("Rest time"), t("Time with incomplete coverage"));
     const md = toMarkdown(stats.days, {
       title: t("Yonder break journal"),
-      summary: t("Exported on {date}. {n} days of history, newest first.", { date: dfmt.format(new Date()), n: keys.length }),
-      headers: [t("Date"), t("Screen time"), t("Breaks taken"), t("Skipped"), t("Natural breaks"), t("Reminders done"), t("Longest stretch")],
+      summary: [t("Exported on {date}. {n} days of history, newest first.", { date: dfmt.format(new Date()), n: keys.length }),
+        ...Object.entries(metadata).map(([key, value]) => `${key}: ${value}`)].join("\n\n"),
+      headers,
+      shared,
       fmtDate: (d) => dfmt.format(d),
       fmtDur: fmtHuman,
     });
-    download(`yonder-history-${stamp}.md`, md, "text/markdown");
+    download(`${filename}.md`, md, "text/markdown");
   }
   toast(t("History exported"));
 }
 
 let confirmReset = 0;
+function selectedScope() {
+  return deviceStatus && deviceStatus.role !== "standalone" ? historyScope : null;
+}
+function selectedStats() {
+  return invoke("get_stats", { scope: selectedScope() });
+}
+function reportMetadata(scope) {
+  if (!scope) return {};
+  const metadata = { scope, generated_at: new Date().toISOString() };
+  if (scope === "shared") {
+    metadata.group_id = deviceStatus.group_id;
+    metadata.time_zone = deviceStatus.time_zone || t("Unknown");
+    metadata.coverage = deviceStatus.coverage || "unknown";
+    metadata.cached = !!deviceStatus.cached;
+  } else {
+    metadata.time_zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  }
+  return metadata;
+}
+function paintHistoryScope() {
+  const selected = selectedScope();
+  for (const picker of $$("[data-history-scope]")) {
+    picker.hidden = !selected;
+    for (const button of $$("button", picker)) {
+      button.classList.toggle("on", button.dataset.scope === selected);
+      button.setAttribute("aria-pressed", String(button.dataset.scope === selected));
+    }
+  }
+  $("#resetStats").hidden = !!selected;
+}
 function initStats() {
+  for (const button of $$("[data-history-scope] button")) button.onclick = () => {
+    historyScope = button.dataset.scope;
+    paintHistoryScope();
+    refreshToday();
+    if (current === "stats") renderStats();
+  };
+  paintHistoryScope();
   $("#exportCsv").onclick = () => exportHistory("csv");
   $("#exportMd").onclick = () => exportHistory("md");
   $("#exportStats").onclick = async () => {
-    const stats = await invoke("get_stats");
-    const blob = new Blob([JSON.stringify(stats, null, 2)], { type: "application/json" });
-    Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: "yonder-stats.json" }).click();
+    const scope = selectedScope();
+    const metadata = reportMetadata(scope);
+    const stats = await selectedStats();
+    download(scope ? `yonder-stats-${scope}.json` : "yonder-stats.json", JSON.stringify(scope ? { metadata, ...stats } : stats, null, 2), "application/json");
   };
   $("#resetStats").onclick = async () => {
     // two clicks within 3 s, instead of a modal dialog
@@ -1016,7 +1158,7 @@ function initStats() {
       setTimeout(() => ($("#resetStats").textContent = t("Reset stats")), 3000);
       return;
     }
-    await invoke("reset_stats");
+    await invoke("reset_stats", { scope: selectedScope() });
     $("#resetStats").textContent = t("Reset stats");
     renderStats();
     refreshToday();
@@ -1034,7 +1176,7 @@ function resetImportButton() {
 }
 
 function initBackup() {
-  resetImportButton();
+  if (pendingImport) $("#importSettings").textContent = t("Click again to replace your settings");
   $("#exportSettings").onclick = async () => {
     try {
       const text = await invoke("export_settings");
@@ -1053,9 +1195,13 @@ function initBackup() {
     const text = pendingImport;
     resetImportButton();
     try {
-      S = await invoke("import_settings", { text });
-      applyTheme(S.theme);
-      await relocalize(); // rebuild every page from the imported settings
+      clearTimeout(saveTimer);
+      await enqueueSettings(async () => {
+        await invoke("import_settings", { text, configRevision });
+        await loadSettings();
+        saveFailed = false;
+        await relocalize();
+      });
       toast(t("Settings imported"));
     } catch (e) {
       toast(tr(String(e)));
@@ -1069,7 +1215,7 @@ function initBackup() {
       const text = await f.text();
       await invoke("check_backup", { text });
       pendingImport = text;
-      importBtn.textContent = t("Click again to replace your settings");
+      $("#importSettings").textContent = t("Click again to replace your settings");
       toast(t("Backup file looks good. Click Import again within 10 seconds to replace your current settings."));
       clearTimeout(importTimer);
       importTimer = setTimeout(resetImportButton, 10000);
@@ -1081,8 +1227,10 @@ function initBackup() {
 
 // ------------------------------------------------------------------ today
 async function refreshToday() {
-  const stats = await invoke("get_stats");
-  const d = stats.days[dayKey(new Date())] || {};
+  const scope = selectedScope();
+  const stats = await selectedStats();
+  if (scope !== selectedScope()) return;
+  const d = stats.days[dayKey(reportDate(stats))] || {};
   $("#tScreen").textContent = fmtHuman(d.screen_secs || 0);
   $("#tTaken").textContent = d.breaks_taken || 0;
   $("#tSkipped").textContent = d.breaks_skipped || 0;
@@ -1110,13 +1258,18 @@ function renderState(s) {
   renderFocus(s.focus);
   $("#homePhase").textContent = t(PHASES[s.phase] || "Working");
   $("#homeLabel").textContent = s.label;
+  $("#syncStateRow").hidden = !s.sync;
+  $("#syncState").textContent = s.label;
+  $("#syncProtectionRow").hidden = !s.sync || !s.reason;
+  $("#syncProtection").textContent = s.reason || "";
   $("#homeSkip").disabled = s.skip_difficulty === "hardcore";
   const pause = $("#homePause");
   pause.textContent = t(s.phase === "paused" ? "Resume" : "Pause 30 min");
   pause.onclick = () => (s.phase === "paused" ? action("resume") : action("pause", 30));
   const side = $("#sideStatus");
-  side.textContent = s.label;
-  side.className = "status " + (s.phase === "paused" || s.phase === "offhours" ? "paused" : s.phase === "break" ? "break" : "");
+  const connection = connectionText(s.sync);
+  side.textContent = connection ? s.label + " · " + connection : s.label;
+  side.className = "status " + (s.phase === "paused" || s.phase === "offhours" || (s.sync && s.sync.connection !== "connected") ? "paused" : s.phase === "break" ? "break" : "");
 }
 
 // ------------------------------------------------------------------- about
@@ -1146,14 +1299,17 @@ function initLanguage() {
     `<option value="system">${esc(t("System default"))}</option>` +
     LANGUAGES.map((l) => `<option value="${l.code}">${esc(l.name)}</option>`).join("");
   sel.value = S.language || "system";
-  sel.addEventListener("change", async () => {
-    S.language = sel.value;
-    clearTimeout(saveTimer);
-    await invoke("save_settings", { settings: S }); // also re-labels the tray
-    await relocalize();
-  });
+  sel.addEventListener("change", () => changeLanguage(sel.value));
   // ordinal option labels for "Every Nth break"
   $$("select[data-bind='long_every'] option").forEach((o) => (o.textContent = t("{nth} break", { nth: ordinal(Number(o.value)) })));
+}
+
+async function changeLanguage(language) {
+  S.language = language;
+  clearTimeout(saveTimer);
+  try { await persistSettings(); }
+  catch (e) { toast(t("Couldn't save: {e}", { e })); }
+  await relocalize();
 }
 
 // ------------------------------------------------------------ first-run setup
@@ -1176,12 +1332,7 @@ function initSetup() {
   sel.innerHTML =
     `<option value="system">${esc(t("System default"))}</option>` + LANGUAGES.map((l) => `<option value="${l.code}">${esc(l.name)}</option>`).join("");
   sel.value = S.language || "system";
-  sel.addEventListener("change", async () => {
-    S.language = sel.value;
-    clearTimeout(saveTimer);
-    await invoke("save_settings", { settings: S });
-    await relocalize(); // rebuilds this overlay and stays on the same step
-  });
+  sel.addEventListener("change", () => changeLanguage(sel.value));
 
   // timing modes
   const modes = $("#setupModes");
@@ -1257,21 +1408,78 @@ function initSetup() {
 // so a language change can rebuild every page in place instead of reloading.
 const PRISTINE = document.querySelector(".app").cloneNode(true);
 
-/** Re-renders the whole window in the current language, staying on the same page. */
-async function relocalize() {
+// An interval or time commits on change (usually blur). Keep its native edit
+// across a remote repaint, including changes made before the debounce fires.
+const editingValue = new WeakSet();
+let composing = false;
+let deferredRefresh = false;
+function resumeRefresh() {
+  if (deferredRefresh) {
+    deferredRefresh = false;
+    checkSharedSettings();
+  }
+}
+document.addEventListener("compositionstart", () => { composing = true; });
+document.addEventListener("compositionend", () => { composing = false; resumeRefresh(); });
+document.addEventListener("close", resumeRefresh, true);
+document.addEventListener("focusout", resumeRefresh);
+document.addEventListener("input", e => {
+  if (e.target.matches('input[type="number"], input[type="time"], input[type="range"]')) editingValue.add(e.target);
+  if (!e.target.validity?.badInput) resumeRefresh();
+}, true);
+document.addEventListener("change", e => editingValue.delete(e.target), true);
+
+// Look up the same editor after a repaint, even if a reminder moved in its list.
+function locateControl(control) {
+  if (control.id) return () => document.getElementById(control.id);
+  const owner = control.closest("[data-record-id], [id]");
+  const scope = owner.dataset.recordId
+    ? `#${CSS.escape(owner.parentElement.id)} [data-record-id="${CSS.escape(owner.dataset.recordId)}"]`
+    : `#${CSS.escape(owner.id)}`;
+  const selector = control.tagName;
+  const index = $$(selector, owner).indexOf(control);
+  return () => $(scope)?.querySelectorAll(selector)[index];
+}
+
+function repaintSettings() {
   const page = current;
   const scrollTop = $("#scroll").scrollTop;
-  await initI18n(S.language);
+  const active = document.activeElement;
+  const input = active?.matches("input, select, textarea") && active;
+  const findInput = input && locateControl(input);
+  const raw = input && editingValue.has(input) ? input.value : undefined;
+  const selection = input && input.selectionStart != null ? [input.selectionStart, input.selectionEnd, input.selectionDirection] : null;
+  // These are local drafts, outside Settings. Keep them even when another
+  // setting changes while focus is elsewhere.
+  const fields = $$("#msgNew, #appNew, #syncPairForm input, #syncPairForm select, #syncReconnectForm input, #syncReconnectForm select");
+  const localValues = fields.map(field => [field.id, field.value]);
   const app = document.querySelector(".app");
   const fresh = PRISTINE.cloneNode(true);
-  fresh.style.opacity = "0.55";
   app.replaceWith(fresh);
+  applyTheme(S.theme);
   renderAll();
+  for (const [id, value] of localValues) document.getElementById(id).value = value;
   go(page);
   $("#scroll").scrollTop = scrollTop;
-  renderState(await invoke("get_state"));
+  const restored = findInput && findInput();
+  if (restored && !restored.disabled) {
+    restored.focus({ preventScroll: true });
+    if (raw !== undefined) {
+      restored.value = raw;
+      editingValue.add(restored);
+      restored.addEventListener("blur", () => {
+        if (editingValue.has(restored)) restored.dispatchEvent(new Event("change", { bubbles: true }));
+      }, { once: true });
+    }
+    if (selection) restored.setSelectionRange(...selection);
+  }
+  invoke("get_state").then(renderState);
   refreshToday();
-  fresh.animate([{ opacity: 0.55 }, { opacity: 1 }], { duration: 180, easing: "ease-out" }).finished.then(() => (fresh.style.opacity = ""));
+}
+
+async function relocalize() {
+  await initI18n(S.language);
+  repaintSettings();
 }
 
 /** Everything that builds or wires up the window's DOM (safe to run again on fresh markup). */
@@ -1291,6 +1499,10 @@ function renderAll() {
   paintTiles();
   hydrateIcons();
   initNav();
+  $('#nav [data-page="sync"]').hidden = platform !== "macos";
+  if (platform === "macos") bindDeviceSync();
+  $("#syncReloadRow").hidden = !saveFailed;
+  $("#syncReloadSettings").onclick = () => persistSettings().catch(e => toast(t("Couldn't save: {e}", { e })));
   initFocus();
   bindAll();
   initBreaks();
@@ -1307,27 +1519,38 @@ function renderAll() {
   initSetup();
   refreshVisibility();
   refreshSummaries();
+  if (platform === "linux") $("#pauseMediaNote").textContent = t("Needs playerctl. Resumes afterwards, only what Yonder paused.");
+  if (platform === "macos") $("#hapticsBox").hidden = false;
+  if (platform === "windows") {
+    $("#trayTitleRow").hidden = true;
+    $("#trayIconRow").hidden = false;
+  }
 }
 
 /** One-time startup: load settings, then render; global listeners are attached only here. */
 async function init() {
-  [S, platform, runtimeLoggingAvailable] = await Promise.all([
-    invoke("get_settings"), invoke("platform_name"), invoke("runtime_logging_available").catch(() => false),
+  [, platform, runtimeLoggingAvailable] = await Promise.all([
+    loadSettings(), invoke("platform_name"), invoke("runtime_logging_available").catch(() => false),
   ]);
   if (platform === "macos") screenGranted = await invoke("screen_access");
   applyTheme(S.theme);
   await initI18n(S.language);
   renderAll();
-  if (platform === "linux") {
-    const note = document.getElementById("pauseMediaNote");
-    if (note) note.textContent = t("Needs playerctl. Resumes afterwards, only what Yonder paused.");
-  }
-  // Trackpad haptics use NSHapticFeedbackManager, so only macOS offers them.
-  if (platform === "macos") $("#hapticsBox").hidden = false;
-  // Windows can't draw text beside a tray icon, so it gets the countdown drawn into the icon instead.
-  if (platform === "windows") {
-    $("#trayTitleRow").hidden = true;
-    $("#trayIconRow").hidden = false;
+  if (platform === "macos") {
+    await listen("sync-config", checkSharedSettings);
+    await listen("sync-assets", () => {
+      checkSharedSettings();
+      refreshImagePreview();
+      refreshSoundPickers();
+    });
+    await watchDeviceSync((status, previous) => {
+      deviceStatus = status;
+      if (!$("#page-sync").hasAttribute("aria-busy") && !composing && !$("dialog[open]")) resumeRefresh();
+      paintHistoryScope();
+      const switched = previous && (previous.role !== status.role || previous.temporary_standalone !== status.temporary_standalone);
+      if (switched) refreshToday();
+      if (switched || status.config_revision != null && !status.temporary_standalone && status.config_revision !== configRevision) checkSharedSettings();
+    });
   }
   go("today");
   // Back from a "Quit & Reopen" after a permission request: return to that screen.
