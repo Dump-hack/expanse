@@ -636,6 +636,43 @@ fn primary_rect(app: &AppHandle, mons: &[tauri::Monitor]) -> monitors::Rect {
         .unwrap_or((0, 0, 0, 0))
 }
 
+fn show_break_window(window: &WebviewWindow, gentle: bool, is_primary: bool) {
+    if gentle {
+        show_quietly(window);
+    } else {
+        let _ = window.show();
+        if is_primary {
+            let _ = window.set_focus();
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn show_macos_break_window(window: &WebviewWindow, gentle: bool, is_primary: bool) -> bool {
+    const FULL_SCREEN_AUXILIARY: usize = 1 << 8;
+    const CAN_JOIN_ALL_APPLICATIONS: usize = 1 << 18;
+    let can_join_all_applications = sysinfo::System::os_version()
+        .and_then(|version| version.split('.').next()?.parse::<u32>().ok())
+        .is_some_and(|major| major >= 13);
+    let overlay = window.clone();
+    window.run_on_main_thread(move || {
+        if let Ok(native) = overlay.ns_window() {
+            let native = native as *mut objc2::runtime::AnyObject;
+            unsafe {
+                // All workspaces covers normal desktops. These flags also let the overlay
+                // join another app's native fullscreen Space without opening its own.
+                let mut behavior: usize = objc2::msg_send![native, collectionBehavior];
+                behavior |= FULL_SCREEN_AUXILIARY;
+                if can_join_all_applications {
+                    behavior |= CAN_JOIN_ALL_APPLICATIONS;
+                }
+                let _: () = objc2::msg_send![native, setCollectionBehavior: behavior];
+            }
+        }
+        show_break_window(&overlay, gentle, is_primary);
+    }).is_ok()
+}
+
 /// Opens the break overlay for one monitor. Only the primary one carries the controls
 /// and the sound (`?primary=1`) and takes focus; `shot` is that monitor's own desktop picture.
 fn open_break_window(app: &AppHandle, m: &tauri::Monitor, is_primary: bool, shot: Option<String>) {
@@ -681,17 +718,17 @@ fn open_break_window(app: &AppHandle, m: &tauri::Monitor, is_primary: bool, shot
     // user's apps undisturbed), never focused, and the mouse passes straight through.
     if gentle {
         let _ = w.set_ignore_cursor_events(true);
-        strip_title_bar(&w, *m.position(), *m.size());
-        show_quietly(&w);
-        return;
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = w.set_fullscreen(true);
-    strip_title_bar(&w, *m.position(), *m.size());
-    let _ = w.show();
-    if is_primary {
-        let _ = w.set_focus();
+    if !gentle {
+        let _ = w.set_fullscreen(true);
     }
+    strip_title_bar(&w, *m.position(), *m.size());
+    #[cfg(target_os = "macos")]
+    if show_macos_break_window(&w, gentle, is_primary) {
+        return;
+    }
+    show_break_window(&w, gentle, is_primary);
 }
 
 /// Keeps the break overlays in step with the monitors while a break is showing: a
