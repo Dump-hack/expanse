@@ -300,6 +300,52 @@ impl Runtime {
         }
     }
 
+    fn update_break_overlay(
+        &mut self,
+        id: Option<u64>,
+        break_info: Option<&engine::BreakInfo>,
+        presentable: bool,
+        retain_offline_overlay: bool,
+        quiet: bool,
+        effects: &mut Vec<Effect>,
+    ) -> bool {
+        let mut notify = false;
+        // Loss of authority must not open a new overlay or extend an existing
+        // one. The already-visible overlay may finish at its original deadline.
+        if self.shown.is_some_and(|(shown, deadline)| {
+            Some(shown) != id || (!presentable && !retain_offline_overlay) || quiet || Instant::now() >= deadline
+        }) {
+            #[cfg(debug_assertions)]
+            self.finish_overlay_log("authority_or_presentation_changed");
+            effects.insert(0, Effect::EndBreak { delay_ms: 0 });
+            if let Some((shown, deadline)) = self.shown.take() {
+                if Some(shown) == id && (presentable || Instant::now() >= deadline) {
+                    self.dismissed_break = Some(shown);
+                    notify = quiet && Instant::now() < deadline;
+                }
+            }
+        }
+        if let (Some(id), Some(b)) = (id, break_info) {
+            if presentable
+                && self.shown.is_none()
+                && self.dismissed_break != Some(id)
+                && b.remaining() > 0
+            {
+                if quiet {
+                    self.dismissed_break = Some(id);
+                    notify = true;
+                } else {
+                    self.shown = Some((
+                        id,
+                        Instant::now() + Duration::from_secs(b.remaining().min(86_400)),
+                    ));
+                    effects.push(Effect::StartBreak);
+                }
+            }
+        }
+        notify
+    }
+
     fn accepts_offline_action(&self, core: &Core, break_id: Option<u64>, occurrence_id: Option<u64>) -> bool {
         occurrence_id.is_none() && break_id.is_none_or(|id| core.offline_break_is_inherited()
             && self.shown.is_some_and(|(shown, _)| shown == id))
@@ -2445,7 +2491,6 @@ impl LanApp {
             .protection
             .is_some_and(Protection::suppress_overlay);
         let show_prebreak = presentable && !quiet && prebreak && id.is_none();
-        let mut notify = false;
         effects.retain(|e| match e {
             Effect::StartBreak | Effect::EndBreak { .. } | Effect::ShowReminders(_)
             | Effect::ShowPrebreak | Effect::SaveStats => false,
@@ -2453,40 +2498,15 @@ impl LanApp {
             Effect::Lock | Effect::Haptic(_) => presentable && !quiet,
             _ => true,
         });
-        // Loss of authority must not open a new overlay or extend an existing
-        // one. The already-visible overlay may finish at its original deadline.
         let retain_offline_overlay = is_client && !is_live && runtime.activity.can_present();
-        if runtime.shown.is_some_and(|(shown, deadline)| {
-            Some(shown) != id || (!presentable && !retain_offline_overlay) || quiet || Instant::now() >= deadline
-        }) {
-            #[cfg(debug_assertions)]
-            runtime.finish_overlay_log("authority_or_presentation_changed");
-            effects.insert(0, Effect::EndBreak { delay_ms: 0 });
-            if let Some((shown, deadline)) = runtime.shown.take() {
-                if Some(shown) == id && (presentable || Instant::now() >= deadline) {
-                    runtime.dismissed_break = Some(shown);
-                    notify = quiet && Instant::now() < deadline;
-                }
-            }
-        }
-        if let (Some(id), Some(b)) = (id, breaks) {
-            if presentable
-                && runtime.shown.is_none()
-                && runtime.dismissed_break != Some(id)
-                && b.remaining() > 0
-            {
-                runtime.shown = Some((
-                    id,
-                    Instant::now() + Duration::from_secs(b.remaining().min(86_400)),
-                ));
-                if quiet {
-                    runtime.dismissed_break = Some(id);
-                    notify = true;
-                } else {
-                    effects.push(Effect::StartBreak);
-                }
-            }
-        }
+        let notify = runtime.update_break_overlay(
+            id,
+            breaks.as_ref(),
+            presentable,
+            retain_offline_overlay,
+            quiet,
+            &mut effects,
+        );
         if show_prebreak != runtime.prebreak {
             runtime.prebreak = show_prebreak;
             if show_prebreak {
@@ -2534,6 +2554,10 @@ impl LanApp {
         }
         drop(runtime);
         if notify {
+            #[cfg(debug_assertions)]
+            if let Some(id) = id {
+                super::log_info!("lan state: quiet_break_notification break_id={id}");
+            }
             super::notify_break_quiet(app);
         }
         if !reminders.is_empty() {
@@ -3104,6 +3128,39 @@ mod tests {
         assert!(group.update_prebreak(&core.tick_group(Some(2), None, 121, 1)));
         assert!(core.e.brk.is_some());
         assert!(!group.prebreak_visible);
+    }
+
+    #[test]
+    fn an_already_protected_break_requests_one_notification() {
+        let mut runtime = Runtime::new();
+        let mut core = Core::new(Settings::default(), Stats::default());
+        core.take_break_now(Some(1));
+        let mut effects = Vec::new();
+
+        let requests: Vec<_> = (0..3)
+            .map(|_| runtime.update_break_overlay(Some(7), core.e.brk.as_ref(), true, false, true, &mut effects))
+            .collect();
+        assert_eq!(requests, vec![true, false, false]);
+        assert!(effects.is_empty());
+        assert!(runtime.shown.is_none());
+    }
+
+    #[test]
+    fn protection_closes_an_existing_overlay_and_notifies_once() {
+        let mut runtime = Runtime::new();
+        let mut core = Core::new(Settings::default(), Stats::default());
+        core.take_break_now(Some(1));
+        let brk = core.e.brk.as_ref();
+        let mut effects = Vec::new();
+
+        assert!(!runtime.update_break_overlay(Some(7), brk, true, false, false, &mut effects));
+        assert!(matches!(effects.as_slice(), [Effect::StartBreak]));
+        effects.clear();
+        assert!(runtime.update_break_overlay(Some(7), brk, true, false, true, &mut effects));
+        assert!(matches!(effects.as_slice(), [Effect::EndBreak { delay_ms: 0 }]));
+        effects.clear();
+        assert!(!runtime.update_break_overlay(Some(7), brk, true, false, true, &mut effects));
+        assert!(effects.is_empty());
     }
 
     #[test]
