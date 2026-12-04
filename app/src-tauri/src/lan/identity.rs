@@ -11,7 +11,15 @@ use rustls::{
     ClientConfig, DigitallySignedStruct, Error, ServerConfig, SignatureScheme,
 };
 use serde::{Deserialize, Serialize};
-use std::{path::Path, sync::Arc};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::{
+    fs::{self, OpenOptions},
+    io::{self, ErrorKind, Read, Write},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use uuid::Uuid;
 
 pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -30,7 +38,7 @@ pub(super) fn normalize_pin(input: &str) -> Result<String> {
     if pin.len() == 64 && pin.bytes().all(|b| b.is_ascii_hexdigit()) {
         Ok(pin)
     } else {
-        Err("Enter the complete SHA-256 fingerprint shown on the host.".into())
+        Err("Invalid saved host certificate identity.".into())
     }
 }
 
@@ -40,16 +48,6 @@ pub(super) fn random<const N: usize>() -> Result<[u8; N]> {
         .fill(&mut bytes)
         .map_err(|_| "Secure random generator unavailable.")?;
     Ok(bytes)
-}
-
-pub(super) fn pairing_code() -> Result<String> {
-    // Rejection sampling keeps all six-digit values equally likely.
-    loop {
-        let n = u32::from_le_bytes(random()?);
-        if n < u32::MAX - (u32::MAX % 1_000_000) {
-            return Ok(format!("{:06}", n % 1_000_000));
-        }
-    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -156,89 +154,232 @@ pub(super) fn client_config(pin: &str) -> Result<Arc<ClientConfig>> {
     Ok(Arc::new(config))
 }
 
-// Distinct random accounts isolate groups. Only the account identifier is written in profile.json.
-#[cfg(all(target_os = "macos", not(test)))]
-const SERVICE: &str = "io.github.dump-hack.yonder-lan-sync.credentials.v1";
+pub(super) const MISSING_CREDENTIAL: &str =
+    "Saved LAN credentials are missing. Pair the devices again.";
+const MAX_CREDENTIAL_BYTES: u64 = 64 * 1024;
 
-// Legacy login-keychain ACLs (including after an ad-hoc rebuild) can prompt
-// before returning password data. Serialize this module's Keychain calls while
-// changing Security.framework's process-local UI policy for one automatic read.
-#[cfg(all(target_os = "macos", not(test)))]
-static KEYCHAIN_ACCESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-pub(super) fn store_secret(_dir: &Path, _account: &str, _bytes: &[u8]) -> Result<()> {
-    #[cfg(test)]
-    return std::fs::write(_dir.join(_account), _bytes).map_err(|e| e.to_string());
-    #[cfg(all(target_os = "macos", not(test)))]
-    {
-        let _access = KEYCHAIN_ACCESS.lock().unwrap();
-        return security_framework::passwords::set_generic_password(SERVICE, _account, _bytes)
-            .map_err(|e| format!("Keychain: {e}"));
-    }
-    #[cfg(all(not(target_os = "macos"), not(test)))]
-    Err("LAN pairing currently requires macOS Keychain.".into())
-}
-
-pub(super) fn load_secret(_dir: &Path, _account: &str, _interactive: bool) -> Result<Vec<u8>> {
-    #[cfg(test)]
-    return std::fs::read(_dir.join(_account)).map_err(|e| e.to_string());
-    #[cfg(all(target_os = "macos", not(test)))]
-    {
-        use security_framework::item::{ItemClass, ItemSearchOptions, SearchResult};
-        use security_framework::os::macos::keychain::SecKeychain;
-
-        if _interactive {
-            let _access = KEYCHAIN_ACCESS.lock().unwrap();
-            return security_framework::passwords::get_generic_password(SERVICE, _account)
-                .map_err(|e| format!("Keychain: {e}"));
+// The profile stores a random identifier. The associated secret stays in a private directory.
+fn credential_directory(dir: &Path, create: bool) -> io::Result<PathBuf> {
+    check_directory(dir, 0o022)?;
+    let path = dir.join("credentials");
+    if create {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        builder.mode(0o700);
+        match builder.create(&path) {
+            Ok(()) => sync_directory(dir)?,
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => (),
+            Err(err) => return Err(err),
         }
-        let guidance =
-            "Keychain access is unavailable. Use Retry connection to authorize the saved identity.";
-        let _access = KEYCHAIN_ACCESS.try_lock().map_err(|_| guidance)?;
-        let _ui_guard = if SecKeychain::user_interaction_allowed().map_err(|_| guidance)? {
-            Some(SecKeychain::disable_user_interaction().map_err(|_| guidance)?)
-        } else {
-            None
-        };
-        return ItemSearchOptions::new()
-            .class(ItemClass::generic_password())
-            .service(SERVICE)
-            .account(_account)
-            .load_data(true)
-            .skip_authenticated_items(true)
-            .search()
-            .map_err(|_| guidance)?
-            .into_iter()
-            .find_map(|item| match item {
-                SearchResult::Data(bytes) => Some(bytes),
-                _ => None,
-            })
-            .ok_or_else(|| guidance.into());
     }
-    #[cfg(all(not(target_os = "macos"), not(test)))]
-    Err("LAN pairing currently requires macOS Keychain.".into())
+    check_directory(&path, 0o077)?;
+    Ok(path)
 }
 
-pub(super) fn delete_secret(_dir: &Path, _account: &str) -> Result<()> {
-    #[cfg(test)]
-    return std::fs::remove_file(_dir.join(_account))
-        .or_else(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                Ok(())
-            } else {
-                Err(e)
-            }
-        })
-        .map_err(|e| e.to_string());
-    #[cfg(all(target_os = "macos", not(test)))]
-    {
-        let _access = KEYCHAIN_ACCESS.lock().unwrap();
-        return match security_framework::passwords::delete_generic_password(SERVICE, _account) {
-            Ok(()) => Ok(()),
-            Err(e) if e.code() == -25300 => Ok(()),
-            Err(e) => Err(format!("Keychain: {e}")),
-        };
+fn check_directory(path: &Path, forbidden_mode: u32) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() {
+        return Err(io::Error::new(
+            ErrorKind::PermissionDenied,
+            "invalid LAN credential directory",
+        ));
     }
-    #[cfg(all(not(target_os = "macos"), not(test)))]
-    Err("LAN pairing currently requires macOS Keychain.".into())
+    check_owner_and_mode(&metadata, forbidden_mode)
+}
+
+fn check_secret_file(metadata: &fs::Metadata) -> io::Result<()> {
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            ErrorKind::PermissionDenied,
+            "invalid LAN credential file",
+        ));
+    }
+    check_owner_and_mode(metadata, 0o077)
+}
+
+#[cfg(unix)]
+fn check_owner_and_mode(metadata: &fs::Metadata, forbidden_mode: u32) -> io::Result<()> {
+    // SAFETY: geteuid takes no arguments and returns the process's effective user ID.
+    let effective_user = unsafe { libc::geteuid() };
+    if metadata.uid() != effective_user || metadata.mode() & forbidden_mode != 0 {
+        return Err(io::Error::new(
+            ErrorKind::PermissionDenied,
+            "insecure LAN credential permissions",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn check_owner_and_mode(_metadata: &fs::Metadata, _forbidden_mode: u32) -> io::Result<()> {
+    if cfg!(test) {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        ErrorKind::Unsupported,
+        "LAN credentials require macOS",
+    ))
+}
+
+fn sync_directory(_dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    fs::File::open(_dir)?.sync_all()?;
+    Ok(())
+}
+
+fn validate_account(account: &str) -> Result<()> {
+    if Uuid::parse_str(account).is_ok_and(|id| id.to_string() == account) {
+        return Ok(());
+    }
+    Err("Invalid LAN credential identifier.".into())
+}
+
+pub(super) fn store_secret(dir: &Path, account: &str, bytes: &[u8]) -> Result<()> {
+    validate_account(account)?;
+    if bytes.is_empty() || bytes.len() as u64 > MAX_CREDENTIAL_BYTES {
+        return Err("Invalid LAN credential size.".into());
+    }
+    let store = || -> io::Result<()> {
+        let directory = credential_directory(dir, true)?;
+        let path = directory.join(account);
+        // The temporary file defaults to mode 0600 on Unix and is removed on error.
+        let mut temporary = tempfile::NamedTempFile::new_in(&directory)?;
+        temporary.write_all(bytes)?;
+        temporary.as_file().sync_all()?;
+        temporary
+            .persist_noclobber(&path)
+            .map_err(|err| err.error)?;
+        if let Err(err) = sync_directory(&directory) {
+            let _ = fs::remove_file(path);
+            return Err(err);
+        }
+        Ok(())
+    };
+    store().map_err(|err| format!("Cannot save LAN credentials: {err}"))
+}
+
+pub(super) fn load_secret(dir: &Path, account: &str, _interactive: bool) -> Result<Vec<u8>> {
+    validate_account(account)?;
+    let read = || -> io::Result<Vec<u8>> {
+        let path = credential_directory(dir, false)?.join(account);
+        check_secret_file(&fs::symlink_metadata(&path)?)?;
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        let file = options.open(path)?;
+        check_secret_file(&file.metadata()?)?;
+        let mut bytes = Vec::new();
+        file.take(MAX_CREDENTIAL_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.is_empty() || bytes.len() as u64 > MAX_CREDENTIAL_BYTES {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                "invalid LAN credential size",
+            ));
+        }
+        Ok(bytes)
+    };
+    read().map_err(|err| match err.kind() {
+        ErrorKind::NotFound => MISSING_CREDENTIAL.into(),
+        _ => format!("Cannot read LAN credentials: {err}"),
+    })
+}
+
+pub(super) fn delete_secret(dir: &Path, account: &str) -> Result<()> {
+    validate_account(account)?;
+    let delete = || -> io::Result<()> {
+        let directory = credential_directory(dir, false)?;
+        let path = directory.join(account);
+        check_secret_file(&fs::symlink_metadata(&path)?)?;
+        fs::remove_file(path)?;
+        sync_directory(&directory)
+    };
+    match delete() {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("Cannot remove LAN credentials: {err}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credential_is_published_once_and_removed_idempotently() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let account = Uuid::new_v4().to_string();
+        for interactive in [false, true] {
+            assert_eq!(
+                load_secret(dir, &account, interactive).unwrap_err(),
+                MISSING_CREDENTIAL
+            );
+        }
+        delete_secret(dir, &account).unwrap();
+        assert!(!dir.join("credentials").exists());
+        store_secret(dir, &account, b"credential").unwrap();
+        assert!(store_secret(dir, &account, b"replacement").is_err());
+        assert_eq!(load_secret(dir, &account, false).unwrap(), b"credential");
+        let credentials = dir.join("credentials");
+        assert_eq!(fs::read_dir(&credentials).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            assert_eq!(fs::metadata(&credentials).unwrap().mode() & 0o077, 0);
+            assert_eq!(
+                fs::metadata(credentials.join(&account)).unwrap().mode() & 0o077,
+                0
+            );
+        }
+        delete_secret(dir, &account).unwrap();
+        delete_secret(dir, &account).unwrap();
+        assert_eq!(
+            load_secret(dir, &account, true).unwrap_err(),
+            MISSING_CREDENTIAL
+        );
+        assert_eq!(fs::read_dir(credentials).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn account_must_be_a_canonical_uuid() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        assert!(store_secret(dir, "../profile.json", b"credential").is_err());
+        assert!(load_secret(dir, "../profile.json", true).is_err());
+        assert!(delete_secret(dir, "../profile.json").is_err());
+        assert!(!dir.join("credentials").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn credentials_reject_open_permissions_and_symbolic_links() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let account = Uuid::new_v4().to_string();
+        let directory = dir.join("credentials");
+        let file = directory.join(&account);
+        store_secret(dir, &account, b"credential").unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(load_secret(dir, &account, false).is_err());
+        assert!(store_secret(dir, &Uuid::new_v4().to_string(), b"credential").is_err());
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(load_secret(dir, &account, false).is_err());
+
+        let other_file = dir.join("other-file");
+        fs::rename(&file, &other_file).unwrap();
+        symlink(&other_file, &file).unwrap();
+        assert!(load_secret(dir, &account, false).is_err());
+        assert!(delete_secret(dir, &account).is_err());
+        assert_eq!(fs::read(other_file).unwrap(), b"credential");
+
+        let other_directory = dir.join("other-directory");
+        fs::rename(&directory, &other_directory).unwrap();
+        symlink(other_directory, &directory).unwrap();
+        assert!(load_secret(dir, &account, false).is_err());
+        assert!(store_secret(dir, &Uuid::new_v4().to_string(), b"credential").is_err());
+    }
 }

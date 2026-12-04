@@ -16,6 +16,10 @@ use tokio_tungstenite::{
 
 const HANDSHAKE: Duration = Duration::from_secs(5);
 const HEARTBEAT: Duration = Duration::from_secs(2);
+pub(super) const PIN_MISMATCH: &str = "Host certificate fingerprint does not match.";
+const KEY_HOST_MISMATCH: &str = "The connection key does not match this host.";
+pub(super) const HOST_WAITING_FOR_LISTENER: &str =
+    "Waiting for the saved LAN address and port to become available.";
 
 /// Transport errors also feed the local UI and can contain an endpoint or a peer's
 /// input. Only these fixed categories may enter the diagnostic log.
@@ -26,7 +30,6 @@ fn failure_label(error: &str) -> &'static str {
         "Peer disconnected." => "peer_closed",
         "LAN send timed out." => "send_timeout",
         "Host handshake timed out." => "host_handshake_timeout",
-        "Host approval timed out." => "approval_timeout",
         "Connection cancelled." => "cancelled",
         "LAN input queue is full." => "queue_full",
         "Peer exceeded LAN message rate." => "rate_limit",
@@ -36,8 +39,7 @@ fn failure_label(error: &str) -> &'static str {
         | "Unexpected authenticated LAN message." => "invalid_frame",
         e if e == Denial::Invalid.message() => "untrusted_or_revoked",
         e if e == Denial::Busy.message() => "host_busy",
-        e if e == Denial::Code.message() => "invalid_pairing_code",
-        e if e == Denial::Rejected.message() => "pairing_declined",
+        e if e == Denial::Code.message() => "invalid_connection_key",
         e if e == Denial::Version.message() => "protocol_version",
         e if e == Denial::Storage.message() || e.starts_with("Cannot save LAN membership:") => {
             "membership_storage"
@@ -45,11 +47,8 @@ fn failure_label(error: &str) -> &'static str {
         e if e.starts_with("TCP connection timed out.") => "tcp_timeout",
         e if e.starts_with("Connect to ") => "tcp_connect",
         e if e.starts_with("TLS handshake timed out.") => "tls_timeout",
-        e if e.starts_with("TLS:")
-            && e.contains("Host certificate fingerprint does not match.") =>
-        {
-            "certificate_mismatch"
-        }
+        PIN_MISMATCH | KEY_HOST_MISMATCH => "certificate_mismatch",
+        e if e.starts_with("TLS:") && e.contains(PIN_MISMATCH) => "certificate_mismatch",
         e if e.starts_with("TLS:") => "tls_handshake",
         "WebSocket handshake timed out." => "websocket_timeout",
         e if e.starts_with("WebSocket:") => "websocket_handshake",
@@ -185,7 +184,6 @@ enum Frame {
     Deny {
         reason: Denial,
     },
-    AwaitApproval,
     Data {
         kind: String,
         payload: Value,
@@ -206,7 +204,6 @@ enum Denial {
     Invalid,
     Code,
     Busy,
-    Rejected,
     Version,
     Storage,
 }
@@ -214,9 +211,8 @@ impl Denial {
     fn message(self) -> &'static str {
         match self {
             Self::Invalid => "Device is unknown or its access was revoked.",
-            Self::Code => "Pairing code is incorrect, expired or locked.",
-            Self::Busy => "The host already has a client or a pending approval.",
-            Self::Rejected => "The host declined the pairing request.",
+            Self::Code => "The connection key is invalid, expired or locked.",
+            Self::Busy => "The host already has a connected client.",
             Self::Version => "The LAN protocol versions do not match.",
             Self::Storage => "The host could not persist device authorization.",
         }
@@ -356,52 +352,87 @@ where
 pub(super) fn spawn_host(lan: Lan, s: &mut Inner, listener: TcpListener, tls: Arc<ServerConfig>) {
     let generation = s.generation;
     let host = lan.clone();
+    worker(lan, s, serve_host(host, generation, listener, tls));
+}
+
+pub(super) fn spawn_host_when_available(
+    lan: Lan,
+    s: &mut Inner,
+    addr: SocketAddr,
+    tls: Arc<ServerConfig>,
+) {
+    let generation = s.generation;
+    let host = lan.clone();
     worker(lan, s, async move {
-        let server = Listener::from_std(listener).map_err(|e| e.to_string())?;
-        let acceptor = TlsAcceptor::from(tls);
-        let slots = Arc::new(Semaphore::new(8));
-        loop {
-            let (socket, remote) = server
-                .accept()
-                .await
-                .map_err(|e| format!("LAN listener: {e}"))?;
-            if !valid_local(remote.ip()) {
-                continue;
-            }
-            let Ok(permit) = slots.clone().try_acquire_owned() else {
-                continue;
-            };
-            let acceptor = acceptor.clone();
-            let host = host.clone();
-            tokio::spawn(async move {
-                let _permit = permit;
-                let _ = socket.set_nodelay(true);
-                let handshake = async {
-                    let tls = acceptor.accept(socket).await.map_err(|e| e.to_string())?;
-                    let mut ws = accept_async_with_config(tls, Some(options()))
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    let hello = receive(&mut ws).await?;
-                    Ok::<_, String>((ws, hello))
-                };
-                if let Ok(Ok((mut ws, hello))) = timeout(HANDSHAKE, handshake).await {
-                    let _ = host_session(&host, generation, &mut ws, hello).await;
+        let mut delay = 1;
+        #[cfg(debug_assertions)]
+        let mut retry_log = RetryLog::default();
+        let listener = loop {
+            let bound = super::bind(addr);
+            {
+                let mut s = host.0.lock().unwrap();
+                if s.generation != generation {
+                    return Ok(());
                 }
-            });
-        }
+                if let Ok(listener) = bound {
+                    s.error = None;
+                    break listener;
+                }
+                s.error = Some(HOST_WAITING_FOR_LISTENER.into());
+            }
+            #[cfg(debug_assertions)]
+            if let Some(skipped) = retry_log.record(Instant::now()) {
+                crate::log_warn!("lan transport: host_listen_retry role=host backoff_secs={delay} skipped={skipped}");
+            }
+            tokio::time::sleep(Duration::from_secs(delay)).await;
+            delay = (delay * 2).min(8);
+        };
+        serve_host(host, generation, listener, tls).await
     });
 }
 
-enum Grant {
-    Known,
-    Await {
-        reply: oneshot::Receiver<bool>,
-        expires: Instant,
-    },
+async fn serve_host(
+    host: Lan,
+    generation: u64,
+    listener: TcpListener,
+    tls: Arc<ServerConfig>,
+) -> Result<()> {
+    let server = Listener::from_std(listener).map_err(|e| e.to_string())?;
+    let acceptor = TlsAcceptor::from(tls);
+    let slots = Arc::new(Semaphore::new(8));
+    loop {
+        let (socket, remote) = server
+            .accept()
+            .await
+            .map_err(|e| format!("LAN listener: {e}"))?;
+        if !valid_local(remote.ip()) {
+            continue;
+        }
+        let Ok(permit) = slots.clone().try_acquire_owned() else {
+            continue;
+        };
+        let acceptor = acceptor.clone();
+        let host = host.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let _ = socket.set_nodelay(true);
+            let handshake = async {
+                let tls = acceptor.accept(socket).await.map_err(|e| e.to_string())?;
+                let mut ws = accept_async_with_config(tls, Some(options()))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let hello = receive(&mut ws).await?;
+                Ok::<_, String>((ws, hello))
+            };
+            if let Ok(Ok((mut ws, hello))) = timeout(HANDSHAKE, handshake).await {
+                let _ = host_session(&host, generation, &mut ws, hello).await;
+            }
+        });
+    }
 }
 
 fn authorize(
-    lan: &Lan,
+    s: &mut Inner,
     generation: u64,
     version: u16,
     group: &str,
@@ -409,8 +440,7 @@ fn authorize(
     peer: &Peer,
     token: &str,
     code: Option<&str>,
-) -> std::result::Result<Grant, Denial> {
-    let mut s = lan.0.lock().unwrap();
+) -> std::result::Result<(), Denial> {
     let p = &s.profile;
     if version != PROTOCOL_VERSION {
         return Err(Denial::Version);
@@ -435,33 +465,32 @@ fn authorize(
         return if s.session.is_some() {
             Err(Denial::Busy)
         } else {
-            Ok(Grant::Known)
+            Ok(())
         };
     }
     let code = code.ok_or(Denial::Invalid)?;
-    if s.pending
-        .as_ref()
-        .is_some_and(|p| p.expires > Instant::now() && !p.reply.is_closed())
-    {
+    if s.session.is_some() {
         return Err(Denial::Busy);
     }
     let invitation = s.invitation.as_mut().ok_or(Denial::Code)?;
     if !invitation.redeem(code) {
         if invitation.failures == 5 {
-            s.error = Some("Pairing locked. Generate a new code on the host.".into());
+            s.error = Some("Connection key locked. Generate a new key on the host.".into());
         }
         return Err(Denial::Code);
     }
-    let expires = invitation.expires;
-    let (tx, reply) = oneshot::channel();
-    s.pending = Some(Pending {
-        peer: peer.clone(),
-        hash,
-        expires,
-        reply: tx,
-    });
+    let mut joined = p.clone();
+    joined.peer = Some(peer.clone());
+    joined.token_hash = Some(hash);
+    // The caller still holds the membership lock. Consume the invite before showing
+    // any result and persist the peer before reserving the authenticated session.
     s.invitation = None;
-    Ok(Grant::Await { reply, expires })
+    s.replace(joined).map_err(|_| {
+        s.error = Some(Denial::Storage.message().into());
+        Denial::Storage
+    })?;
+    crate::log_info!("lan transport: connection_key_redeemed role=host");
+    Ok(())
 }
 
 async fn host_session<T: AsyncRead + AsyncWrite + Unpin>(
@@ -481,59 +510,30 @@ async fn host_session<T: AsyncRead + AsyncWrite + Unpin>(
     else {
         return Err("Unexpected first frame.".into());
     };
-    let grant = authorize(
-        lan,
-        generation,
-        version,
-        &group,
-        host_id.as_deref(),
-        &device,
-        &token,
-        code.as_deref(),
-    );
-    let decision = match grant {
-        Ok(Grant::Known) => Ok(()),
-        Err(reason) => Err(reason),
-        Ok(Grant::Await { reply, expires }) => {
-            send_frame(ws, Frame::AwaitApproval).await?;
-            let allowed = tokio::select! {
-                result = timeout(expires.saturating_duration_since(Instant::now()), reply) => matches!(result, Ok(Ok(true))),
-                _ = ws.next() => false,
-            };
-            let mut s = lan.0.lock().unwrap();
-            // Do not cancel a newer request reusing the same stable device ID.
-            if s.generation == generation
-                && s.pending
-                    .as_ref()
-                    .is_some_and(|p| p.peer.device_id == device.device_id && p.expires == expires)
-            {
-                s.pending.take();
-            }
-            if allowed {
-                Ok(())
-            } else {
-                Err(Denial::Rejected)
-            }
-        }
-    };
-    if let Err(reason) = decision {
-        return send_frame(ws, Frame::Deny { reason }).await;
-    }
-    let (welcome, active) = {
+    let authorized = {
         let mut s = lan.0.lock().unwrap();
-        if s.generation != generation
-            || s.profile.peer.as_ref().map(|p| &p.device_id) != Some(&device.device_id)
-            || s.profile.token_hash.as_deref() != Some(&identity::fingerprint(token.as_bytes()))
-            || s.session.is_some()
-        {
-            return Err("Membership changed during approval.".into());
-        }
-        let welcome = Frame::Accept {
-            version: PROTOCOL_VERSION,
-            group: s.profile.group.clone(),
-            host: s.profile.local(),
-        };
-        (welcome, open_session(&mut s))
+        authorize(
+            &mut s,
+            generation,
+            version,
+            &group,
+            host_id.as_deref(),
+            &device,
+            &token,
+            code.as_deref(),
+        )
+        .map(|()| {
+            let welcome = Frame::Accept {
+                version: PROTOCOL_VERSION,
+                group: s.profile.group.clone(),
+                host: s.profile.local(),
+            };
+            (welcome, open_session(&mut s))
+        })
+    };
+    let (welcome, active) = match authorized {
+        Ok(session) => session,
+        Err(reason) => return send_frame(ws, Frame::Deny { reason }).await,
     };
     let result = match send_frame(ws, welcome).await {
         Ok(_) => exchange(lan, generation, active.0, active.1, "host", ws).await,
@@ -564,9 +564,9 @@ pub(super) fn spawn_client(
                 Ok(()) => delay = 1,
                 Err((fatal, message)) => {
                     if fatal {
-                        // Both the live REVOKED frame and a subsequent rejection of a
-                        // previously trusted device were received from the pinned host.
-                        let not_yet_trusted = client.0.lock().unwrap().profile.group.is_empty();
+                        // A migration draft can retain its original group UUID before
+                        // the new host credentials have been accepted.
+                        let not_yet_trusted = client.0.lock().unwrap().profile.peer.is_none();
                         if message == Denial::Invalid.message() || not_yet_trusted {
                             forget_rejected_client(&client, generation, &message)?;
                         }
@@ -583,7 +583,6 @@ pub(super) fn spawn_client(
                             failure_label(&message)
                         );
                     }
-                    s.awaiting_approval = false;
                     s.error = Some(message);
                 }
             }
@@ -600,12 +599,19 @@ fn forget_rejected_client(lan: &Lan, generation: u64, reason: &str) -> Result<()
             return Ok(());
         }
         let account = s.profile.account.clone();
-        let p = Profile::empty(s.profile.device_id.clone());
+        let p = if s.profile.peer.is_none() && !s.profile.group.is_empty() {
+            let mut preserved = s.profile.clone();
+            preserved.credential_version = 0;
+            preserved.account.clear();
+            preserved
+        } else {
+            Profile::empty(s.profile.device_id.clone())
+        };
         // Do not let unused application frames from this identity cross a role change.
         s.events.clear();
         s.events.push_back(LanEvent::Disconnected);
         s.session.take();
-        s.last_sync = None;
+        s.last_sync = p.last_sync;
         s.replace(p)?;
         s.error = Some(reason.into());
         (s.dir.clone(), account)
@@ -655,26 +661,18 @@ async fn client_session(
         .await?;
         Ok::<_, String>(ws)
     };
-    let mut ws = connect.await.map_err(|e| (e.contains("fingerprint"), e))?;
-    let first = timeout(HANDSHAKE, receive(&mut ws))
+    let mut ws = connect.await.map_err(|error| {
+        if error.starts_with("TLS:") && error.contains(PIN_MISMATCH) {
+            let message = if code.is_some() { KEY_HOST_MISMATCH } else { PIN_MISMATCH };
+            (true, message.into())
+        } else {
+            (false, error)
+        }
+    })?;
+    let welcome = timeout(HANDSHAKE, receive(&mut ws))
         .await
         .map_err(|_| (false, "Host handshake timed out.".into()))?
         .map_err(|e| (false, e))?;
-    let welcome = if matches!(first, Frame::AwaitApproval) && code.is_some() {
-        {
-            let mut s = lan.0.lock().unwrap();
-            if s.generation != generation {
-                return Err((true, "Connection cancelled.".into()));
-            }
-            s.awaiting_approval = true;
-        }
-        timeout(LIFETIME + HANDSHAKE, receive(&mut ws))
-            .await
-            .map_err(|_| (false, "Host approval timed out.".into()))?
-            .map_err(|e| (false, e))?
-    } else {
-        first
-    };
     let (group, host) = match welcome {
         Frame::Accept {
             version: PROTOCOL_VERSION,
@@ -735,7 +733,6 @@ fn open_session(s: &mut Inner) -> (Uuid, Channels) {
         received_screen_control: 0,
     });
     s.error = None;
-    s.awaiting_approval = false;
     s.last_sync = Some(now());
     s.events.push_back(LanEvent::Connected);
     #[cfg(debug_assertions)]
@@ -896,6 +893,30 @@ async fn exchange<T: AsyncRead + AsyncWrite + Unpin>(
                 return Ok(());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod pairing_tests {
+    use super::*;
+
+    #[test]
+    fn a_legacy_hello_never_consumes_an_invitation_or_reserves_a_peer() {
+        let lan = Lan::new(std::env::temp_dir().join(Uuid::new_v4().to_string()));
+        let mut host = lan.0.lock().unwrap();
+        host.profile.role = "host".into();
+        let invite = Invitation::new().unwrap();
+        let code = invite.code.clone();
+        host.invitation = Some(invite);
+        let generation = host.generation;
+        let peer = Peer { device_id: Uuid::new_v4().to_string(), name: "Client".into() };
+        assert!(matches!(authorize(
+            &mut host, generation, 2, "", None, &peer, &"a".repeat(64), Some(&code)
+        ), Err(Denial::Version)));
+        assert!(host.invitation.as_ref().unwrap().valid());
+        assert_eq!(host.invitation.as_ref().unwrap().failures, 0);
+        assert!(host.profile.peer.is_none());
+        assert!(host.session.is_none());
     }
 }
 

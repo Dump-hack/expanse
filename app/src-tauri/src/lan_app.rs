@@ -177,7 +177,6 @@ struct Runtime {
     dismissed_break: Option<u64>,
     prebreak: bool,
     seen_occurrences: HashSet<u64>,
-    last_pending: Option<String>,
     sent_event: u64,
     received_event: u64,
     pending: HashMap<String, mpsc::SyncSender<ActionResult>>,
@@ -223,7 +222,6 @@ impl Runtime {
             dismissed_break: None,
             prebreak: false,
             seen_occurrences: HashSet::new(),
-            last_pending: None,
             sent_event: 0,
             received_event: 0,
             pending: HashMap::new(),
@@ -457,19 +455,10 @@ pub enum Control {
         port: u16,
     },
     Join {
-        device_name: String,
         ip: String,
-        port: u16,
-        code: String,
-        fingerprint: String,
+        connection_key: String,
     },
     PairCode,
-    Approve {
-        device_id: String,
-    },
-    Reject {
-        device_id: String,
-    },
     Revoke,
     Reconnect {
         ip: String,
@@ -697,15 +686,18 @@ impl LanApp {
             self.runtime.lock().unwrap().error = Some(error);
             return;
         }
-        // A locked Keychain or a changed ad-hoc signature must never block the
-        // main thread from opening Settings or presenting a local break.
+        // Open the saved LAN endpoint away from the main thread.
         let network = self.network.clone();
         let app = app.clone();
         std::thread::spawn(move || {
             let _result = network.resume();
             #[cfg(debug_assertions)]
             if let Err(error) = &_result {
-                let reason = if error.to_ascii_lowercase().contains("keychain") { "keychain_unavailable" } else { "transport_unavailable" };
+                let reason = if error == lan::REPAIR_REQUIRED {
+                    "new_connection_key_required"
+                } else {
+                    "transport_unavailable"
+                };
                 super::log_warn!("lan state: startup_resume_failed reason={reason}");
             }
             let _ = app.emit("sync-status", ());
@@ -1015,13 +1007,12 @@ impl LanApp {
         let runtime = self.runtime.lock().unwrap();
         let manual = runtime.temporary == Some(OfflineMode::Manual);
         let connection = runtime.connection(&status);
-        let pending_name = status.pending.as_ref().map(|p| &p.name);
         let peer_name = status.peer.as_ref().map(|p| &p.name);
         json!({
             "role": status.role, "connection": connection, "device_name": status.device_name,
             "interfaces": lan::interfaces().unwrap_or_default(), "host_ip": status.ip, "port": status.port,
-            "group_id": status.group_id, "fingerprint": status.fingerprint, "pairing_code": status.pair_code,
-            "expires_at": status.expires_at, "pending_peer": status.pending, "pending_peer_name": pending_name,
+            "group_id": status.group_id, "connection_key": status.connection_key,
+            "connection_key_expires_utc": status.connection_key_expires_utc, "needs_repair": status.needs_repair,
             "peer_name": peer_name, "last_sync": if runtime.active_client() {
                 runtime.received.map(|receipt| engine::now_epoch() - receipt.at.elapsed().as_secs() as i64)
             } else { status.last_sync }, "online": status.online,
@@ -1043,24 +1034,20 @@ impl LanApp {
         if !cfg!(target_os = "macos") {
             return Err("LAN sync is available on macOS".into());
         }
+        let had_saved_group = self.has_saved_group();
+        if had_saved_group
+            && matches!(&request, Control::Join { .. } | Control::PairCode | Control::Reconnect { .. })
+        {
+            self.ensure_role(app)?;
+        }
         match request {
             Control::Host {
                 device_name,
                 ip,
                 port,
             } => self.network.host(device_name, ip, port)?,
-            Control::Join {
-                device_name,
-                ip,
-                port,
-                fingerprint,
-                code,
-            } => self
-                .network
-                .pair(device_name, ip, port, fingerprint, code)?,
-            Control::PairCode => self.network.new_code()?,
-            Control::Approve { device_id } => self.network.approve(device_id, true)?,
-            Control::Reject { device_id } => self.network.approve(device_id, false)?,
+            Control::Join { ip, connection_key } => self.network.pair(ip, connection_key)?,
+            Control::PairCode => self.network.new_connection_key()?,
             Control::Revoke => self.network.revoke()?,
             Control::Reconnect { ip, port } => self.network.reconnect(ip, port)?,
             Control::Participate { participating } => {
@@ -1080,7 +1067,9 @@ impl LanApp {
             }
         }
         if let Err(error) = self.ensure_role(app) {
-            let _ = self.network.leave();
+            if !had_saved_group {
+                let _ = self.network.leave();
+            }
             return Err(error);
         }
         super::broadcast(app);
@@ -2623,14 +2612,6 @@ impl LanApp {
                 }
             }
             sync.request_asset();
-            let pending = status.pending.map(|p| p.device_id);
-            let mut runtime = sync.runtime.lock().unwrap();
-            if let Some(pending) = pending.filter(|id| Some(id) != runtime.last_pending.as_ref()) {
-                runtime.last_pending = Some(pending);
-                drop(runtime);
-                super::open_settings(&app);
-                let _ = app.emit("sync-status", ());
-            }
         });
     }
 }

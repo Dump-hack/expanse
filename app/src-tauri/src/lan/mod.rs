@@ -1,5 +1,6 @@
 //! A single authenticated peer over a pinned TLS 1.3 WebSocket. The desktop UI is
-//! the only caller of the membership operations; network frames never invoke IPC.
+//! the caller of local membership operations; network frames never invoke IPC.
+mod connection_key;
 mod identity;
 mod wire;
 
@@ -20,7 +21,9 @@ use uuid::Uuid;
 type Result<T> = std::result::Result<T, String>;
 const LIFETIME: Duration = Duration::from_secs(300);
 pub(super) const MAX_MESSAGE: usize = 256 * 1024;
-pub(super) const PROTOCOL_VERSION: u16 = 2;
+pub(super) const PROTOCOL_VERSION: u16 = 3;
+const LOCAL_CREDENTIAL_VERSION: u8 = 1;
+pub(super) const REPAIR_REQUIRED: &str = "This group needs a new connection key after upgrading.";
 const QUEUE: usize = 64;
 
 pub(super) fn validate_config_frame(payload: Value) -> Result<()> {
@@ -44,10 +47,9 @@ pub struct LanStatus {
     pub group_id: String,
     pub ip: String,
     pub port: u16,
-    pub fingerprint: String,
-    pub pair_code: Option<String>,
-    pub expires_at: Option<i64>,
-    pub pending: Option<Peer>,
+    pub connection_key: Option<String>,
+    pub connection_key_expires_utc: Option<i64>,
+    pub needs_repair: bool,
     pub peer: Option<Peer>,
     pub last_sync: Option<i64>,
     pub error: Option<String>,
@@ -99,6 +101,8 @@ struct Profile {
     port: u16,
     pin: String,
     account: String,
+    #[serde(default)]
+    credential_version: u8,
     peer: Option<Peer>,
     // On the host, only the SHA-256 digest of the client's random 256-bit credential.
     token_hash: Option<String>,
@@ -117,6 +121,7 @@ impl Profile {
             port: 0,
             pin: String::new(),
             account: String::new(),
+            credential_version: 0,
             peer: None,
             token_hash: None,
             last_sync: None,
@@ -140,7 +145,7 @@ struct Invitation {
 impl Invitation {
     fn new() -> Result<Self> {
         Ok(Self {
-            code: identity::pairing_code()?,
+            code: identity::hex(&identity::random::<32>()?),
             expires: Instant::now() + LIFETIME,
             wall_expiry: now() + LIFETIME.as_secs() as i64,
             failures: 0,
@@ -162,13 +167,6 @@ impl Invitation {
     }
 }
 
-struct Pending {
-    peer: Peer,
-    hash: String,
-    expires: Instant,
-    reply: oneshot::Sender<bool>,
-}
-
 struct Session {
     id: Uuid,
     rtt: wire::HeartbeatRtt,
@@ -184,9 +182,7 @@ struct Inner {
     profile: Profile,
     error: Option<String>,
     read_failed: bool,
-    awaiting_approval: bool,
     invitation: Option<Invitation>,
-    pending: Option<Pending>,
     session: Option<Session>,
     generation: u64,
     stop: Option<oneshot::Sender<()>>,
@@ -263,6 +259,15 @@ fn save(dir: &Path, profile: &Profile) -> Result<()> {
 }
 
 impl Inner {
+    fn needs_repair(&self) -> bool {
+        self.profile.role != "standalone"
+            && (self.profile.credential_version == 0
+                || matches!(
+                    self.error.as_deref(),
+                    Some(identity::MISSING_CREDENTIAL | wire::PIN_MISMATCH)
+                ))
+    }
+
     fn standalone(&self) -> Result<()> {
         if self.read_failed {
             return Err("LAN membership could not be read. Resolve the storage error before changing roles.".into());
@@ -281,9 +286,7 @@ impl Inner {
 
     fn stop_worker(&mut self) {
         self.generation += 1;
-        self.awaiting_approval = false;
         self.stop.take();
-        self.pending.take();
         self.invitation.take();
         self.events.clear();
         #[cfg(debug_assertions)]
@@ -298,7 +301,7 @@ impl Inner {
 }
 
 impl Lan {
-    /// Creating a standalone manager opens no socket and does not touch Keychain.
+    /// Creating a standalone manager opens no socket and reads no credentials.
     pub fn new(data: PathBuf) -> Self {
         let dir = data.join("lan");
         let load = fs::read(dir.join("profile.json"))
@@ -318,10 +321,8 @@ impl Lan {
             dir,
             profile,
             read_failed: error.is_some(),
-            awaiting_approval: false,
             error,
             invitation: None,
-            pending: None,
             session: None,
             generation: 0,
             stop: None,
@@ -340,10 +341,10 @@ impl Lan {
             connection: match p.role.as_str() {
                 "standalone" => "standalone",
                 _ if s.session.is_some() => "connected",
+                "host" if s.error.as_deref() == Some(wire::HOST_WAITING_FOR_LISTENER) => "offline",
                 _ if s.stop.is_none() => "offline",
                 "host" => "listening",
-                _ if s.awaiting_approval => "pending",
-                "client" if p.group.is_empty() => "connecting",
+                "client" if p.peer.is_none() => "connecting",
                 _ => "reconnecting",
             },
             device_id: p.device_id.clone(),
@@ -351,14 +352,9 @@ impl Lan {
             group_id: p.group.clone(),
             ip: p.ip.clone(),
             port: p.port,
-            fingerprint: p.pin.clone(),
-            pair_code: invite.map(|i| i.code.clone()),
-            expires_at: invite.map(|i| i.wall_expiry),
-            pending: s
-                .pending
-                .as_ref()
-                .filter(|p| p.expires > Instant::now() && !p.reply.is_closed())
-                .map(|p| p.peer.clone()),
+            connection_key: invite.and_then(|i| connection_key::encode(p.port, &p.pin, &i.code).ok()),
+            connection_key_expires_utc: invite.map(|i| i.wall_expiry),
+            needs_repair: s.needs_repair(),
             peer: p.peer.clone(),
             last_sync: s.last_sync,
             error: s.error.clone(),
@@ -390,6 +386,7 @@ impl Lan {
         s.standalone()?;
         let mut p = Profile::empty(s.profile.device_id.clone());
         p.account = Uuid::new_v4().to_string();
+        p.credential_version = LOCAL_CREDENTIAL_VERSION;
         Ok((s.generation, s.dir.clone(), p))
     }
 
@@ -409,7 +406,6 @@ impl Lan {
             if s.generation != generation {
                 return Err("LAN membership changed.".into());
             }
-            s.standalone()?;
             s.replace(p)?;
             s.stop_worker();
             s.last_sync = None;
@@ -422,64 +418,81 @@ impl Lan {
         result
     }
 
-    pub fn pair(
-        &self,
-        device_name: String,
-        ip: String,
-        port: u16,
-        fingerprint: String,
-        code: String,
-    ) -> Result<()> {
-        let addr = address(&ip, port)?;
-        let pin = identity::normalize_pin(&fingerprint)?;
-        let device_name = name(&device_name)?;
-        if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
-            return Err("Enter the six-digit host pairing code.".into());
-        }
-        let (generation, dir, mut p) = self.standalone_profile()?;
+    pub fn pair(&self, ip: String, connection_key: String) -> Result<()> {
+        let key = connection_key::decode(&connection_key)?;
+        let addr = address(ip.trim(), key.port)?;
+        let (generation, dir, mut p) = {
+            let s = self.0.lock().unwrap();
+            let profile = if s.profile.role == "client" && s.needs_repair() {
+                s.profile.clone()
+            } else {
+                s.standalone()?;
+                Profile::empty(s.profile.device_id.clone())
+            };
+            (s.generation, s.dir.clone(), profile)
+        };
         p.role = "client".into();
-        p.name = device_name;
+        if p.name.is_empty() {
+            p.name = "Mac".into();
+        }
         p.ip = addr.ip().to_string();
-        p.port = port;
-        p.pin = pin;
+        p.port = key.port;
+        p.pin = key.pin;
+        p.peer = None;
+        p.account = Uuid::new_v4().to_string();
+        p.credential_version = LOCAL_CREDENTIAL_VERSION;
         let token = identity::hex(&identity::random::<32>()?);
         self.set_identity(generation, &dir, p, token.as_bytes(), |s| {
-            wire::spawn_client(self.clone(), s, addr, token.clone(), Some(code));
+            wire::spawn_client(self.clone(), s, addr, token.clone(), Some(key.invite));
         })
     }
 
-    pub fn approve(&self, device_id: String, allow: bool) -> Result<()> {
-        let mut s = self.0.lock().unwrap();
-        if s.profile.role != "host" {
-            return Err("Only the host may approve a device.".into());
-        }
-        let pending = s
-            .pending
-            .as_ref()
-            .filter(|p| {
-                p.peer.device_id == device_id && p.expires > Instant::now() && !p.reply.is_closed()
-            })
-            .ok_or("This pairing request is no longer pending.")?;
-        if allow {
-            let mut p = s.profile.clone();
-            p.peer = Some(pending.peer.clone());
-            p.token_hash = Some(pending.hash.clone());
-            s.replace(p)?;
-        }
-        let pending = s.pending.take().unwrap();
-        let _ = pending.reply.send(allow);
-        Ok(())
+    pub fn new_connection_key(&self) -> Result<()> {
+        self.issue_connection_key(None)
     }
 
-    pub fn new_code(&self) -> Result<()> {
-        let mut s = self.0.lock().unwrap();
-        if s.profile.role != "host" || s.profile.peer.is_some() || s.stop.is_none() {
-            return Err("A listening host with an empty device slot can issue a code.".into());
-        }
-        s.pending.take();
-        s.invitation = Some(Invitation::new()?);
-        s.error = None;
-        Ok(())
+    fn issue_connection_key(&self, endpoint: Option<SocketAddr>) -> Result<()> {
+        let (generation, dir, mut p) = {
+            let mut s = self.0.lock().unwrap();
+            if s.profile.role != "host" {
+                return Err("A listening host with an empty device slot can issue a connection key.".into());
+            }
+            if !s.needs_repair() {
+                if endpoint.is_some()
+                    || s.profile.peer.is_some()
+                    || s.stop.is_none()
+                    || s.error.as_deref() == Some(wire::HOST_WAITING_FOR_LISTENER)
+                {
+                    return Err("A listening host with an empty device slot can issue a connection key.".into());
+                }
+                s.invitation = Some(Invitation::new()?);
+                s.error = None;
+                return Ok(());
+            }
+            (s.generation, s.dir.clone(), s.profile.clone())
+        };
+        // The legacy credential is unavailable by design. Rotate the transport
+        // identity without changing the group UUID or its persisted authority files.
+        let addr = match endpoint {
+            Some(addr) => addr,
+            None => address(&p.ip, p.port)?,
+        };
+        let listener = bind(addr)?;
+        let invite = Invitation::new()?;
+        let (pin, bytes) = identity::new_host_identity()?;
+        let config = identity::server_config(&bytes, &pin)?;
+        p.pin = pin;
+        p.ip = addr.ip().to_string();
+        p.port = addr.port();
+        p.peer = None;
+        p.token_hash = None;
+        p.last_sync = None;
+        p.account = Uuid::new_v4().to_string();
+        p.credential_version = LOCAL_CREDENTIAL_VERSION;
+        self.set_identity(generation, &dir, p, &bytes, |s| {
+            s.invitation = Some(invite);
+            wire::spawn_host(self.clone(), s, listener, config);
+        })
     }
 
     pub fn revoke(&self) -> Result<()> {
@@ -492,7 +505,6 @@ impl Lan {
         p.token_hash = None;
         p.last_sync = None;
         s.replace(p)?;
-        s.pending.take();
         s.invitation.take();
         s.last_sync = None;
         s.events.clear();
@@ -509,7 +521,15 @@ impl Lan {
     }
 
     pub fn reconnect(&self, ip: String, port: u16) -> Result<()> {
-        self.connect_saved(Some(address(&ip, port)?), identity::load_secret)
+        let addr = address(&ip, port)?;
+        let repair_host = {
+            let s = self.0.lock().unwrap();
+            s.profile.role == "host" && s.needs_repair()
+        };
+        if repair_host {
+            return self.issue_connection_key(Some(addr));
+        }
+        self.connect_saved(Some(addr), identity::load_secret)
     }
 
     pub fn resume(&self) -> Result<()> {
@@ -523,13 +543,20 @@ impl Lan {
     ) -> Result<()> {
         let interactive = endpoint.is_some();
         let (profile, dir, generation, addr) = {
-            let s = self.0.lock().unwrap();
+            let mut s = self.0.lock().unwrap();
             if s.profile.role == "standalone" {
                 return if interactive {
                     Err("No LAN group to reconnect.".into())
                 } else {
                     Ok(())
                 };
+            }
+            if s.profile.credential_version == 0 {
+                s.error = Some(REPAIR_REQUIRED.into());
+                return Err(REPAIR_REQUIRED.into());
+            }
+            if s.profile.credential_version != LOCAL_CREDENTIAL_VERSION {
+                return Err("This LAN credential format requires a newer version of Yonder.".into());
             }
             let addr = match endpoint {
                 Some(a) => a,
@@ -547,11 +574,10 @@ impl Lan {
         };
 
         enum Prepared {
-            Host(TcpListener, Arc<rustls::ServerConfig>),
+            Host(Option<TcpListener>, Arc<rustls::ServerConfig>),
             Client(String),
         }
-        // Keychain may wait for a person, especially after an ad-hoc rebuild.
-        // Keep the old worker and all UI/status/control paths responsive meanwhile.
+        // Read credentials outside the membership lock so an existing worker can continue.
         let secret = read_secret(&dir, &profile.account, interactive);
         #[cfg(debug_assertions)]
         let credential_unavailable = secret.is_err();
@@ -560,10 +586,11 @@ impl Lan {
             match profile.role.as_str() {
                 "host" => {
                     let config = identity::server_config(&bytes, &profile.pin)?;
-                    Ok(Prepared::Host(bind(addr)?, config))
+                    let listener = if interactive { Some(bind(addr)?) } else { None };
+                    Ok(Prepared::Host(listener, config))
                 }
                 "client" => Ok(Prepared::Client(
-                    String::from_utf8(bytes).map_err(|_| "Invalid Keychain credential.")?,
+                    String::from_utf8(bytes).map_err(|_| "Invalid saved LAN credential.")?,
                 )),
                 _ => Err("Unknown saved LAN role.".into()),
             }
@@ -595,8 +622,11 @@ impl Lan {
         }
         s.stop_worker();
         match prepared {
-            Prepared::Host(listener, config) => {
+            Prepared::Host(Some(listener), config) => {
                 wire::spawn_host(self.clone(), &mut s, listener, config)
+            }
+            Prepared::Host(None, config) => {
+                wire::spawn_host_when_available(self.clone(), &mut s, addr, config)
             }
             Prepared::Client(token) => wire::spawn_client(self.clone(), &mut s, addr, token, None),
         }
@@ -641,7 +671,9 @@ impl Lan {
         drop(s);
         let confirmed = !connected || finished.recv_timeout(Duration::from_secs(6)).is_ok();
         drop(worker_stop);
-        identity::delete_secret(&dir, &old_account)?;
+        if !old_account.is_empty() {
+            identity::delete_secret(&dir, &old_account)?;
+        }
         if !confirmed && !was_host {
             return Err(
                 "Left locally. The host did not confirm removal; revoke this device on the host."
@@ -759,18 +791,9 @@ mod heartbeat_tests {
             .unwrap()
             .port();
         host.host("host".into(), ip.into(), port).unwrap();
-        let status = host.status();
         client
-            .pair(
-                "client".into(),
-                ip.into(),
-                port,
-                status.fingerprint,
-                status.pair_code.unwrap(),
-            )
+            .pair(ip.into(), host.status().connection_key.unwrap())
             .unwrap();
-        wait_for(|| host.status().pending.is_some());
-        host.approve(client.status().device_id, true).unwrap();
         wait_for(|| client.estimated_rtt().is_some() && host.estimated_rtt().is_some());
         let first = client.session_id().unwrap();
         host.send("STATE_SNAPSHOT", serde_json::json!({"revision": 1}))
@@ -788,7 +811,17 @@ mod heartbeat_tests {
         wait_for(|| client.session_id().is_none());
         assert!(client.estimated_rtt().is_none());
         assert_eq!(client.status().role, "client");
+        // A new App process can start before its saved endpoint is ready.
+        let mut unavailable = None;
+        wait_for(|| {
+            unavailable = TcpListener::bind((ip, port)).ok();
+            unavailable.is_some()
+        });
+        let host = Lan::new(dir.join("host"));
         host.resume().unwrap();
+        wait_for(|| host.status().error.as_deref() == Some(wire::HOST_WAITING_FOR_LISTENER));
+        assert_eq!(host.status().connection, "offline");
+        drop(unavailable);
         wait_for(|| {
             client.session_id().is_some_and(|id| id != first) && client.estimated_rtt().is_some()
         });
@@ -811,6 +844,79 @@ mod heartbeat_tests {
             assert!(afterwards.any(|line| line.contains(lost)));
             assert!(afterwards.any(|line| line.contains(established)));
             assert!(!text.contains(ip));
+        }
+        client.0.lock().unwrap().stop_worker();
+        wait_for(|| host.session_id().is_none());
+        let client = Lan::new(dir.join("client"));
+        client.resume().unwrap();
+        wait_for(|| host.status().online && client.status().online);
+        client.leave().unwrap();
+        host.leave().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_group_gets_a_new_key_without_reading_an_old_credential() {
+        let dir = std::env::temp_dir().join(format!("yonder-legacy-{}", Uuid::new_v4()));
+        let host_data = dir.join("host");
+        let client_data = dir.join("client");
+        let group = Uuid::new_v4().to_string();
+        let host_id = Uuid::new_v4().to_string();
+        let client_id = Uuid::new_v4().to_string();
+        let ip = "127.0.0.1";
+        let port = TcpListener::bind((ip, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        for (data, role, device, peer) in [
+            (&host_data, "host", &host_id, &client_id),
+            (&client_data, "client", &client_id, &host_id),
+        ] {
+            let mut profile = Profile::empty(device.clone());
+            profile.role = role.into();
+            profile.name = role.into();
+            profile.group = group.clone();
+            profile.ip = ip.into();
+            profile.port = port;
+            profile.account = Uuid::new_v4().to_string();
+            profile.peer = Some(Peer { device_id: peer.clone(), name: "previous peer".into() });
+            let mut legacy = serde_json::to_value(profile).unwrap();
+            legacy.as_object_mut().unwrap().remove("credential_version");
+            fs::create_dir_all(data.join("lan")).unwrap();
+            fs::write(data.join("lan/profile.json"), serde_json::to_vec(&legacy).unwrap()).unwrap();
+            let history = data.join("lan-groups").join(&group);
+            fs::create_dir_all(&history).unwrap();
+            fs::write(history.join("history-v1.json"), b"previous group history").unwrap();
+            fs::write(history.join("settings-v2.json"), b"previous group settings").unwrap();
+        }
+
+        let host = Lan::new(host_data.clone());
+        let client = Lan::new(client_data.clone());
+        for device in [&host, &client] {
+            let result = device.connect_saved(None, |_, _, _| panic!("legacy credential was read"));
+            assert_eq!(result, Err(REPAIR_REQUIRED.into()));
+            assert!(device.status().needs_repair);
+        }
+        host.new_connection_key().unwrap();
+        let key = host.status().connection_key.unwrap();
+        let pin = connection_key::decode(&key).unwrap().pin;
+        let incorrect_key = connection_key::encode(port, &pin, &"ac".repeat(32)).unwrap();
+        client.pair(ip.into(), incorrect_key).unwrap();
+        wait_for(|| client.status().needs_repair);
+        assert_eq!(client.status().group_id, group);
+        assert_eq!(client.status().device_id, client_id);
+        client.pair(ip.into(), key).unwrap();
+        wait_for(|| host.status().online && client.status().online);
+        assert_eq!(host.status().group_id, group);
+        assert_eq!(client.status().group_id, group);
+        assert_eq!(host.status().device_id, host_id);
+        assert_eq!(client.status().device_id, client_id);
+        assert!(!host.status().needs_repair && !client.status().needs_repair);
+        for data in [&host_data, &client_data] {
+            let history = data.join("lan-groups").join(&group);
+            assert_eq!(fs::read(history.join("history-v1.json")).unwrap(), b"previous group history");
+            assert_eq!(fs::read(history.join("settings-v2.json")).unwrap(), b"previous group settings");
         }
         client.leave().unwrap();
         host.leave().unwrap();

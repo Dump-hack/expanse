@@ -5,13 +5,12 @@ import { locale, t, tr } from "./i18n.js";
 const $ = (id) => document.getElementById(id);
 const CONNECTION = {
   standalone: "Standalone", listening: "Waiting for a client", pairing: "Pairing…",
-  pending: "Awaiting host approval", connecting: "Connecting…", connected: "Connected",
+  connecting: "Connecting…", connected: "Connected",
   reconnecting: "Reconnecting · not synced", offline: "Offline · not synced",
   disconnected: "Offline · not synced",
 };
 const ROLE = { standalone: "Standalone", host: "Host", client: "Client" };
 const dateLabel = (seconds) => seconds ? new Date(seconds * 1000).toLocaleString(locale()) : "—";
-const peerName = (peer) => typeof peer === "string" ? peer : peer?.device_name || peer?.name;
 let current;
 let mode = "host";
 let busy = false;
@@ -24,7 +23,7 @@ function showMessage(message) {
 function showError(message) {
   const reason = String(message || "");
   $("syncError").textContent = reason.includes("Host certificate fingerprint does not match.")
-    ? t("Host certificate fingerprint does not match.") : tr(reason);
+    ? t("The host identity does not match.") : tr(reason);
   $("syncError").hidden = !message;
 }
 
@@ -44,15 +43,19 @@ function setMode(value) {
     btn.classList.toggle("on", btn.dataset.mode === mode);
     btn.setAttribute("aria-pressed", String(btn.dataset.mode === mode));
   }
-  $("syncInterfaceRow").hidden = !host;
-  $("syncInterface").required = host;
-  $("syncInterface").disabled = !host;
-  for (const [row, field] of [["syncAddressRow", "syncAddress"], ["syncCodeRow", "syncCode"], ["syncPinRow", "syncPin"]]) {
-    $(row).hidden = host;
-    $(field).required = !host;
-    $(field).disabled = host;
+  for (const [field, visible] of [
+    ["syncName", host], ["syncInterface", host], ["syncPort", host], ["syncAddress", !host], ["syncKey", !host],
+  ]) {
+    $(`${field}Row`).hidden = !visible;
+    $(field).required = visible;
+    $(field).disabled = !visible;
   }
-  $("syncPair").textContent = t(host ? "Create group" : "Request to join");
+  $("syncPair").textContent = t(host ? "Create group" : "Join group");
+}
+
+function activeConnectionKey(s) {
+  return s.role === "host" && (!s.peer_name || s.needs_repair)
+    && s.connection_key_expires_utc * 1000 > Date.now() ? s.connection_key || "" : "";
 }
 
 function display(s) {
@@ -61,9 +64,16 @@ function display(s) {
   const host = s.role === "host";
   const client = s.role === "client";
   const standalone = !host && !client;
+  const repairClient = client && s.needs_repair;
   const temporary = !!s.temporary_standalone;
-  $("syncSetup").hidden = !standalone;
+  $("syncSetup").hidden = !standalone && !repairClient;
+  $("syncSetupHint").hidden = !!repairClient;
+  $("syncMode").hidden = !!repairClient;
   $("syncGroup").hidden = standalone;
+  $("syncRepairHelp").hidden = !s.needs_repair;
+  $("syncRepairHelp").textContent = s.needs_repair ? t(host
+    ? "Generate a new connection key and use it to pair the other Mac once after upgrading."
+    : "Use a new connection key from the host to pair this Mac once after upgrading.") : "";
   let connection = standalone ? t("Standalone") : t(ROLE[s.role]) + " · " + connectionText(s);
   if (temporary) {
     const recovery = s.manual_temporary && s.can_return ? "Host timer available"
@@ -94,21 +104,23 @@ function display(s) {
   }
   if (!$("syncName").value && s.device_name) $("syncName").value = s.device_name;
   if (!$("syncPort").value) $("syncPort").value = s.port || 17685;
-  if (standalone && prev?.role !== s.role) setMode(mode);
-  const ip = s.host_ip?.includes(":") ? "[" + s.host_ip + "]" : s.host_ip;
-  const endpoint = ip && s.port ? ip + ":" + s.port : "";
-  $("syncEndpoint").textContent = endpoint || "—";
-  $("syncCopyAddress").disabled = !endpoint;
-  $("syncFingerprint").textContent = s.fingerprint || "—";
-  $("syncCopyPin").disabled = !s.fingerprint;
-  $("syncHostCodeRow").hidden = !host || !!s.peer_name;
-  $("syncHostCode").textContent = s.pairing_code || "—";
-  $("syncExpiry").textContent = s.expires_at && s.pairing_code ? t("Valid until {time}", { time: dateLabel(s.expires_at) }) : "";
-  $("syncPendingRow").hidden = !host || !s.pending_peer;
-  $("pendingPair").hidden = !host || !s.pending_peer;
-  $("syncPendingPeer").textContent = peerName(s.pending_peer) || "";
+  if (repairClient) {
+    if (!$("syncAddress").value && s.host_ip) $("syncAddress").value = s.host_ip;
+    setMode("join");
+  } else if (standalone && prev?.role !== s.role) {
+    setMode(mode);
+  }
+  $("syncEndpoint").textContent = s.host_ip || "—";
+  $("syncCopyAddress").disabled = !s.host_ip;
+  $("syncHostKeyRow").hidden = !host || (!!s.peer_name && !s.needs_repair);
+  const key = activeConnectionKey(s);
+  $("syncHostKey").textContent = key;
+  $("syncHostKey").hidden = !key;
+  $("syncCopyKey").hidden = !key;
+  $("syncExpiry").textContent = key ? t("Valid until {time}", { time: dateLabel(s.connection_key_expires_utc) }) : "";
+  $("syncNewKey").textContent = t(key ? "Generate new connection key" : "Generate connection key");
   $("syncParticipating").checked = !!s.participating;
-  $("syncReconnectForm").hidden = standalone;
+  $("syncReconnectForm").hidden = standalone || !!repairClient;
   $("syncNetworkHeading").textContent = t(host ? "Host network interface" : "Reconnect to host");
   $("syncRetry").textContent = t(host ? "Apply address and port" : "Retry connection");
   $("syncRetryAddressRow").hidden = host;
@@ -149,7 +161,7 @@ async function control(request) {
     ++numberOfReads;
     showMessage("");
     if (result?.role) display(result);
-    if (request.op === "join" || request.op === "leave") $("syncCode").value = "";
+    if (request.op === "join" || request.op === "leave") $("syncKey").value = "";
   } catch (e) {
     showMessage("");
     showError(e);
@@ -181,13 +193,13 @@ function confirmAction(title, message, op, withSettings = false) {
   dialog.showModal();
 }
 
-async function copy(text) {
+async function copy(text, showOnFailure = true) {
   try {
     await navigator.clipboard.writeText(text);
     showMessage(t("Copied"));
   } catch {
     showError(t("Clipboard unavailable. Select and copy the text below."));
-    showMessage(text);
+    showMessage(showOnFailure ? text : "");
   }
 }
 
@@ -195,9 +207,11 @@ export function bindDeviceSync() {
   for (const btn of $("syncMode").querySelectorAll("button")) btn.onclick = () => setMode(btn.dataset.mode);
   $("syncPairForm").onsubmit = (e) => {
     e.preventDefault();
-    const device_name = $("syncName").value.trim(), port = $("syncPort").valueAsNumber;
-    if (mode === "host") return control({ op: "host", device_name, ip: $("syncInterface").value, port });
-    return control({ op: "join", device_name, ip: $("syncAddress").value.trim(), port, code: $("syncCode").value.trim(), fingerprint: $("syncPin").value.trim() });
+    if (mode === "host") {
+      const device_name = $("syncName").value.trim(), port = $("syncPort").valueAsNumber;
+      return control({ op: "host", device_name, ip: $("syncInterface").value, port });
+    }
+    return control({ op: "join", ip: $("syncAddress").value.trim(), connection_key: $("syncKey").value.trim() });
   };
   $("syncReconnectForm").onsubmit = (e) => {
     e.preventDefault();
@@ -212,16 +226,17 @@ export function bindDeviceSync() {
     }
     return control(request);
   };
-  $("syncNewCode").onclick = () => control({ op: "pair_code" });
-  for (const [id, op] of [["syncApprove", "approve"], ["syncReject", "reject"]]) {
-    $(id).onclick = () => control({ op, device_id: current.pending_peer?.device_id });
-  }
+  $("syncNewKey").onclick = () => control({ op: "pair_code" });
   $("syncRevoke").onclick = () => confirmAction("Revoke device", t("Revoke access for {name}?", { name: current.peer_name }), { op: "revoke" });
   $("syncTemporary").onclick = () => confirmAction("Use temporary standalone mode", t("Start a separate local timer until you choose to return to the group?"), { op: "temporary" });
   $("syncLeave").onclick = () => confirmAction("Leave group", t("Leave this sync group and return to single-device use?"), { op: "leave" }, true);
   $("syncParticipating").onchange = (e) => control({ op: "participate", participating: e.target.checked });
-  $("syncCopyAddress").onclick = () => copy($("syncEndpoint").textContent);
-  $("syncCopyPin").onclick = () => copy(current.fingerprint);
+  $("syncCopyAddress").onclick = () => copy(current.host_ip);
+  $("syncCopyKey").onclick = () => {
+    const key = activeConnectionKey(current);
+    if (key) return copy(key, false);
+    return refreshSync();
+  };
   $("syncDiagnostics").onclick = async () => {
     // Only these fields can leave the settings page. Pairing secrets, addresses, names and raw errors are excluded.
     const version = await invoke("app_version");
@@ -229,7 +244,7 @@ export function bindDeviceSync() {
     const diagnostic = { version, protocol_version: s.protocol_version, role: s.role, connection: s.connection, sequence: s.sequence, cached: !!s.cached };
     if (s.error) {
       const reason = String(s.error).toLowerCase();
-      const categories = ["fingerprint", "pairing code", "revoked", "declined", "version", "timeout", "keychain", "offline", "permission", "address"];
+      const categories = ["fingerprint", "identity", "connection key", "credentials", "revoked", "version", "timeout", "offline", "permission", "address"];
       diagnostic.error_code = categories.find(category => reason.includes(category))?.replaceAll(" ", "_") || "connection_failure";
     }
     copy(JSON.stringify(diagnostic, null, 2));
