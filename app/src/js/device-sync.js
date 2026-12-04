@@ -76,8 +76,9 @@ function display(s) {
     : "Use a new connection key from the host to pair this Mac once after upgrading.") : "";
   let connection = standalone ? t("Standalone") : t(ROLE[s.role]) + " · " + connectionText(s);
   if (temporary) {
-    const recovery = s.manual_temporary && s.can_return ? "Host timer available"
-      : s.online ? "Waiting for the host timer" : "Reconnecting in the background";
+    const recovery = host ? (s.online ? "Restoring shared timer" : "Waiting for a client")
+      : s.manual_temporary && s.can_return ? "Host timer available"
+        : s.online ? "Waiting for the host timer" : "Reconnecting in the background";
     connection += " · " + t(recovery);
   }
   $("syncConnection").textContent = connection;

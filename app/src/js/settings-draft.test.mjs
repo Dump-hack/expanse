@@ -35,3 +35,11 @@ test("concurrent sound imports keep both IDs without resurrecting removed sounds
   assert.deepEqual(mergeSettingsDraft({ custom_sounds: [a] }, { custom_sounds: [b] }, { custom_sounds: [a, c] }),
     { custom_sounds: [c, b] });
 });
+
+test("rejoining adopts a merged value over an already saved offline value and keeps pending edits", () => {
+  const savedOffline = { work_mins: 25, break_secs: 20, theme: "dark" };
+  const draft = { ...savedOffline, break_secs: 30 };
+  const reconciled = { work_mins: 35, break_secs: 20, theme: "light" };
+  assert.deepEqual(mergeSettingsDraft(savedOffline, draft, reconciled),
+    { work_mins: 35, break_secs: 30, theme: "light" });
+});

@@ -237,7 +237,7 @@ pub(super) fn allowed(role: &str, kind: &str) -> bool {
         ),
         "client" => matches!(
             kind,
-            "DEVICE_STATUS" | "ACTION_REQUEST" | "CONFIG_UPDATE" | "RESYNC_REQUEST" | "ASSET_REQUEST" | "ASSET_UPLOAD"
+            "DEVICE_STATUS" | "ACTION_REQUEST" | "CONFIG_UPDATE" | "CONFIG_READY" | "RESYNC_REQUEST" | "ASSET_REQUEST" | "ASSET_UPLOAD"
         ),
         _ => false,
     }

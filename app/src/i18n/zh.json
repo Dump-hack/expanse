@@ -102,6 +102,7 @@
   "Local timer": "本机计时",
   "Host timer available": "主机计时已就绪，点「立即重连」恢复共享计时",
   "Waiting for the host timer": "正在等待主机计时状态",
+  "Restoring shared timer": "正在恢复共享计时",
   "Reconnecting in the background": "正在后台重连主机",
   "Offline · not synced": "离线 · 未同步",
   "Temporary standalone mode": "临时单机模式",

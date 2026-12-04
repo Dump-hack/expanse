@@ -1191,31 +1191,13 @@ async fn get_settings_snapshot(app: AppHandle) -> serde_json::Value {
 #[tauri::command]
 async fn save_settings(app: AppHandle, settings: Settings, base_settings: Option<Settings>, config_revision: Option<u64>) -> Result<Option<u64>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        if let Some(result) = state(&app).lan.save_settings(&app, settings.clone(), base_settings, config_revision) {
-            return result;
-        }
-        apply_settings(&app, settings);
-        Ok(None)
+        state(&app).lan.save_settings(&app, settings, base_settings, config_revision)
     }).await.map_err(|e| e.to_string())?
 }
 
 /// Stores new settings and refreshes everything that depends on them.
-fn apply_settings(app: &AppHandle, settings: Settings) {
-    #[cfg(debug_assertions)]
-    if settings.verbose_logging != state(app).core.lock().unwrap().settings.verbose_logging {
-        log_info!("verbose logging {}", if settings.verbose_logging { "on" } else { "off" });
-        logger::set_verbose(settings.verbose_logging || std::env::args().any(|a| a == "--verbose"));
-    }
-    {
-        let st = state(app);
-        let mut core = st.core.lock().unwrap();
-        // keep at most five custom reminders
-        let mut s = settings;
-        s.wellness.custom.truncate(5);
-        s.save(&st.paths.settings);
-        core.settings = s;
-    }
-    refresh_local_settings(app);
+fn apply_settings(app: &AppHandle, settings: Settings) -> Result<(), String> {
+    state(app).lan.save_settings(app, settings, None, None).map(|_| ())
 }
 
 fn refresh_local_settings(app: &AppHandle) {
@@ -1346,7 +1328,7 @@ fn save_break_css_inner(app: &AppHandle, name: String, css: String) -> Result<St
     let mut core = st.core.lock().unwrap();
     core.settings.break_css = name.clone();
     drop(core);
-    st.lan.persist_private_settings(app);
+    st.lan.persist_private_settings(app)?;
     log_info!("break screen stylesheet set ({} bytes)", css.len());
     Ok(name)
 }
@@ -1376,7 +1358,7 @@ fn clear_break_css_inner(app: &AppHandle) -> Result<(), String> {
     let mut core = st.core.lock().unwrap();
     core.settings.break_css.clear();
     drop(core);
-    st.lan.persist_private_settings(app);
+    st.lan.persist_private_settings(app)?;
     log_info!("break screen stylesheet removed");
     Ok(())
 }
@@ -1464,7 +1446,7 @@ async fn import_settings(app: AppHandle, text: String) -> Result<Settings, Strin
     for c in &b.sounds {
         std::fs::write(st.paths.sounds.join(format!("{}.txt", c.id)), &c.data_url).map_err(|e| e.to_string())?;
     }
-    apply_settings(&app, b.settings);
+    apply_settings(&app, b.settings)?;
     Ok(state(&app).core.lock().unwrap().settings.clone())
 }
 
@@ -1499,7 +1481,7 @@ fn add_custom_sound_inner(app: &AppHandle, name: String, data_url: String) -> Re
     let mut core = st.core.lock().unwrap();
     core.settings.custom_sounds.push(sound.clone());
     drop(core);
-    st.lan.persist_private_settings(app);
+    st.lan.persist_private_settings(app)?;
     Ok(sound)
 }
 
@@ -1529,7 +1511,7 @@ fn remove_custom_sound_inner(app: &AppHandle, id: String) -> Result<(), String> 
     let mut core = st.core.lock().unwrap();
     remove_custom_sound_settings(&mut core.settings, &id);
     drop(core);
-    st.lan.persist_private_settings(app);
+    st.lan.persist_private_settings(app)?;
     Ok(())
 }
 
@@ -2241,7 +2223,7 @@ pub fn run() {
             }
             let stats = Stats::load(&paths.stats);
             let first_run = !settings.onboarded;
-            let lan = lan_app::LanApp::new(data);
+            let lan = lan_app::LanApp::new(data, &paths.settings);
             let mut core = Core::new(settings, stats);
             if let Some(saved) = engine::SavedState::load(&paths.state) {
                 let restored_at = if lan.has_saved_group() { saved.saved_at } else { engine::now_epoch() };

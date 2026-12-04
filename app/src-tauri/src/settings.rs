@@ -434,18 +434,6 @@ impl Settings {
         }
     }
 
-    pub fn save(&self, path: &PathBuf) {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Ok(s) = serde_json::to_string_pretty(self) {
-            let tmp = path.with_extension("tmp");
-            if std::fs::write(&tmp, s).is_ok() {
-                let _ = std::fs::rename(&tmp, path);
-            }
-        }
-    }
-
     pub fn all_reminders(&self) -> Vec<&Reminder> {
         let mut v = vec![&self.wellness.posture, &self.wellness.blink];
         v.extend(self.wellness.custom.iter().take(5));

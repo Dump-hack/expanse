@@ -10,6 +10,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 pub const STALE: Duration = Duration::from_secs(6);
+pub const MAX_ACTIVE_CUSTOM_REMINDERS: usize = 5;
+pub const MAX_ACTIVE_PLANNED_BREAKS: usize = 64;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -194,7 +196,8 @@ macro_rules! shared_config {
                     $( $name: s.$name.clone(), )+
                     posture: ReminderRule::from(&s.wellness.posture),
                     blink: ReminderRule::from(&s.wellness.blink),
-                    custom: s.wellness.custom.iter().take(5).map(ReminderRule::from).collect(),
+                    custom: s.wellness.custom.iter().take(MAX_ACTIVE_CUSTOM_REMINDERS)
+                        .map(ReminderRule::from).collect(),
                     combine: s.wellness.combine,
                     reset_after_break: s.wellness.reset_after_break,
                 }
@@ -234,26 +237,24 @@ shared_config! {
 }
 
 impl SharedConfig {
-    pub fn validate(&self) -> bool {
+    pub fn validate_settings(settings: &Settings) -> bool {
         let valid_time = |s: &str| chrono::NaiveTime::parse_from_str(s, "%H:%M").is_ok();
         let mut reminder_ids = HashSet::new();
-        self.custom.len() <= 5
-            && self.planned.len() <= 64
-            && self.smart.apps.len() <= 128
-            && self.smart.apps.iter().all(|name| name.len() <= 256)
-            && self.office_hours.days.len() == 7
+        settings.smart.apps.len() <= 128
+            && settings.smart.apps.iter().all(|name| name.len() <= 256)
+            && settings.office_hours.days.len() == 7
             && matches!(
-                self.smart.fullscreen_action.as_str(),
+                settings.smart.fullscreen_action.as_str(),
                 "wait" | "notify" | "show" | "skip"
             )
-            && self.mode.len() <= 64
+            && settings.mode.len() <= 64
             && matches!(
-                self.skip_difficulty.as_str(),
+                settings.skip_difficulty.as_str(),
                 "casual" | "balanced" | "firm" | "hardcore"
             )
-            && valid_time(&self.office_hours.start)
-            && valid_time(&self.office_hours.end)
-            && self.planned.iter().all(|p| {
+            && valid_time(&settings.office_hours.start)
+            && valid_time(&settings.office_hours.end)
+            && settings.planned.iter().all(|p| {
                 p.id.len() <= 128
                     && p.title.len() <= 512
                     && p.icon.len() <= 64
@@ -261,9 +262,9 @@ impl SharedConfig {
                     && p.days.len() == 7
                     && p.duration_mins <= 1440
             })
-            && std::iter::once(&self.posture)
-                .chain(std::iter::once(&self.blink))
-                .chain(&self.custom)
+            && [&settings.wellness.posture, &settings.wellness.blink]
+                .into_iter()
+                .chain(&settings.wellness.custom)
                 .all(|r| {
                     !r.id.is_empty()
                         && r.id.len() <= 128
@@ -508,7 +509,7 @@ mod tests {
         s.hooks.on_break_start = "local hook".into();
         s.wellness.blink.sound = "file:private".into();
         let cfg = SharedConfig::from_settings(&s);
-        assert!(cfg.validate());
+        assert!(SharedConfig::validate_settings(&s));
         let wire = serde_json::to_string(&cfg).unwrap();
         assert!(!wire.contains("local hook"));
         assert!(!wire.contains("private"));

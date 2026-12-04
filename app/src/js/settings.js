@@ -104,9 +104,9 @@ function persistSettings() {
     }
     saveFailed = false;
     $("#syncReloadRow").hidden = true;
-    // The returned revision acknowledges this write. Read the resulting values
-    // as well: the host may already have accepted changes from the other Mac.
-    if (platform === "macos") checkSharedSettings();
+    // Rebase edits made during this write on the effective local settings
+    // before the next queued save. A sync update may have changed those values.
+    if (platform === "macos") await refreshSharedSettings().catch(e => toast(tr(String(e))));
   });
 }
 
@@ -1549,7 +1549,8 @@ async function init() {
       paintHistoryScope();
       const switched = previous && (previous.role !== status.role || previous.temporary_standalone !== status.temporary_standalone);
       if (switched) refreshToday();
-      if (switched || status.config_revision != null && !status.temporary_standalone && status.config_revision !== configRevision) checkSharedSettings();
+      const configChanged = status.config_revision !== previous?.config_revision;
+      if (switched || configChanged || !status.temporary_standalone && (status.config_revision ?? null) !== configRevision) checkSharedSettings();
     });
   }
   go("today");

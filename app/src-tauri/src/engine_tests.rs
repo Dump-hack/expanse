@@ -101,6 +101,53 @@ fn offline_takeover_preserves_both_schedules_and_local_statistics() {
 }
 
 #[test]
+fn offline_work_duration_edits_wait_for_the_following_cycle() {
+    let mut host = core(test_settings());
+    host.tick_group(Some(0), None, 100, 1);
+    let mut offline = core(host.settings.clone());
+    offline.resume_offline(Some(&host.offline_cadence()), &host.snapshot(), 0, Duration::ZERO);
+    offline.skip_next();
+    tick_n(&mut offline, 7, 0);
+
+    offline.settings.work_mins = 2;
+    assert_eq!(offline.snapshot().next_break_in, 53);
+    let checkpoint = serde_json::to_vec(&offline.offline_cadence()).unwrap();
+    let cadence = serde_json::from_slice(&checkpoint).unwrap();
+    let mut reopened = core(offline.settings.clone());
+    reopened.restore_offline_checkpoint(&cadence, &offline.snapshot(), 0, Duration::ZERO, false);
+    assert_eq!(reopened.snapshot().next_break_in, 53);
+    reopened.tick(0, None);
+    assert_eq!(reopened.snapshot().next_break_in, 52);
+
+    reopened.skip_next();
+    reopened.tick(0, None);
+    assert_eq!(reopened.snapshot().next_break_in, 119);
+    reopened.settings.work_mins = 3;
+    let mut shared = reopened.rejoin_as_host("UTC".into(), 200, Stats::default());
+    shared.tick_group(Some(0), None, 201, 1);
+    assert_eq!(shared.snapshot().next_break_in, 118);
+    shared.skip_next();
+    shared.tick_group(Some(0), None, 202, 1);
+    assert_eq!(shared.snapshot().next_break_in, 179);
+}
+
+#[test]
+fn offline_cycle_seeded_from_local_progress_keeps_its_duration() {
+    let mut previous = core(test_settings());
+    tick_n(&mut previous, 7, 0);
+    previous.settings.work_mins = 2;
+    assert_eq!(previous.snapshot().next_break_in, 113);
+
+    let mut offline = core(previous.settings.clone());
+    offline.resume_offline(Some(&previous.offline_cadence()), &previous.snapshot(), 0, Duration::ZERO);
+    offline.settings.work_mins = 3;
+    assert_eq!(offline.snapshot().next_break_in, 113);
+    offline.skip_next();
+    offline.tick(0, None);
+    assert_eq!(offline.snapshot().next_break_in, 179);
+}
+
+#[test]
 fn offline_inherited_break_uses_original_deadline_without_a_local_completion() {
     let settings = test_settings();
     let mut host = core(settings.clone());
@@ -139,6 +186,28 @@ fn offline_takeover_uses_remaining_pause_instead_of_the_hosts_wall_clock() {
     let mut old_host_client = core(settings);
     old_host_client.resume_offline(None, &old_host_view, 1_740_000_000_000, Duration::from_secs(7));
     assert!((35..=36).contains(&(old_host_client.e.pause.flatten().unwrap() - now_epoch())));
+}
+
+#[test]
+fn host_rejoin_keeps_offline_progress_with_only_shared_stats() {
+    let mut offline = core(test_settings());
+    offline.e.work_secs = 34;
+    offline.e.short_count = 2;
+    offline.e.snooze_secs = 60;
+    offline.e.pause = Some(Some(now_epoch() + 25));
+    offline.e.focus = Some(FocusSession { cycle: 1, work_elapsed: 18, work_mins: None });
+    offline.stats.today().screen_secs = 10;
+    let mut shared = Stats::default();
+    shared.today().screen_secs = 80;
+    let mut group = offline.rejoin_as_host("UTC".into(), 100, shared);
+
+    assert_eq!(group.e.work_secs, 34);
+    assert_eq!(group.e.short_count, 2);
+    assert_eq!(group.e.snooze_secs, 60);
+    assert_eq!(group.snapshot().focus, offline.snapshot().focus);
+    assert!((124..=125).contains(&group.e.pause.flatten().unwrap()));
+    assert_eq!(group.stats.today().screen_secs, 80);
+    assert_eq!(offline.stats.today().screen_secs, 10);
 }
 
 #[test]

@@ -184,6 +184,7 @@ pub struct Engine {
     reminder_shown_at: HashMap<String, u64>,
     msg_index: usize,
     stats_dirty_secs: u32,
+    // Work duration at the start of the current shared or offline fallback cycle.
     group_work_mins: Option<u32>,
     break_started_at: Option<i64>,
     pub group_break_presented: bool,
@@ -204,6 +205,14 @@ pub struct OfflineCadence {
     time_zone: Option<String>,
     planned_fired: HashSet<String>,
     reminder_elapsed: HashMap<String, u64>,
+    #[serde(default)]
+    typing_wait: u32,
+    #[serde(default)]
+    natural_counted: bool,
+    #[serde(default)]
+    reminder_seq: u64,
+    #[serde(default)]
+    reminder_shown_at: HashMap<String, u64>,
 }
 
 mod pause_state {
@@ -269,6 +278,7 @@ pub struct Core {
     pub group_zone: Option<String>,
     pub group_now: Option<i64>,
     offline_schedule_zone: Option<String>,
+    using_offline_cadence: bool,
     inherited_break_deadline: Option<Instant>,
 }
 
@@ -286,6 +296,7 @@ impl Core {
             group_zone: None,
             group_now: None,
             offline_schedule_zone: None,
+            using_offline_cadence: false,
             inherited_break_deadline: None,
         }
     }
@@ -294,7 +305,7 @@ impl Core {
         let day = self.schedule_time(now_epoch()).format("%Y-%m-%d").to_string();
         OfflineCadence {
             work_secs: self.e.work_secs,
-            work_mins: self.e.group_work_mins,
+            work_mins: Some(self.e.group_work_mins.unwrap_or(self.settings.work_mins)),
             short_count: self.e.short_count,
             snooze_secs: self.e.snooze_secs,
             prebreak_shown: self.e.prebreak_shown,
@@ -307,6 +318,10 @@ impl Core {
                 .filter(|key| key.rsplit_once('@').is_some_and(|(_, date)| date == day))
                 .cloned().collect(),
             reminder_elapsed: self.e.reminder_elapsed.clone(),
+            typing_wait: self.e.typing_wait,
+            natural_counted: self.e.natural_counted,
+            reminder_seq: self.e.reminder_seq,
+            reminder_shown_at: self.e.reminder_shown_at.clone(),
         }
     }
 
@@ -318,9 +333,10 @@ impl Core {
         elapsed: Duration,
     ) {
         let local_wall = now_epoch();
+        self.using_offline_cadence = true;
+        self.e.group_work_mins = Some(cadence.and_then(|c| c.work_mins).unwrap_or(self.settings.work_mins));
         let pause_remaining = if let Some(cadence) = cadence {
             self.e.work_secs = cadence.work_secs;
-            self.e.group_work_mins = cadence.work_mins;
             self.e.short_count = cadence.short_count;
             self.e.snooze_secs = cadence.snooze_secs;
             self.e.prebreak_shown = cadence.prebreak_shown;
@@ -328,6 +344,10 @@ impl Core {
             self.offline_schedule_zone = cadence.time_zone.clone();
             self.e.planned_fired.clone_from(&cadence.planned_fired);
             self.e.reminder_elapsed.clone_from(&cadence.reminder_elapsed);
+            self.e.typing_wait = cadence.typing_wait;
+            self.e.natural_counted = cadence.natural_counted;
+            self.e.reminder_seq = cadence.reminder_seq;
+            self.e.reminder_shown_at.clone_from(&cadence.reminder_shown_at);
             cadence.pause_remaining
         } else {
             // A previously paired host may not send the optional cadence yet.
@@ -357,6 +377,8 @@ impl Core {
         };
         self.e.held_secs = snapshot.held_secs;
         self.e.hold_overdue = snapshot.overdue;
+        self.e.away = snapshot.phase == "away";
+        self.e.offhours = snapshot.phase == "offhours";
 
         if let Some(mut brk) = snapshot.brk.clone() {
             let now = Instant::now();
@@ -375,6 +397,46 @@ impl Core {
 
     pub fn offline_break_is_inherited(&self) -> bool {
         self.inherited_break_deadline.is_some()
+    }
+
+    pub fn continue_observed_work(&mut self, snapshot: &Snapshot, seconds: u64) {
+        if seconds == 0 || snapshot.phase != "working" || snapshot.holding || snapshot.next_break_in <= 0 {
+            return;
+        }
+        let step = seconds.min(snapshot.next_break_in as u64);
+        self.e.work_secs = self.e.work_secs.saturating_add(step);
+        if let Some(focus) = &mut self.e.focus {
+            focus.work_elapsed = focus.work_elapsed.saturating_add(step);
+        }
+        for reminder in self.settings.all_reminders().into_iter()
+            .filter(|reminder| reminder.enabled && reminder.interval_mins > 0) {
+            let elapsed = self.e.reminder_elapsed.entry(reminder.id.clone()).or_default();
+            *elapsed = elapsed.saturating_add(step);
+        }
+    }
+
+    pub fn rejoin_as_host(&self, zone: String, group_now: i64, stats: Stats) -> Self {
+        let mut next = Self::new(self.settings.clone(), stats);
+        next.group_zone = Some(zone);
+        next.group_now = Some(group_now);
+        next.e = self.e.clone();
+        next.e.pause = self.e.pause.map(|until| {
+            until.map(|deadline| group_now + deadline.saturating_sub(self.clock_now()).max(0))
+        });
+        next.e.smart_hold_until = group_now + self.e.smart_hold_until.saturating_sub(self.clock_now()).max(0);
+        next.e.group_break_presented = false;
+        next.e.stats_dirty_secs = 0;
+        next.e.break_started_at = next.e.brk.as_mut().map(|brk| {
+            if let Some(deadline) = self.inherited_break_deadline {
+                brk.elapsed_secs = brk.total_secs.saturating_sub(remaining_secs(
+                    deadline.saturating_duration_since(Instant::now())));
+            }
+            now_epoch().saturating_sub(brk.elapsed_secs as i64)
+        });
+        if next.e.brk.as_ref().is_some_and(|brk| brk.remaining() == 0) {
+            next.finish_break(true, &mut Vec::new());
+        }
+        next
     }
 
     pub fn restore_offline_checkpoint(
@@ -396,6 +458,7 @@ impl Core {
         snapshot.brk = None;
         self.resume_offline(Some(cadence), &snapshot, saved_ms, elapsed);
         self.e.work_secs = 0;
+        self.e.group_work_mins = Some(self.settings.work_mins);
         self.e.snooze_secs = 0;
         self.e.prebreak_shown = false;
         self.reset_hold();
@@ -695,9 +758,6 @@ impl Core {
 
     pub fn tick_group_at(&mut self, idle: Option<u64>, smart: Option<String>, monotonic_time: i64, break_step: u64, end_utc: i64) -> Vec<Effect> {
         self.group_now = Some(monotonic_time);
-        if self.e.work_secs == 0 && self.e.brk.is_none() {
-            self.e.group_work_mins = Some(self.settings.work_mins);
-        }
         self.tick_inner(idle.unwrap_or(AWAY_SECS), smart, monotonic_time, Some(end_utc), idle.is_some(), break_step)
     }
 
@@ -705,8 +765,16 @@ impl Core {
         let group = group_end_utc.is_some();
         let mut fx = Vec::new();
 
-        if !group && self.e.work_secs == 0 && self.e.brk.is_none() {
-            self.e.group_work_mins = None;
+        if self.e.work_secs == 0 && self.e.brk.is_none() {
+            let work_mins = (group || self.using_offline_cadence).then_some(self.settings.work_mins);
+            #[cfg(debug_assertions)]
+            if let (Some(previous), Some(current)) = (self.e.group_work_mins, work_mins) {
+                if previous != current {
+                    let mode = if group { "shared" } else { "offline" };
+                    super::log_info!("lan state: work_cycle_duration_applied mode={mode} previous_work_mins={previous} work_mins={current}");
+                }
+            }
+            self.e.group_work_mins = work_mins;
         }
         // Smart pause with a cool-down after the activity ends.
         match smart {

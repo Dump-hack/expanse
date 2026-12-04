@@ -236,6 +236,7 @@ impl AssetRef {
         Ok(start..self.bytes.min(start + CHUNK_BYTES))
     }
 
+    #[cfg(test)]
     pub fn chunk(&self, content: &[u8], index: usize) -> Result<WireChunk, String> {
         let range = self.chunk_range(index)?;
         if content.len() != self.bytes {

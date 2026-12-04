@@ -99,6 +99,28 @@ test("device sync pairing and recovery use the intended controls", async t => {
   await new Promise(setImmediate);
   assert.deepEqual(controls.at(-1), { op: "return" });
 
+  await t.test("the host uses a local timer until the shared timer is restored", async () => {
+    status = { role: "host", connection: "reconnecting", temporary_standalone: false, online: false };
+    await refreshSync();
+    assert.match(node("syncConnection").textContent, /Host · Reconnecting/);
+    assert.equal(node("syncStateRowlabel").textContent, "Shared timer");
+
+    status = { ...status, connection: "temporary_standalone", temporary_standalone: true };
+    await refreshSync();
+    assert.match(node("syncConnection").textContent, /Host · Offline standalone · Waiting for a client/);
+    assert.equal(node("syncStateRowlabel").textContent, "Local timer");
+
+    status = { ...status, online: true };
+    await refreshSync();
+    assert.match(node("syncConnection").textContent, /Host · Offline standalone · Restoring shared timer/);
+    assert.equal(node("syncStateRowlabel").textContent, "Local timer");
+
+    status = { ...status, connection: "connected", temporary_standalone: false };
+    await refreshSync();
+    assert.match(node("syncConnection").textContent, /Host · Connected · 2\/2 devices/);
+    assert.equal(node("syncStateRowlabel").textContent, "Shared timer");
+  });
+
   await t.test("the join form submits just the host IP and opaque key", async () => {
     status = { role: "standalone" };
     await refreshSync();

@@ -1,24 +1,117 @@
-//! A host transaction can update several leaves without overwriting unrelated preferences.
+//! Versioned setting leaves merge independently on the host and on reconnecting devices.
 //! Fixed objects have named leaves. Lists with durable IDs have an entry per item, a
 //! separate order, and null tombstones. Other ordered lists are single settings.
 
-use crate::lan_state::SharedConfig;
+use crate::lan_state::{SharedConfig, MAX_ACTIVE_CUSTOM_REMINDERS, MAX_ACTIVE_PLANNED_BREAKS};
 use crate::settings::{valid_sound_id, Settings};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     value: Value,
     revision: u64,
     modified_at_ms: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    writer_device_id: String,
 }
+
+impl Entry {
+    fn new(value: Value, version: SettingVersion) -> Self {
+        Self {
+            value,
+            revision: version.revision,
+            modified_at_ms: version.modified_at_ms,
+            writer_device_id: version.writer_device_id,
+        }
+    }
+
+    fn order(&self) -> (u64, i64, &str) {
+        (self.revision, self.modified_at_ms, &self.writer_device_id)
+    }
+
+    fn version(&self) -> SettingVersion {
+        SettingVersion {
+            revision: self.revision,
+            modified_at_ms: self.modified_at_ms,
+            writer_device_id: self.writer_device_id.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SettingVersion {
+    pub revision: u64,
+    pub modified_at_ms: i64,
+    #[serde(default)]
+    pub writer_device_id: String,
+}
+
+impl SettingVersion {
+    pub fn next(previous_revision: u64, modified_at_ms: i64, writer: &str) -> Result<Self, String> {
+        if writer.is_empty() || writer.len() > 128 {
+            return Err("Invalid setting writer".into());
+        }
+        Ok(Self {
+            revision: previous_revision
+                .checked_add(1)
+                .ok_or("Settings revision exhausted")?,
+            modified_at_ms,
+            writer_device_id: writer.into(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SettingEntries(BTreeMap<String, Entry>);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct SettingEntries(BTreeMap<String, Entry>);
+pub struct LocalSettingVersions(BTreeMap<String, SettingVersion>);
+
+impl LocalSettingVersions {
+    pub fn record(
+        &mut self,
+        before: &Settings,
+        after: &Settings,
+        modified_at_ms: i64,
+        writer: &str,
+    ) -> Result<usize, String> {
+        let delta = difference(&fields(before, true), &fields(after, true));
+        let next: BTreeMap<_, _> = delta
+            .into_keys()
+            .map(|key| {
+                let previous = self.0.get(&key).map_or(0, |version| version.revision);
+                Ok((key, SettingVersion::next(previous, modified_at_ms, writer)?))
+            })
+            .collect::<Result<_, String>>()?;
+        let count = next.len();
+        self.0.extend(next);
+        Ok(count)
+    }
+
+    pub fn adopt_shared(&mut self, entries: &SettingEntries) {
+        self.0.extend(
+            entries
+                .0
+                .iter()
+                .map(|(key, entry)| (key.clone(), entry.version())),
+        );
+    }
+
+    pub fn seed_shared(&self, settings: &Settings, now: i64) -> SettingEntries {
+        let mut entries = SettingEntries::from_settings(settings, 1, now);
+        for (key, entry) in &mut entries.0 {
+            if let Some(version) = self.0.get(key) {
+                *entry = Entry::new(entry.value.clone(), version.clone());
+            }
+        }
+        entries
+    }
+}
 
 // Adding a field to Settings must not accidentally export commands, paths or local state.
 const SHARED_ROOTS: &[&str] = &[
@@ -98,7 +191,7 @@ fn settings_json(settings: &Settings) -> Value {
     serde_json::to_value(settings).expect("Settings only contains JSON-serializable fields")
 }
 
-fn fields(settings: &Settings) -> BTreeMap<String, Value> {
+fn fields(settings: &Settings, include_private: bool) -> BTreeMap<String, Value> {
     fn flatten(path: String, value: Value, out: &mut BTreeMap<String, Value>) {
         if ID_LISTS.contains(&path.as_str()) {
             if let Some(entries) = list_fields(&path, &value) {
@@ -119,7 +212,7 @@ fn fields(settings: &Settings) -> BTreeMap<String, Value> {
     }
     let mut out = BTreeMap::new();
     for (key, value) in settings_json(settings).as_object_mut().unwrap() {
-        if SHARED_ROOTS.contains(&key.as_str()) {
+        if include_private || SHARED_ROOTS.contains(&key.as_str()) {
             flatten(key.clone(), value.take(), &mut out);
         }
     }
@@ -127,31 +220,7 @@ fn fields(settings: &Settings) -> BTreeMap<String, Value> {
 }
 
 pub fn changes(base: &Settings, desired: &Settings) -> BTreeMap<String, Value> {
-    let previous = fields(base);
-    let next = fields(desired);
-    let mut result = difference(&previous, &next);
-    for list in ID_LISTS {
-        let order_key = format!("{list}@order");
-        let Some(order) = result.get(&order_key).and_then(Value::as_array) else {
-            continue;
-        };
-        let before = previous
-            .get(&order_key)
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str);
-        let after: Vec<_> = order.iter().filter_map(Value::as_str).collect();
-        // For a plain insert/delete, a stale sender's ordering must not move another
-        // Mac's newly added items. Send an explicit order only when it is needed.
-        let mut added: std::collections::BTreeSet<_> = after.iter().copied().collect();
-        let mut implicit: Vec<_> = before.filter(|id| added.remove(id)).collect();
-        implicit.extend(added);
-        if implicit == after {
-            result.remove(&order_key);
-        }
-    }
-    result
+    difference(&fields(base, false), &fields(desired, false))
 }
 
 fn difference(
@@ -175,7 +244,7 @@ fn difference(
 impl SettingEntries {
     pub fn from_settings(settings: &Settings, revision: u64, modified_at_ms: i64) -> Self {
         Self(
-            fields(settings)
+            fields(settings, false)
                 .into_iter()
                 .map(|(key, value)| {
                     (
@@ -184,6 +253,7 @@ impl SettingEntries {
                             value,
                             revision,
                             modified_at_ms,
+                            writer_device_id: String::new(),
                         },
                     )
                 })
@@ -195,81 +265,138 @@ impl SettingEntries {
         self.0.is_empty()
     }
 
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
     pub fn updated_at(&self) -> i64 {
         self.0.values().map(|e| e.modified_at_ms).max().unwrap_or(0)
     }
 
-    #[cfg(test)]
-    fn revision_of(&self, key: &str) -> Option<u64> {
-        self.0.get(key).map(|e| e.revision)
+    fn entry(&self, key: &str) -> Option<&Entry> {
+        self.0.get(key).or_else(|| {
+            if let Some(path) = key.strip_suffix("@order").filter(|p| ID_LISTS.contains(p)) {
+                return self.0.get(path);
+            }
+            let (path, id) = key.split_once('#').filter(|(p, _)| ID_LISTS.contains(p))?;
+            let legacy = self.0.get(path)?;
+            legacy
+                .value
+                .as_array()?
+                .iter()
+                .any(|item| list_id(item) == Some(id))
+                .then_some(legacy)
+        })
+    }
+
+    pub fn version(&self, key: &str) -> Option<SettingVersion> {
+        self.entry(key).map(Entry::version)
+    }
+
+    pub fn written_by(&self, writer: &str) -> bool {
+        !writer.is_empty()
+            && self.0.iter().all(|(key, entry)| {
+                !ID_LISTS.contains(&key.as_str())
+                    && entry.revision > 0
+                    && entry.writer_device_id == writer
+            })
+    }
+
+    pub fn version_changes(
+        &self,
+        changes: BTreeMap<String, Value>,
+        modified_at_ms: i64,
+        writer: &str,
+    ) -> Result<Self, String> {
+        changes
+            .into_iter()
+            .map(|(key, value)| {
+                let previous = self.entry(&key).map_or(0, |entry| entry.revision);
+                let version = SettingVersion::next(previous, modified_at_ms, writer)?;
+                Ok((key, Entry::new(value, version)))
+            })
+            .collect::<Result<_, String>>()
+            .map(Self)
     }
 
     pub fn apply_to(&self, local: &mut Settings) -> Result<(), String> {
-        let updated = apply_values(
-            local,
-            self.0.iter().map(|(key, entry)| (key, &entry.value)),
-            true,
-        )?;
+        let updated = apply_values(local, self.0.iter().map(|(key, entry)| (key, &entry.value)))?;
         *local = updated;
         Ok(())
     }
 
-    pub fn merge(
-        &mut self,
-        changes: BTreeMap<String, Value>,
-        revision: u64,
-        modified_at_ms: i64,
-    ) -> Result<bool, String> {
-        if changes.is_empty() {
-            return Ok(false);
-        }
-        let mut current = Settings::default();
-        self.apply_to(&mut current)?;
-        let desired = apply_values(&current, changes.iter(), false)?;
-        let delta = difference(&fields(&current), &fields(&desired));
-        if delta.is_empty() {
-            return Ok(false);
-        }
-        if self
-            .0
-            .values()
-            .any(|e| revision <= e.revision || modified_at_ms < e.modified_at_ms)
-        {
-            return Err("Settings transaction is older than the host settings".into());
-        }
-        // Convert legacy aggregate list entries without changing revisions of untouched items.
+    fn expand_legacy_lists(&mut self) -> Result<(), String> {
         for &path in ID_LISTS {
             if let Some(legacy) = self.0.remove(path) {
-                for (key, value) in list_fields(path, &legacy.value).expect("validated list") {
-                    self.0.insert(
-                        key,
-                        Entry {
-                            value,
-                            revision: legacy.revision,
-                            modified_at_ms: legacy.modified_at_ms,
-                        },
-                    );
+                let list =
+                    list_fields(path, &legacy.value).ok_or("Invalid legacy settings list")?;
+                for (key, value) in list {
+                    if self
+                        .0
+                        .insert(key, Entry::new(value, legacy.version()))
+                        .is_some()
+                    {
+                        return Err(format!("Mixed list encodings: {path}"));
+                    }
                 }
             }
         }
-        for (key, value) in delta {
-            self.0.insert(
-                key,
-                Entry {
-                    value,
-                    revision,
-                    modified_at_ms,
-                },
-            );
+        Ok(())
+    }
+
+    /// Merge sparse entries already validated as part of their full Settings.
+    pub fn extend_newer(&mut self, incoming: &Self) -> Result<bool, String> {
+        let mut winners = Vec::new();
+        for (key, proposed) in &incoming.0 {
+            if let Some(current) = self.0.get(key) {
+                match proposed.order().cmp(&current.order()) {
+                    std::cmp::Ordering::Less => continue,
+                    std::cmp::Ordering::Equal if proposed.value == current.value => continue,
+                    std::cmp::Ordering::Equal => {
+                        return Err("Conflicting values for one setting version".into())
+                    }
+                    std::cmp::Ordering::Greater => {}
+                }
+            }
+            winners.push((key.clone(), proposed.clone()));
         }
+        let changed = !winners.is_empty();
+        self.0.extend(winners);
+        Ok(changed)
+    }
+
+    pub fn merge_versioned(&mut self, incoming: &Self) -> Result<bool, String> {
+        if incoming.is_empty() {
+            return Ok(false);
+        }
+        let mut next = self.clone();
+        next.expand_legacy_lists()?;
+        let mut incoming = incoming.clone();
+        incoming.expand_legacy_lists()?;
+        if !next.extend_newer(&incoming)? {
+            return Ok(false);
+        }
+        next.apply_to(&mut Settings::default())?;
+        *self = next;
         Ok(true)
+    }
+
+    pub fn retain_newer_than(&mut self, known: &Self) {
+        self.0.retain(|key, proposed| {
+            known
+                .entry(key)
+                .is_none_or(|current| proposed.order() > current.order())
+        });
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        self.0.retain(|key, _| keep(key));
     }
 }
 
 fn apply_values<'a>(
     local: &Settings,
     values: impl IntoIterator<Item = (&'a String, &'a Value)>,
-    snapshot: bool,
 ) -> Result<Settings, String> {
     let mut doc = settings_json(local);
     let mut lists = BTreeMap::<&str, ListUpdate>::new();
@@ -303,7 +430,7 @@ fn apply_values<'a>(
             continue;
         }
         if ID_LISTS.contains(&key.as_str()) {
-            if !snapshot || list_fields(key, value).is_none() {
+            if list_fields(key, value).is_none() {
                 return Err(format!("Invalid whole-list setting: {key}"));
             }
             legacy_lists.insert(key.as_str());
@@ -326,9 +453,9 @@ fn apply_values<'a>(
             .split('.')
             .try_fold(&mut doc, |node, name| node.get_mut(name))
             .unwrap();
-        update.apply(slot, snapshot)?;
+        update.apply(slot)?;
     }
-    let result: Settings =
+    let mut result: Settings =
         serde_json::from_value(doc.clone()).map_err(|e| format!("Invalid shared settings: {e}"))?;
     // Settings accepts missing keys from old local files. Network edits to a list of
     // structs must contain complete typed items, including no unrecognized fields.
@@ -338,10 +465,7 @@ fn apply_values<'a>(
             return Err(format!("Invalid list item in shared setting {path}"));
         }
     }
-    if result.wellness.custom.len() > 5
-        || !SharedConfig::from_settings(&result).validate()
-        || !(0.0..=1.0).contains(&result.volume)
-    {
+    if !SharedConfig::validate_settings(&result) || !(0.0..=1.0).contains(&result.volume) {
         return Err("Invalid shared settings".into());
     }
     let mut ids = HashSet::new();
@@ -352,8 +476,11 @@ fn apply_values<'a>(
     {
         return Err("Invalid or duplicate custom sound ID".into());
     }
-    let sound_keys = std::iter::once(result.sound.as_str())
-        .chain(result.all_reminders().into_iter().map(|r| r.sound.as_str()));
+    let reminder_sounds = [&result.wellness.posture, &result.wellness.blink]
+        .into_iter()
+        .chain(&result.wellness.custom)
+        .map(|r| r.sound.as_str());
+    let sound_keys = std::iter::once(result.sound.as_str()).chain(reminder_sounds);
     if sound_keys
         .filter_map(|s| s.strip_prefix("file:"))
         .any(|id| !valid_sound_id(id))
@@ -363,6 +490,9 @@ fn apply_values<'a>(
     if result.break_css.contains(['/', '\\']) || result.break_css.chars().any(char::is_control) {
         return Err("The stylesheet preference must be a display name".into());
     }
+    // Concurrent additions keep their versions and fill the active slots in merged list order.
+    result.planned.truncate(MAX_ACTIVE_PLANNED_BREAKS);
+    result.wellness.custom.truncate(MAX_ACTIVE_CUSTOM_REMINDERS);
     Ok(result)
 }
 
@@ -373,41 +503,29 @@ struct ListUpdate<'a> {
 }
 
 impl ListUpdate<'_> {
-    fn apply(self, slot: &mut Value, snapshot: bool) -> Result<(), String> {
-        let old = slot.as_array_mut().ok_or("Invalid list setting")?;
-        let mut values = BTreeMap::new();
-        let mut old_order = Vec::new();
-        if !snapshot {
-            for item in old.drain(..) {
-                let id = list_id(&item)
-                    .ok_or("Invalid item in stored list")?
-                    .to_owned();
-                old_order.push(id.clone());
-                values.insert(id, item);
-            }
-        }
-        for (id, value) in self.items {
-            if value.is_null() {
-                values.remove(id);
-            } else {
-                values.insert(id.to_owned(), value.clone());
-            }
-        }
+    fn apply(self, slot: &mut Value) -> Result<(), String> {
+        let list = slot.as_array_mut().ok_or("Invalid list setting")?;
         let preferred = self.order.unwrap_or_default();
-        if snapshot
-            && (preferred.len() != values.len()
-                || preferred.iter().any(|id| !values.contains_key(id)))
+        if preferred
+            .iter()
+            .any(|id| !self.items.contains_key(id.as_str()))
         {
             return Err("Incomplete setting list snapshot".into());
         }
+        let mut values: BTreeMap<_, _> = self
+            .items
+            .into_iter()
+            .filter(|(_, value)| !value.is_null())
+            .collect();
         let mut ordered = Vec::with_capacity(values.len());
-        for id in preferred.into_iter().chain(old_order) {
-            if let Some(item) = values.remove(&id) {
-                ordered.push(item);
-            }
-        }
-        ordered.extend(values.into_values());
-        *old = ordered;
+        ordered.extend(
+            preferred
+                .iter()
+                .filter_map(|id| values.remove(id.as_str()))
+                .cloned(),
+        );
+        ordered.extend(values.into_values().cloned());
+        *list = ordered;
         Ok(())
     }
 }
@@ -416,6 +534,22 @@ impl ListUpdate<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn edit(
+        known: &SettingEntries,
+        base: &Settings,
+        desired: &Settings,
+        time: i64,
+        writer: &str,
+    ) -> SettingEntries {
+        known
+            .version_changes(changes(base, desired), time, writer)
+            .unwrap()
+    }
+
+    fn revision_of(entries: &SettingEntries, key: &str) -> Option<u64> {
+        entries.version(key).map(|version| version.revision)
+    }
 
     #[test]
     fn disjoint_nested_edits_preserve_each_fields_version_and_local_settings() {
@@ -427,8 +561,10 @@ mod tests {
         a.hooks.on_break_end = "device A hook".into();
         let mut b = base.clone();
         b.smart.screen_share = false;
-        assert!(host.merge(changes(&base, &a), 2, 110).unwrap());
-        assert!(host.merge(changes(&base, &b), 3, 120).unwrap());
+        let a = edit(&host, &base, &a, 110, "device-a");
+        let b = edit(&host, &base, &b, 120, "device-b");
+        assert!(host.merge_versioned(&a).unwrap());
+        assert!(host.merge_versioned(&b).unwrap());
         let mut local = base.clone();
         local.hooks.on_break_end = "device B hook".into();
         local.onboarded = true;
@@ -436,13 +572,13 @@ mod tests {
         assert!(!local.smart.meetings && !local.smart.screen_share && local.onboarded);
         assert_eq!(local.volume, 0.25);
         assert_eq!(local.hooks.on_break_end, "device B hook");
-        assert_eq!(host.revision_of("smart.meetings"), Some(2));
-        assert_eq!(host.revision_of("smart.screen_share"), Some(3));
-        assert_eq!(host.revision_of("smart.apps"), Some(1));
+        assert_eq!(revision_of(&host, "smart.meetings"), Some(2));
+        assert_eq!(revision_of(&host, "smart.screen_share"), Some(2));
+        assert_eq!(revision_of(&host, "smart.apps"), Some(1));
         assert_eq!(host.updated_at(), 120);
-        assert!(!host.merge(changes(&base, &a), 4, 130).unwrap());
+        assert!(!host.merge_versioned(&a).unwrap());
         assert_eq!(host.updated_at(), 120);
-        assert!(host.revision_of("hooks.on_break_end").is_none());
+        assert!(host.version("hooks.on_break_end").is_none());
     }
 
     #[test]
@@ -464,23 +600,68 @@ mod tests {
             ("sound", json!("file:../outside")),
         ] {
             let changes = BTreeMap::from([("theme".into(), json!("dark")), (key.into(), value)]);
-            assert!(entries.merge(changes, 2, 25).is_err(), "{key}");
+            let changes = entries.version_changes(changes, 25, "device-b").unwrap();
+            assert!(entries.merge_versioned(&changes).is_err(), "{key}");
             assert_eq!(serde_json::to_value(&entries).unwrap(), original);
         }
     }
 
     #[test]
-    fn older_transaction_is_rejected_and_imported_entries_keep_host_metadata() {
-        let mut base = Settings::default();
-        base.prebreak_style = "card".into();
-        let mut entries = SettingEntries::from_settings(&base, 7, 280);
-        let edit = || BTreeMap::from([("prebreak_style".into(), json!("cursor"))]);
-        assert!(entries.merge(edit(), 7, 281).is_err());
-        assert!(entries.merge(edit(), 8, 279).is_err());
-        let restored: SettingEntries =
-            serde_json::from_value(serde_json::to_value(entries).unwrap()).unwrap();
-        assert_eq!(restored.revision_of("prebreak_style"), Some(7));
-        assert_eq!(restored.updated_at(), 280);
+    fn conflicts_compare_revision_then_actual_time_then_writer() {
+        let base = SettingEntries::from_settings(&Settings::default(), 7, 280);
+        let change = |known: &SettingEntries, value, time, writer| {
+            known
+                .version_changes(
+                    BTreeMap::from([("work_mins".into(), json!(value))]),
+                    time,
+                    writer,
+                )
+                .unwrap()
+        };
+        let a = change(&base, 24, 390, "device-a");
+        let b1 = change(&base, 23, 385, "device-b");
+        let mut offline = base.clone();
+        offline.merge_versioned(&b1).unwrap();
+        let b2 = change(&offline, 25, 275, "device-b");
+        let a2 = change(&offline, 30, 275, "device-a");
+        let mut pending: SettingEntries =
+            serde_json::from_value(serde_json::to_value(&b2).unwrap()).unwrap();
+        assert_eq!(pending.version("work_mins"), b2.version("work_mins"));
+
+        let mut group = base.clone();
+        assert!(group.merge_versioned(&a).unwrap());
+        assert!(!group.merge_versioned(&b1).unwrap());
+        assert!(group.merge_versioned(&a2).unwrap());
+        pending.retain_newer_than(&group);
+        assert_eq!(pending.len(), 1);
+        assert!(group.merge_versioned(&pending).unwrap());
+        let mut settings = Settings::default();
+        group.apply_to(&mut settings).unwrap();
+        assert_eq!(settings.work_mins, 25);
+        assert_eq!(group.version("work_mins"), b2.version("work_mins"));
+        assert_eq!(revision_of(&group, "work_mins"), Some(9));
+        assert_eq!(group.version("work_mins").unwrap().modified_at_ms, 275);
+        pending.retain_newer_than(&group);
+        assert!(pending.is_empty());
+        assert!(!group.merge_versioned(&a2).unwrap());
+    }
+
+    #[test]
+    fn local_modifications_record_metadata_for_private_and_shared_leaves() {
+        let old = Settings::default();
+        let mut desired = old.clone();
+        desired.work_mins = 25;
+        desired.hooks.on_break_start = "local only".into();
+        let mut versions = LocalSettingVersions::default();
+        assert_eq!(versions.record(&old, &desired, 120, "device-b").unwrap(), 2);
+        let restored: LocalSettingVersions =
+            serde_json::from_value(serde_json::to_value(&versions).unwrap()).unwrap();
+        assert_eq!(restored.0["work_mins"].revision, 1);
+        assert_eq!(restored.0["hooks.on_break_start"].modified_at_ms, 120);
+        let entries = SettingEntries::from_settings(&desired, 5, 100);
+        versions.adopt_shared(&entries);
+        assert_eq!(versions.0["work_mins"].revision, 5);
+        assert_eq!(versions.0["hooks.on_break_start"].revision, 1);
     }
 
     #[test]
@@ -499,8 +680,17 @@ mod tests {
         b.planned.remove(1);
         b.planned.push(item("apple"));
         let mut host = SettingEntries::from_settings(&base, 1, 100);
-        assert!(host.merge(changes(&base, &a), 2, 110).unwrap());
-        assert!(host.merge(changes(&base, &b), 3, 120).unwrap());
+        let a = edit(&host, &base, &a, 110, "device-a");
+        let b = edit(&host, &base, &b, 120, "device-b");
+        let mut reverse = host.clone();
+        assert!(host.merge_versioned(&a).unwrap());
+        assert!(host.merge_versioned(&b).unwrap());
+        assert!(reverse.merge_versioned(&b).unwrap());
+        assert!(reverse.merge_versioned(&a).unwrap());
+        assert_eq!(
+            serde_json::to_value(&host).unwrap(),
+            serde_json::to_value(&reverse).unwrap()
+        );
         let mut applied = base.clone();
         host.apply_to(&mut applied).unwrap();
         assert_eq!(
@@ -509,12 +699,12 @@ mod tests {
                 .iter()
                 .map(|p| p.id.as_str())
                 .collect::<Vec<_>>(),
-            ["walk", "snack#1", "apple"]
+            ["walk", "apple", "snack#1"]
         );
         assert_eq!(applied.planned[0].title, "Take a walk");
-        assert_eq!(host.revision_of("planned#walk"), Some(2));
-        assert_eq!(host.revision_of("planned#snack#1"), Some(2));
-        assert_eq!(host.revision_of("planned#lunch"), Some(3));
+        assert_eq!(revision_of(&host, "planned#walk"), Some(2));
+        assert_eq!(revision_of(&host, "planned#snack#1"), Some(1));
+        assert_eq!(revision_of(&host, "planned#lunch"), Some(2));
         assert!(host.0["planned#lunch"].value.is_null());
         let mut reorder = applied.clone();
         reorder.planned.swap(1, 2);
@@ -523,10 +713,112 @@ mod tests {
             edit.keys().map(String::as_str).collect::<Vec<_>>(),
             ["planned@order"]
         );
-        assert!(host.merge(edit, 4, 130).unwrap());
+        let edit = host.version_changes(edit, 130, "device-a").unwrap();
+        assert!(host.merge_versioned(&edit).unwrap());
         host.apply_to(&mut applied).unwrap();
-        assert_eq!(applied.planned[1].id, "apple");
-        assert_eq!(host.revision_of("planned#apple"), Some(3));
+        assert_eq!(applied.planned[1].id, "snack#1");
+        assert_eq!(revision_of(&host, "planned#apple"), Some(1));
+    }
+
+    #[test]
+    fn concurrent_additions_above_active_caps_fill_later_vacancies() {
+        use crate::settings::{PlannedBreak, Reminder};
+        let plan = |id: &str| PlannedBreak {
+            id: id.into(),
+            ..PlannedBreak::default()
+        };
+        let reminder = |id: &str| Reminder {
+            id: id.into(),
+            ..Reminder::default()
+        };
+        let mut base = Settings::default();
+        base.planned = (1..MAX_ACTIVE_PLANNED_BREAKS)
+            .map(|i| plan(&format!("plan-{i}")))
+            .collect();
+        base.wellness.custom = (1..MAX_ACTIVE_CUSTOM_REMINDERS)
+            .map(|i| reminder(&format!("reminder-{i}")))
+            .collect();
+
+        let mut entries = SettingEntries::from_settings(&base, 1, 100);
+        let mut a = base.clone();
+        a.planned.push(plan("plan-a"));
+        a.wellness.custom.push(reminder("reminder-a"));
+        let mut b = base.clone();
+        b.planned.push(plan("plan-b"));
+        b.wellness.custom.push(reminder("reminder-b"));
+        let a = edit(&entries, &base, &a, 110, "device-a");
+        let b = edit(&entries, &base, &b, 120, "device-b");
+        assert!(entries.merge_versioned(&a).unwrap());
+        assert!(entries.merge_versioned(&b).unwrap());
+
+        let mut restored: SettingEntries =
+            serde_json::from_value(serde_json::to_value(&entries).unwrap()).unwrap();
+        let mut active = Settings::default();
+        restored.apply_to(&mut active).unwrap();
+        assert_eq!(active.planned.len(), MAX_ACTIVE_PLANNED_BREAKS);
+        assert_eq!(active.planned.last().unwrap().id, "plan-b");
+        assert_eq!(active.wellness.custom.len(), MAX_ACTIVE_CUSTOM_REMINDERS);
+        assert_eq!(active.wellness.custom.last().unwrap().id, "reminder-b");
+        assert_eq!(
+            restored.version("planned#plan-a"),
+            a.version("planned#plan-a")
+        );
+        assert_eq!(
+            restored.version("wellness.custom#reminder-a"),
+            a.version("wellness.custom#reminder-a")
+        );
+
+        let mut desired = active.clone();
+        desired.planned.remove(0);
+        desired.wellness.custom.remove(0);
+        let deletion = edit(&restored, &active, &desired, 130, "device-b");
+        assert!(restored.merge_versioned(&deletion).unwrap());
+        restored.apply_to(&mut active).unwrap();
+        assert_eq!(active.planned.len(), MAX_ACTIVE_PLANNED_BREAKS);
+        assert_eq!(active.planned.last().unwrap().id, "plan-a");
+        assert_eq!(active.wellness.custom.len(), MAX_ACTIVE_CUSTOM_REMINDERS);
+        assert_eq!(active.wellness.custom.last().unwrap().id, "reminder-a");
+    }
+
+    #[test]
+    fn an_invalid_entry_is_rejected_even_when_all_active_slots_are_full() {
+        use crate::settings::{PlannedBreak, Reminder};
+        let mut base = Settings::default();
+        base.planned = (0..MAX_ACTIVE_PLANNED_BREAKS)
+            .map(|i| PlannedBreak {
+                id: format!("plan-{i}"),
+                ..PlannedBreak::default()
+            })
+            .collect();
+        base.wellness.custom = (0..MAX_ACTIVE_CUSTOM_REMINDERS)
+            .map(|i| Reminder {
+                id: format!("reminder-{i}"),
+                ..Reminder::default()
+            })
+            .collect();
+
+        let mut entries = SettingEntries::from_settings(&base, 1, 100);
+        let invalid_plan = PlannedBreak {
+            id: "bad".into(),
+            time: "bad".into(),
+            ..PlannedBreak::default()
+        };
+        let invalid_reminder = Reminder {
+            id: "bad".into(),
+            sound: "file:../outside".into(),
+            ..Reminder::default()
+        };
+        for (key, value) in [
+            ("planned#bad", json!(invalid_plan)),
+            ("wellness.custom#bad", json!(invalid_reminder)),
+        ] {
+            // With no ordering edit, the invalid ID sorts after the preferred active IDs.
+            let edit = entries
+                .version_changes(BTreeMap::from([(key.into(), value)]), 110, "device-a")
+                .unwrap();
+            assert!(entries.merge_versioned(&edit).is_err());
+            assert!(entries.version(key).is_none());
+        }
     }
 
     #[test]
@@ -540,6 +832,7 @@ mod tests {
                 value: json!([{"id":"bell","name":"My bell"}]),
                 revision: 3,
                 modified_at_ms: 40,
+                writer_device_id: String::new(),
             },
         );
         let mut local = base.clone();
@@ -547,9 +840,10 @@ mod tests {
         assert_eq!(local.custom_sounds[0].id, "bell");
         let mut desired = local.clone();
         desired.theme = "dark".into();
-        assert!(entries.merge(changes(&local, &desired), 4, 50).unwrap());
-        assert_eq!(entries.revision_of("custom_sounds#bell"), Some(3));
-        assert!(entries.revision_of("custom_sounds").is_none());
+        let edit = edit(&entries, &local, &desired, 50, "device-a");
+        assert!(entries.merge_versioned(&edit).unwrap());
+        assert_eq!(revision_of(&entries, "custom_sounds#bell"), Some(3));
+        assert!(entries.version("custom_sounds").is_none());
         entries.apply_to(&mut local).unwrap();
         assert_eq!(local.custom_sounds.len(), 1);
     }
@@ -568,7 +862,8 @@ mod tests {
             ("wellness.custom@order", json!(["foo", "foo"])),
         ] {
             let edit = BTreeMap::from([(key.into(), invalid)]);
-            assert!(entries.merge(edit, 6, 120).is_err(), "{key}");
+            let edit = entries.version_changes(edit, 120, "device-b").unwrap();
+            assert!(entries.merge_versioned(&edit).is_err(), "{key}");
         }
         entries.0.get_mut("planned@order").unwrap().value = json!(["missing"]);
         let mut local = Settings::default();
