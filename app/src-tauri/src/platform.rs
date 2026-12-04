@@ -1546,6 +1546,12 @@ pub fn screenshots_for(wanted: &[(crate::monitors::Rect, f64)]) -> Vec<Option<St
     use base64::Engine;
     use image::{codecs::jpeg::JpegEncoder, DynamicImage};
 
+    // On macOS an attempted capture can itself show a permission prompt. Leave the
+    // break windows on their built-in backdrop until permission is granted.
+    if !screen_access() {
+        return vec![None; wanted.len()];
+    }
+
     let Ok(displays) = xcap::Monitor::all() else {
         return vec![None; wanted.len()];
     };
