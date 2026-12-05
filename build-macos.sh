@@ -3,25 +3,35 @@ set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/install-dev-deps.sh"
 
+usage='Usage: ./build-macos.sh [dev|release|dev-dmg|release-dmg]'
+
 case $# in
   0)
-    printf '%s\n' '请选择 Yonder App 构建类型' '  1) dev 开发版' '  2) release 正式版（跳过 App 签名）' '  q) 退出'
+    printf '%s\n' '请选择 Yonder 构建类型' \
+      '  1) dev 开发版 App' \
+      '  2) release 正式版 App（跳过 App 签名）' \
+      '  3) dev 开发版 App + DMG' \
+      '  4) release 正式版 App + DMG（跳过 App 签名）' \
+      '  q) 退出'
     while true; do
-      printf '请输入 [1/2/q]：'
+      printf '请输入 [1/2/3/4/q]：'
       IFS= read -r choice || exit 1
       case $choice in
         1) mode=dev; break ;;
         2) mode=release; break ;;
+        3) mode=dev-dmg; break ;;
+        4) mode=release-dmg; break ;;
         q|Q) exit 0 ;;
-        *) printf '%s\n' '请输入 1、2 或 q。' ;;
+        *) printf '%s\n' '请输入 1、2、3、4 或 q。' ;;
       esac
     done
     ;;
   1) mode=$1 ;;
-  *) yonder_die 'Usage: ./build-macos.sh [dev|release]' ;;
+  *) yonder_die "$usage" ;;
 esac
 
-case $mode in
+app_mode=${mode%-dmg}
+case $app_mode in
   dev)
     profile=debug
     build_options=(--debug)
@@ -31,7 +41,7 @@ case $mode in
     # Preserve the Mach-O linker's signature while omitting bundle signing.
     build_options=(--no-sign --no-binary-patching)
     ;;
-  *) yonder_die 'Usage: ./build-macos.sh [dev|release]' ;;
+  *) yonder_die "$usage" ;;
 esac
 
 yonder_configure_toolchain check
@@ -54,9 +64,30 @@ unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID APPLE_API_KEY APPLE_API_ISSUER APPLE
 unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 npm run tauri -- build --target "$YONDER_TARGET" --bundles app --ci "${build_options[@]}" -- --locked
 
-bundle="$CARGO_TARGET_DIR/$YONDER_TARGET/$profile/bundle/macos/$product_name.app"
+bundle_dir="$CARGO_TARGET_DIR/$YONDER_TARGET/$profile/bundle"
+bundle="$bundle_dir/macos/$product_name.app"
 [[ -d $bundle ]] || yonder_die 'The macOS bundle is missing.'
-if [[ $mode == release && -d "$bundle/Contents/_CodeSignature" ]]; then
+if [[ $app_mode == release && -d "$bundle/Contents/_CodeSignature" ]]; then
   yonder_die 'Release bundle was unexpectedly signed.'
 fi
-printf '%s App: %s\n' "$mode" "$bundle"
+printf '%s App: %s\n' "$app_mode" "$bundle"
+
+if [[ $mode == *-dmg ]]; then
+  (
+    dmg_dir="$bundle_dir/dmg"
+    mkdir -p "$dmg_dir"
+    staging=$(mktemp -d "$dmg_dir/.yonder-dmg.XXXXXXXX")
+    trap 'rm -rf "$staging"' EXIT
+    mkdir "$staging/payload"
+    /usr/bin/ditto "$bundle" "$staging/payload/$product_name.app"
+    ln -s /Applications "$staging/payload/Applications"
+
+    version=$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$bundle/Contents/Info.plist")
+    dmg="$dmg_dir/${product_name}_${version}_$(uname -m)_${app_mode}.dmg"
+    /usr/bin/hdiutil create -srcfolder "$staging/payload" -fs HFS+ -format UDZO \
+      -volname "$product_name $app_mode" "$staging/image.dmg"
+    /usr/bin/hdiutil verify "$staging/image.dmg"
+    mv -f "$staging/image.dmg" "$dmg"
+    printf '%s DMG: %s\n' "$app_mode" "$dmg"
+  )
+fi
