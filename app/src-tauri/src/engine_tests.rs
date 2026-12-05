@@ -46,6 +46,117 @@ fn starts(fx: &[Effect]) -> usize {
 fn ends(fx: &[Effect]) -> usize {
     count(fx, |e| matches!(e, Effect::EndBreak { .. }))
 }
+
+#[test]
+fn a_wall_clock_jump_into_a_planned_break_window_does_not_start_it() {
+    let mut core = planned_break_core();
+    let ten = planned_wall_time(10, 0, 0);
+    let jumped = planned_wall_time(12, 5, 0);
+    assert_eq!(starts(&planned_tick(&mut core, 0, ten, None)), 0);
+    assert_eq!(starts(&planned_tick(&mut core, 1, jumped, None)), 0);
+    assert_eq!(starts(&planned_tick(&mut core, 2, jumped + 1, None)), 0);
+}
+
+#[test]
+fn a_wall_clock_rollback_can_be_followed_by_one_genuine_planned_break() {
+    let mut core = planned_break_core();
+    let due = planned_wall_time(12, 0, 0);
+    assert_eq!(starts(&planned_tick(&mut core, 0, due + 31 * 60, None)), 0);
+    assert_eq!(starts(&planned_tick(&mut core, 1, due + 5 * 60, None)), 0);
+    assert_eq!(starts(&planned_tick(&mut core, 2, due - 1, None)), 0);
+    assert_eq!(starts(&planned_tick(&mut core, 3, due, None)), 1);
+    assert_eq!(core.e.brk.as_ref().unwrap().kind, "planned");
+    assert_eq!(ends(&core.tick_group_at(Some(0), None, 63, 60, due + 60, Some(63))), 1);
+    assert_eq!(starts(&planned_tick(&mut core, 64, due - 1, None)), 0);
+    assert_eq!(starts(&planned_tick(&mut core, 65, due, None)), 0);
+}
+
+#[test]
+fn a_planned_break_already_due_can_catch_up_after_meeting_protection() {
+    let mut core = planned_break_core();
+    let due = planned_wall_time(12, 0, 0);
+    assert_eq!(starts(&planned_tick(&mut core, 0, due - 1, None)), 0);
+    assert_eq!(starts(&planned_tick(&mut core, 1, due, Some("meeting"))), 0);
+    assert_eq!(starts(&planned_tick(&mut core, 2, due + 5 * 60, Some("meeting"))), 0);
+    assert_eq!(starts(&planned_tick(&mut core, 3, due + 5 * 60 + 1, None)), 1);
+    assert_eq!(core.e.brk.as_ref().unwrap().kind, "planned");
+}
+
+#[test]
+fn a_planned_break_window_reached_while_asleep_is_not_a_clock_jump() {
+    let mut core = planned_break_core();
+    let before = planned_wall_time(11, 55, 0);
+    let after = planned_wall_time(12, 5, 0);
+    assert_eq!(starts(&planned_tick(&mut core, 0, before, None)), 0);
+    let effects = core.tick_group_at(Some(0), None, 1, 1, after, Some(after - before));
+    assert_eq!(starts(&effects), 1);
+    assert_eq!(core.e.brk.as_ref().unwrap().kind, "planned");
+}
+
+#[test]
+fn a_skipped_planned_break_window_survives_host_restart_and_offline_import() {
+    let mut host = planned_break_core();
+    let jumped = planned_wall_time(12, 5, 0);
+    let _ = planned_tick(&mut host, 0, planned_wall_time(10, 0, 0), None);
+    let _ = planned_tick(&mut host, 1, jumped, None);
+    let mut restarted = planned_break_core();
+    restarted.e = serde_json::from_value(serde_json::to_value(&host.e).unwrap()).unwrap();
+    assert_eq!(starts(&planned_tick(&mut restarted, 0, jumped + 1, None)), 0);
+
+    let due = planned_wall_time(12, 0, 0);
+    let mut restarted_before_window = planned_break_core();
+    restarted_before_window.e = serde_json::from_value(serde_json::to_value(&host.e).unwrap()).unwrap();
+    assert_eq!(starts(&planned_tick(&mut restarted_before_window, 0, due - 1, None)), 0);
+    assert_eq!(starts(&planned_tick(&mut restarted_before_window, 1, due, None)), 1);
+
+    let cadence: OfflineCadence = serde_json::from_value(serde_json::to_value(host.offline_cadence()).unwrap()).unwrap();
+    let mut offline = core(host.settings.clone());
+    offline.resume_offline(Some(&cadence), &host.snapshot(), jumped * 1000, Duration::ZERO);
+    assert!(offline.due_planned(jumped + 1).is_none());
+    assert_eq!(starts(&planned_tick(&mut planned_break_core(), 0, jumped + 1, None)), 1);
+}
+
+#[test]
+fn a_planned_break_can_start_after_an_offline_recross_of_a_skipped_window() {
+    let mut host = planned_break_core();
+    let due = planned_wall_time(12, 0, 0);
+    let jumped = due + 5 * 60;
+    let _ = planned_tick(&mut host, 0, planned_wall_time(10, 0, 0), None);
+    let _ = planned_tick(&mut host, 1, jumped, None);
+    let mut offline = core(host.settings.clone());
+    offline.resume_offline(Some(&host.offline_cadence()), &host.snapshot(), jumped * 1_000, Duration::ZERO);
+    assert_eq!(offline.e.planned_clock_skips.len(), 1);
+    assert_eq!(starts(&offline.tick_inner(0, None, jumped + 1, None, true, 1, None)), 0);
+    assert_eq!(starts(&offline.tick_inner(0, None, due - 1, None, true, 1, None)), 0);
+    assert!(offline.e.planned_clock_skips.is_empty());
+    assert_eq!(starts(&offline.tick_inner(0, None, due, None, true, 1, None)), 1);
+    assert_eq!(offline.e.brk.as_ref().unwrap().kind, "planned");
+}
+
+fn planned_tick(core: &mut Core, tick: i64, wall: i64, protection: Option<&str>) -> Vec<Effect> {
+    core.tick_group_at(Some(0), protection.map(str::to_owned), tick, 1, wall, Some(tick))
+}
+
+fn planned_break_core() -> Core {
+    let mut settings = test_settings();
+    settings.work_mins = 120;
+    settings.smart.cooldown_secs = 0;
+    settings.planned = vec![crate::settings::PlannedBreak {
+        enabled: true,
+        time: "12:00".into(),
+        duration_mins: 1,
+        days: vec![true; 7],
+        ..Default::default()
+    }];
+    let mut core = core(settings);
+    core.group_zone = Some("UTC".into());
+    core
+}
+
+fn planned_wall_time(hour: i64, minute: i64, second: i64) -> i64 {
+    let midnight = chrono::DateTime::parse_from_rfc3339("2026-12-04T00:00:00Z").unwrap();
+    midnight.timestamp() + hour * 3600 + minute * 60 + second
+}
 fn shows(fx: &[Effect]) -> usize {
     count(fx, |e| matches!(e, Effect::ShowPrebreak))
 }

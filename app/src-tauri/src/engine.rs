@@ -176,6 +176,10 @@ pub struct Engine {
     hold_overdue: bool,
     natural_counted: bool,
     planned_fired: HashSet<String>,
+    #[serde(skip_serializing_if = "HashSet::is_empty")]
+    pub(crate) planned_clock_skips: HashSet<String>,
+    #[serde(skip)]
+    planned_clock_sample: Option<(i64, i64)>,
     reminder_elapsed: HashMap<String, u64>,
     pending_reminders: Vec<Reminder>,
     /// Counts reminders shown; `reminder_shown_at[id]` is the count when `id` last showed
@@ -204,6 +208,8 @@ pub struct OfflineCadence {
     pause_remaining: Option<Option<i64>>,
     time_zone: Option<String>,
     planned_fired: HashSet<String>,
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    planned_clock_skips: HashSet<String>,
     reminder_elapsed: HashMap<String, u64>,
     #[serde(default)]
     typing_wait: u32,
@@ -317,6 +323,7 @@ impl Core {
             planned_fired: self.e.planned_fired.iter()
                 .filter(|key| key.rsplit_once('@').is_some_and(|(_, date)| date == day))
                 .cloned().collect(),
+            planned_clock_skips: self.e.planned_clock_skips.clone(),
             reminder_elapsed: self.e.reminder_elapsed.clone(),
             typing_wait: self.e.typing_wait,
             natural_counted: self.e.natural_counted,
@@ -343,6 +350,7 @@ impl Core {
             self.e.focus = cadence.focus.clone();
             self.offline_schedule_zone = cadence.time_zone.clone();
             self.e.planned_fired.clone_from(&cadence.planned_fired);
+            self.e.planned_clock_skips.clone_from(&cadence.planned_clock_skips);
             self.e.reminder_elapsed.clone_from(&cadence.reminder_elapsed);
             self.e.typing_wait = cadence.typing_wait;
             self.e.natural_counted = cadence.natural_counted;
@@ -748,22 +756,51 @@ impl Core {
     // ---------------------------------------------------------------- tick
 
     pub fn tick(&mut self, idle: u64, smart: Option<String>) -> Vec<Effect> {
-        self.tick_inner(idle, smart, now_epoch(), None, true, 1)
+        self.tick_inner(idle, smart, now_epoch(), None, true, 1, None)
     }
 
     #[cfg(test)]
     pub fn tick_group(&mut self, idle: Option<u64>, smart: Option<String>, monotonic_time: i64, break_step: u64) -> Vec<Effect> {
-        self.tick_group_at(idle, smart, monotonic_time, break_step, now_epoch())
+        self.tick_group_at(idle, smart, monotonic_time, break_step, now_epoch(), Some(monotonic_time))
     }
 
-    pub fn tick_group_at(&mut self, idle: Option<u64>, smart: Option<String>, monotonic_time: i64, break_step: u64, end_utc: i64) -> Vec<Effect> {
+    pub fn tick_group_at(
+        &mut self,
+        idle: Option<u64>,
+        smart: Option<String>,
+        monotonic_time: i64,
+        break_step: u64,
+        end_utc: i64,
+        planned_clock_secs: Option<i64>,
+    ) -> Vec<Effect> {
         self.group_now = Some(monotonic_time);
-        self.tick_inner(idle.unwrap_or(AWAY_SECS), smart, monotonic_time, Some(end_utc), idle.is_some(), break_step)
+        self.tick_inner(
+            idle.unwrap_or(AWAY_SECS),
+            smart,
+            monotonic_time,
+            Some(end_utc),
+            idle.is_some(),
+            break_step,
+            planned_clock_secs,
+        )
     }
 
-    fn tick_inner(&mut self, idle: u64, smart: Option<String>, now: i64, group_end_utc: Option<i64>, confirmed: bool, break_step: u64) -> Vec<Effect> {
+    fn tick_inner(
+        &mut self,
+        idle: u64,
+        smart: Option<String>,
+        now: i64,
+        group_end_utc: Option<i64>,
+        confirmed: bool,
+        break_step: u64,
+        planned_clock_secs: Option<i64>,
+    ) -> Vec<Effect> {
         let group = group_end_utc.is_some();
         let mut fx = Vec::new();
+        let schedule_wall = group_end_utc.or_else(|| self.using_offline_cadence.then_some(now));
+        if let Some(wall) = schedule_wall {
+            self.observe_planned_clock(wall, planned_clock_secs);
+        }
 
         if self.e.work_secs == 0 && self.e.brk.is_none() {
             let work_mins = (group || self.using_offline_cadence).then_some(self.settings.work_mins);
@@ -843,7 +880,7 @@ impl Core {
 
         // Planned breaks (lunch, a walk...) fire at their time of day.
         if self.e.smart_reason.is_none() || self.fullscreen_action() == Some("show") {
-            if let Some(p) = self.due_planned() {
+            if let Some(p) = self.due_planned(schedule_wall.unwrap_or_else(now_epoch)) {
                 self.start_break_with(
                     "planned",
                     p.title.clone(),
@@ -985,25 +1022,48 @@ impl Core {
         }
     }
 
-    fn due_planned(&mut self) -> Option<crate::settings::PlannedBreak> {
-        let now = self.schedule_time(now_epoch());
-        let wd = now.weekday().num_days_from_monday() as usize;
-        let mins = now.hour() * 60 + now.minute();
-        let today = now.format("%Y-%m-%d").to_string();
-        for p in &self.settings.planned {
-            if !p.enabled || !p.days.get(wd).copied().unwrap_or(false) {
-                continue;
-            }
-            let Some(at) = parse_hm(&p.time) else { continue };
-            // fire within a 30-minute window so a meeting can delay it
-            if mins >= at && mins < at + 30 {
-                let key = format!("{}@{}", p.id, today);
-                if self.e.planned_fired.insert(key) {
-                    return Some(p.clone());
-                }
-            }
+    fn observe_planned_clock(&mut self, wall: i64, continuous: Option<i64>) {
+        let expected = continuous.and_then(|continuous| {
+            let (previous_wall, previous_continuous) = self.e.planned_clock_sample.replace((wall, continuous))?;
+            let expected = previous_wall.saturating_add(continuous.saturating_sub(previous_continuous));
+            // Wall and continuous samples are rounded independently to whole seconds.
+            (wall.abs_diff(expected) > 1).then(|| self.schedule_time(expected))
+        });
+        if expected.is_none() && self.e.planned_clock_skips.is_empty() {
+            return;
         }
-        None
+        let current = self.schedule_time(wall);
+        // A clock edit must not open a catch-up window. Preserve an already
+        // eligible occurrence and clear skips when their windows are left.
+        self.e.planned_clock_skips = self.settings.planned.iter().filter_map(|plan| {
+            let key = Self::planned_key(plan, &current)?;
+            (self.e.planned_clock_skips.contains(&key)
+                || expected.as_ref().is_some_and(|time| Self::planned_key(plan, time).as_ref() != Some(&key)))
+                .then_some(key)
+        }).collect();
+    }
+
+    fn planned_key(
+        plan: &crate::settings::PlannedBreak,
+        now: &chrono::DateTime<chrono::FixedOffset>,
+    ) -> Option<String> {
+        let day = now.weekday().num_days_from_monday() as usize;
+        if !plan.enabled || !plan.days.get(day).copied().unwrap_or(false) {
+            return None;
+        }
+        let at = parse_hm(&plan.time)?;
+        let minute = now.hour() * 60 + now.minute();
+        // A meeting may delay an eligible plan by up to 30 minutes.
+        (minute >= at && minute < at + 30).then(|| format!("{}@{}", plan.id, now.date_naive()))
+    }
+
+    fn due_planned(&mut self, wall: i64) -> Option<crate::settings::PlannedBreak> {
+        let now = self.schedule_time(wall);
+        self.settings.planned.iter().find_map(|plan| {
+            let key = Self::planned_key(plan, &now)?;
+            (!self.e.planned_clock_skips.contains(&key) && self.e.planned_fired.insert(key))
+                .then(|| plan.clone())
+        })
     }
 
     fn tick_reminders(&mut self, active: bool, fx: &mut Vec<Effect>) {

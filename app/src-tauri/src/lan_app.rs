@@ -580,6 +580,21 @@ impl Runtime {
         self.clock_anchor.1 + self.clock_anchor.0.elapsed().as_secs() as i64
     }
 
+    fn planned_clock_secs(&self) -> Option<i64> {
+        #[cfg(target_os = "macos")]
+        {
+            // Unlike Rust's Instant on Darwin, this clock includes system sleep.
+            // Only wall-clock change detection needs that elapsed time.
+            let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            let status = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC_RAW, &mut time) };
+            (status == 0).then_some(time.tv_sec)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Some(self.clock_now())
+        }
+    }
+
     fn break_control(&self, action: lan::BreakScreenAction) -> Option<lan::BreakScreenControl> {
         let (host_epoch, break_id, revision) = if let Some(g) = &self.group {
             g.engine.brk.as_ref()?;
@@ -2338,6 +2353,7 @@ impl LanApp {
             mono,
             elapsed,
             end_utc,
+            runtime.planned_clock_secs(),
         );
         if core
             .stats
@@ -2381,7 +2397,8 @@ impl LanApp {
             g.occurrence_seq
         };
         let prebreak_changed = group.update_prebreak(effects);
-        let mut changed = action || prebreak_changed;
+        let mut changed = action || prebreak_changed
+            || group.engine.planned_clock_skips != core.e.planned_clock_skips;
         let now = engine::now_epoch();
         let today = crate::stats::group_time_at(&group.time_zone, now)
             .format("%Y-%m-%d")
@@ -3834,11 +3851,11 @@ mod tests {
         let mut core = Core::new(Settings::default(), Stats::default());
         core.group_zone = Some("UTC".into());
         for end in [midnight, midnight + 1] {
-            core.tick_group_at(Some(0), None, end, 1, end);
+            core.tick_group_at(Some(0), None, end, 1, end, Some(end));
         }
         core.take_break_now(Some(1));
         core.e.group_break_presented = true;
-        core.tick_group_at(Some(0), None, midnight + 3, 2, midnight + 1);
+        core.tick_group_at(Some(0), None, midnight + 3, 2, midnight + 1, Some(midnight + 3));
         for day in ["2026-12-03", "2026-12-04"] {
             let aggregate = &core.stats.days[day];
             assert_eq!((aggregate.screen_secs, aggregate.rest_secs), (1, 1));
