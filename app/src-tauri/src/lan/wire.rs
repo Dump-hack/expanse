@@ -489,6 +489,7 @@ fn authorize(
         s.error = Some(Denial::Storage.message().into());
         Denial::Storage
     })?;
+    #[cfg(debug_assertions)]
     crate::log_info!("lan transport: connection_key_redeemed role=host");
     Ok(())
 }
