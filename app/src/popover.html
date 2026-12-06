@@ -119,14 +119,15 @@
 
     let snap = null;
     const close = () => invoke("fit_window", { width: 0, height: 0 });
+    const fitNow = () => {
+      const r = $("#card").getBoundingClientRect();
+      // 16px margin on every side for the shadow
+      return invoke("fit_window", { width: Math.ceil(r.width + 32), height: Math.ceil(r.height + 32) });
+    };
     let fitFrame = 0;
     const fit = () => {
       cancelAnimationFrame(fitFrame);
-      fitFrame = requestAnimationFrame(() => {
-        const r = $("#card").getBoundingClientRect();
-        // 16px margin on every side for the shadow
-        invoke("fit_window", { width: Math.ceil(r.width + 32), height: Math.ceil(r.height + 32) });
-      });
+      fitFrame = requestAnimationFrame(fitNow);
     };
 
     function render(s) {
@@ -194,7 +195,8 @@
     setInterval(refreshStats, 10000);
     render(await invoke("get_state"));
     await refreshStats();
-    fit(); // the window stays hidden until the page has laid out, then fit_window shows it
+    // The hidden WKWebView may not schedule an animation frame until it is visible.
+    await fitNow();
   </script>
 </body>
 </html>

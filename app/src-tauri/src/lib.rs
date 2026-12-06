@@ -129,7 +129,10 @@ struct AppState {
     /// Where the tray icon is (physical x, y, w, h), or the cursor, for placing the popover.
     popover_anchor: Mutex<Option<(f64, f64, f64, f64)>>,
     /// When the popover last closed, so the tray click that blurred it doesn't reopen it.
+    #[cfg(not(target_os = "macos"))]
     popover_closed: Mutex<Option<Instant>>,
+    #[cfg(target_os = "macos")]
+    tray_clicks: Mutex<MacTrayClicks>,
     /// The last yonder-lan-sync:// link handled, to drop the duplicate some platforms deliver.
     last_link: Mutex<Option<(String, Instant)>>,
     /// Folder holding the log files.
@@ -405,6 +408,7 @@ const POPOVER_W: f64 = 332.0; // 300px card + room for its shadow
 
 /// Opens or closes the tray popover. `anchor` is the tray icon rect (physical px);
 /// without one the popover appears at the mouse pointer.
+#[cfg(not(target_os = "macos"))]
 fn toggle_popover(app: &AppHandle, anchor: Option<(f64, f64, f64, f64)>) {
     if app.get_webview_window("popover").is_some() {
         close_window(app, "popover");
@@ -445,20 +449,29 @@ fn show_popover(app: &AppHandle, anchor: Option<(f64, f64, f64, f64)>) {
     // Close when it loses focus (a click anywhere else). Ignore a blur that arrives
     // before it ever had focus.
     let had_focus = Arc::new(AtomicBool::new(false));
+    let popover = w.clone();
     let handle = app.clone();
     w.on_window_event(move |ev| match ev {
         tauri::WindowEvent::Focused(true) => had_focus.store(true, Ordering::SeqCst),
         tauri::WindowEvent::Focused(false) if had_focus.load(Ordering::SeqCst) => {
-            let h = handle.clone();
-            std::thread::spawn(move || close_window(&h, "popover"));
+            #[cfg(target_os = "macos")]
+            remember_tray_blur(&handle);
+            let closing = popover.clone();
+            std::thread::spawn(move || { let _ = closing.destroy(); });
         }
         tauri::WindowEvent::Destroyed => {
-            *state(&handle).popover_closed.lock().unwrap() = Some(Instant::now());
+            #[cfg(not(target_os = "macos"))]
+            {
+                *state(&handle).popover_closed.lock().unwrap() = Some(Instant::now());
+            }
             // A full-screen break started from the popover gives focus back when it ends
             // instead. The button's action can land just after the close, so wait a moment.
             let h = handle.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(300));
+                if h.get_webview_window("popover").is_some() {
+                    return;
+                }
                 let focused_break = {
                     let st = state(&h);
                     let c = st.core.lock().unwrap();
@@ -472,6 +485,156 @@ fn show_popover(app: &AppHandle, anchor: Option<(f64, f64, f64, f64)>) {
         _ => {}
     });
     // shown (and focused) by the page via fit_window once it has laid out
+}
+
+#[cfg(target_os = "macos")]
+fn popover_cursor_position(app: &AppHandle) -> Option<(f64, f64)> {
+    let position = app.cursor_position().ok()?;
+    // Tao's macOS cursor coordinates are scaled using the primary display, even over another display.
+    let scale = if cfg!(target_os = "macos") {
+        app.primary_monitor().ok().flatten().map_or(1.0, |m| m.scale_factor())
+    } else {
+        1.0
+    };
+    let position = position.to_logical::<f64>(scale);
+    Some((position.x, position.y))
+}
+
+#[cfg(target_os = "macos")]
+fn popover_monitor_at(app: &AppHandle, point: Option<(f64, f64)>) -> Option<tauri::Monitor> {
+    if cfg!(target_os = "macos") {
+        // CoreGraphics compares global points. Per-display pixel rectangles can overlap.
+        return point.and_then(|(x, y)| app.monitor_from_point(x, y).ok().flatten())
+            .or_else(|| monitor_at(app, None));
+    }
+    monitor_at(app, point)
+}
+
+#[cfg(target_os = "macos")]
+fn tray_popover_anchor(rect: tauri::Rect, scale: f64) -> (f64, f64, f64, f64) {
+    let position = rect.position.to_logical::<f64>(scale);
+    let size = rect.size.to_logical::<f64>(scale);
+    (position.x, position.y, size.width, size.height)
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+struct MacTraySpot {
+    anchor: (f64, f64),
+    pointer: (f64, f64),
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug, PartialEq, Eq)]
+enum MacTrayIntent {
+    Open,
+    Dismiss,
+    Settings,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct MacTrayClicks {
+    dismiss_on_release: Option<bool>,
+    blur: Option<(Instant, (f64, f64))>,
+    last_release: Option<(Instant, MacTraySpot)>,
+}
+
+#[cfg(target_os = "macos")]
+fn nearby_tray_point(a: (f64, f64), b: (f64, f64)) -> bool {
+    (a.0 - b.0).hypot(a.1 - b.1) <= 6.0
+}
+
+#[cfg(target_os = "macos")]
+impl MacTrayClicks {
+    fn press(&mut self, now: Instant, spot: MacTraySpot, open: bool) {
+        // AppKit may send focus loss before the status item reports the same mouse-down.
+        let same_press = self.blur.take().is_some_and(|(at, pointer)| {
+            now.saturating_duration_since(at) <= Duration::from_millis(100)
+                && nearby_tray_point(pointer, spot.pointer)
+        });
+        self.dismiss_on_release = Some(open || same_press);
+    }
+
+    fn release(&mut self, now: Instant, spot: MacTraySpot, open: bool, double_click: Duration) -> MacTrayIntent {
+        let dismiss = self.dismiss_on_release.take().unwrap_or(open);
+        if self.last_release.take().is_some_and(|(at, old)| {
+            now.saturating_duration_since(at) < double_click
+                && nearby_tray_point(spot.anchor, old.anchor)
+                && nearby_tray_point(spot.pointer, old.pointer)
+        }) {
+            return MacTrayIntent::Settings;
+        }
+        self.last_release = Some((now, spot));
+        if dismiss { MacTrayIntent::Dismiss } else { MacTrayIntent::Open }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn remember_tray_blur(app: &AppHandle) {
+    // Only a blur caused during a left press can consume a subsequent tray event.
+    let pressed_buttons: usize = unsafe { objc2::msg_send![objc2::class!(NSEvent), pressedMouseButtons] };
+    if pressed_buttons & 1 != 0 {
+        if let Some(pointer) = popover_cursor_position(app) {
+            state(app).tray_clicks.lock().unwrap().blur = Some((Instant::now(), pointer));
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_tray_click(app: &AppHandle, event: TrayIconEvent) {
+    let TrayIconEvent::Click { button: MouseButton::Left, button_state, rect, position, .. } = event else {
+        return;
+    };
+    let now = Instant::now();
+    // tray-icon reports both fields in pixels at the status item's display scale.
+    let scale = popover_monitor_at(app, popover_cursor_position(app)).map_or(1.0, |m| m.scale_factor());
+    let anchor = tray_popover_anchor(rect, scale);
+    let pointer = position.to_logical::<f64>(scale);
+    let spot = MacTraySpot {
+        anchor: (anchor.0 + anchor.2 / 2.0, anchor.1 + anchor.3 / 2.0),
+        pointer: (pointer.x, pointer.y),
+    };
+    let window = app.get_webview_window("popover");
+    let st = state(app);
+    let mut clicks = st.tray_clicks.lock().unwrap();
+    if button_state == MouseButtonState::Down {
+        clicks.press(now, spot, window.is_some());
+        return;
+    }
+    let double_click = Duration::from_millis(platform::double_click_ms());
+    let intent = clicks.release(now, spot, window.is_some(), double_click);
+    drop(clicks);
+
+    static CLICK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = CLICK_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    if intent == MacTrayIntent::Settings {
+        dispatch_native(app, |app| {
+            close_window(app, "popover");
+            open_settings(app);
+        });
+        return;
+    }
+    // Start the single-click action now. A second release can invalidate a queued
+    // action and replace a popover that has already started opening with Settings.
+    dispatch_native(app, move |app| {
+        if CLICK_SEQ.load(Ordering::SeqCst) != seq {
+            return;
+        }
+        match intent {
+            MacTrayIntent::Dismiss => {
+                if let Some(window) = window {
+                    let _ = window.destroy();
+                }
+            }
+            MacTrayIntent::Open if app.get_webview_window("popover").is_none() => {
+                let position = rect.position.to_physical::<f64>(1.0);
+                let size = rect.size.to_physical::<f64>(1.0);
+                show_popover(app, Some((position.x, position.y, size.width, size.height)));
+            }
+            _ => {}
+        }
+    });
 }
 
 /// Puts the popover next to the tray icon: above it when the tray is in the lower half
@@ -1651,56 +1814,44 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         // Left click opens the popover (right click keeps the menu); Linux hosts keep the menu.
         .show_menu_on_left_click(linux)
         .on_tray_icon_event(|tray, ev| {
-            // A double click opens the settings window. Windows reports it as
-            // click, double click, click, so the clicks around it must not toggle the popover.
-            // The first click of a double click must not open the popover: it would finish
-            // loading after Settings opened and take the focus back. So on Windows a single
-            // click waits a moment, and any click or double click after it cancels it.
-            static LAST_DOUBLE: Mutex<Option<Instant>> = Mutex::new(None);
-            static CLICK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let double_click = || {
-                *LAST_DOUBLE.lock().unwrap() = Some(Instant::now());
-                CLICK_SEQ.fetch_add(1, Ordering::SeqCst);
-                let app = tray.app_handle().clone();
-                std::thread::spawn(move || {
-                    close_window(&app, "popover");
-                    open_settings(&app);
-                });
-            };
-            if let TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } = ev {
-                double_click();
-                return;
-            }
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } = ev {
-                if cfg!(target_os = "linux") {
+            #[cfg(target_os = "macos")]
+            macos_tray_click(tray.app_handle(), ev);
+            #[cfg(not(target_os = "macos"))]
+            {
+                // Windows reports click, double click, click. Defer the single click to let
+                // a double click cancel the pending popover and open Settings instead.
+                static LAST_DOUBLE: Mutex<Option<Instant>> = Mutex::new(None);
+                static CLICK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let double_click = || {
+                    *LAST_DOUBLE.lock().unwrap() = Some(Instant::now());
+                    CLICK_SEQ.fetch_add(1, Ordering::SeqCst);
+                    let app = tray.app_handle().clone();
+                    std::thread::spawn(move || {
+                        close_window(&app, "popover");
+                        open_settings(&app);
+                    });
+                };
+                if let TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } = ev {
+                    double_click();
                     return;
                 }
-                if LAST_DOUBLE.lock().unwrap().map_or(false, |t| t.elapsed() < Duration::from_millis(400)) {
-                    return;
-                }
-                // macOS never reports tray double clicks, so two quick clicks in a row count as one.
-                if cfg!(target_os = "macos") {
-                    static LAST_UP: Mutex<Option<Instant>> = Mutex::new(None);
-                    let window = Duration::from_millis(platform::double_click_ms());
-                    let mut last = LAST_UP.lock().unwrap();
-                    if last.map_or(false, |t| t.elapsed() < window) {
-                        *last = None;
-                        drop(last);
-                        double_click();
+                if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } = ev {
+                    if cfg!(target_os = "linux") {
                         return;
                     }
-                    *last = Some(Instant::now());
-                }
-                let seq = CLICK_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
-                let p = rect.position.to_physical::<f64>(1.0);
-                let s = rect.size.to_physical::<f64>(1.0);
-                let app = tray.app_handle().clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(platform::double_click_ms().min(350)));
-                    if CLICK_SEQ.load(Ordering::SeqCst) == seq {
-                        toggle_popover(&app, Some((p.x, p.y, s.width, s.height)));
+                    if LAST_DOUBLE.lock().unwrap().map_or(false, |t| t.elapsed() < Duration::from_millis(400)) {
+                        return;
                     }
-                });
+                    let seq = CLICK_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+                    let app = tray.app_handle().clone();
+                    let anchor = tray_popover_anchor(rect, 1.0);
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(platform::double_click_ms().min(350)));
+                        if CLICK_SEQ.load(Ordering::SeqCst) == seq {
+                            toggle_popover(&app, Some(anchor));
+                        }
+                    });
+                }
             }
         })
         .on_menu_event(|app, ev| {
@@ -2240,7 +2391,10 @@ pub fn run() {
                 tray: Mutex::new(None),
                 tray_look: Mutex::new(None),
                 popover_anchor: Mutex::new(None),
+                #[cfg(not(target_os = "macos"))]
                 popover_closed: Mutex::new(None),
+                #[cfg(target_os = "macos")]
+                tray_clicks: Mutex::new(MacTrayClicks::default()),
                 last_link: Mutex::new(None),
                 #[cfg(debug_assertions)]
                 log_dir,
@@ -2337,5 +2491,72 @@ mod tests {
         );
         assert_eq!(menu_status("Next break in 12:34"), "Next break in 12:34");
         assert_eq!(menu_status("休息时间已到 — 正在等待：你正在通话。结束后 1 分钟 开始。"), "休息时间已到 — 正在等待：你正在通话");
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tray_click_tests {
+    use super::{MacTrayClicks, MacTrayIntent, MacTraySpot};
+    use std::time::{Duration, Instant};
+
+    const FIRST: MacTraySpot = MacTraySpot { anchor: (1200.0, 12.0), pointer: (1203.0, 11.0) };
+    const SECOND: MacTraySpot = MacTraySpot { anchor: (2600.0, 12.0), pointer: (2603.0, 11.0) };
+    const DOUBLE_CLICK: Duration = Duration::from_millis(300);
+
+    #[test]
+    fn nearby_releases_form_a_double_click_only_at_the_same_tray_location() {
+        let released = Instant::now();
+        let soon = released + Duration::from_millis(120);
+        let mut clicks = MacTrayClicks::default();
+        assert_eq!(clicks.release(released, FIRST, false, DOUBLE_CLICK), MacTrayIntent::Open);
+        assert_eq!(clicks.release(soon, SECOND, false, DOUBLE_CLICK), MacTrayIntent::Open);
+
+        let nearby_second = MacTraySpot { pointer: (2604.0, 13.0), ..SECOND };
+        assert_eq!(clicks.release(soon + Duration::from_millis(120), nearby_second, false, DOUBLE_CLICK), MacTrayIntent::Settings);
+
+        assert_eq!(clicks.release(soon + DOUBLE_CLICK, FIRST, false, DOUBLE_CLICK), MacTrayIntent::Open);
+        assert_eq!(clicks.release(soon + DOUBLE_CLICK * 2, FIRST, true, DOUBLE_CLICK), MacTrayIntent::Dismiss);
+    }
+
+    #[test]
+    fn a_double_click_opens_settings_even_after_the_first_release_opens_the_card() {
+        let now = Instant::now();
+        let mut clicks = MacTrayClicks::default();
+        clicks.press(now, FIRST, false);
+        assert_eq!(clicks.release(now + Duration::from_millis(20), FIRST, false, DOUBLE_CLICK), MacTrayIntent::Open);
+
+        let second = now + Duration::from_millis(180);
+        clicks.press(second, FIRST, true);
+        assert_eq!(clicks.release(second + Duration::from_millis(20), FIRST, false, DOUBLE_CLICK), MacTrayIntent::Settings);
+    }
+
+    #[test]
+    fn pressing_while_open_cannot_reopen_after_that_press_blurs_the_window() {
+        let now = Instant::now();
+        let mut clicks = MacTrayClicks::default();
+        clicks.press(now, FIRST, true);
+        assert_eq!(clicks.release(now + Duration::from_millis(25), FIRST, false, DOUBLE_CLICK), MacTrayIntent::Dismiss);
+    }
+
+    #[test]
+    fn only_a_recent_blur_at_the_press_position_is_consumed_once() {
+        let now = Instant::now();
+        let mut clicks = MacTrayClicks::default();
+        clicks.blur = Some((now, FIRST.pointer));
+        let press = now + Duration::from_millis(15);
+        clicks.press(press, FIRST, false);
+        assert_eq!(clicks.release(press + Duration::from_millis(20), FIRST, false, DOUBLE_CLICK), MacTrayIntent::Dismiss);
+
+        // A click on a different menu bar can open even inside the old blanket guard.
+        clicks.blur = Some((press, FIRST.pointer));
+        let next = press + Duration::from_millis(70);
+        clicks.press(next, SECOND, false);
+        assert_eq!(clicks.release(next + Duration::from_millis(10), SECOND, false, DOUBLE_CLICK), MacTrayIntent::Open);
+        assert_eq!(clicks.blur, None);
+
+        let reopen = next + DOUBLE_CLICK;
+        clicks.blur = Some((next, FIRST.pointer));
+        clicks.press(reopen, FIRST, false);
+        assert_eq!(clicks.release(reopen + Duration::from_millis(10), FIRST, false, DOUBLE_CLICK), MacTrayIntent::Open);
     }
 }
