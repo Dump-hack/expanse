@@ -488,6 +488,40 @@ fn show_popover(app: &AppHandle, anchor: Option<(f64, f64, f64, f64)>) {
 }
 
 #[cfg(target_os = "macos")]
+const POPOVER_SHADOW_INSET: f64 = 16.0;
+
+/// Logical window dimensions for the display that owns the tray click.
+#[derive(serde::Serialize)]
+struct PopoverLayout {
+    max_width: f64,
+    max_height: f64,
+    above: bool,
+    flush_top: bool,
+}
+
+#[cfg(target_os = "macos")]
+struct PopoverPosition {
+    layout: PopoverLayout,
+    scale: f64,
+    left: f64,
+    edge_y: f64,
+}
+
+#[cfg(target_os = "macos")]
+impl PopoverPosition {
+    fn window_frame(&self, width: f64, height: f64) -> (tauri::LogicalPosition<f64>, tauri::LogicalSize<f64>) {
+        let width = width.clamp(1.0, self.layout.max_width.max(1.0));
+        let height = height.clamp(1.0, self.layout.max_height.max(1.0));
+        let top = if self.layout.above { self.edge_y - height * self.scale } else { self.edge_y };
+        // A hidden window can still have its old display's scale when moved.
+        (
+            tauri::LogicalPosition::new(self.left / self.scale, top / self.scale),
+            tauri::LogicalSize::new(width, height),
+        )
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn popover_cursor_position(app: &AppHandle) -> Option<(f64, f64)> {
     let position = app.cursor_position().ok()?;
     // Tao's macOS cursor coordinates are scaled using the primary display, even over another display.
@@ -635,6 +669,83 @@ fn macos_tray_click(app: &AppHandle, event: TrayIconEvent) {
             _ => {}
         }
     });
+}
+
+#[cfg(target_os = "macos")]
+fn popover_position(app: &AppHandle) -> Option<PopoverPosition> {
+    let anchor = *state(app).popover_anchor.lock().unwrap();
+    let point = anchor.map(|(x, y, w, h)| (x + w / 2.0, y + h / 2.0));
+    let monitor = popover_monitor_at(app, point)?;
+    let scale = monitor.scale_factor();
+    let anchor = anchor.map(|(x, y, w, h)| (x * scale, y * scale, w * scale, h * scale));
+    let area = monitor.work_area();
+    let work = (area.position.x, area.position.y, area.size.width, area.size.height);
+    Some(place_mac_tray_card(rect_of(&monitor), work, scale, anchor))
+}
+
+#[cfg(target_os = "macos")]
+fn place_mac_tray_card(
+    display: monitors::Rect,
+    work: monitors::Rect,
+    scale: f64,
+    anchor: Option<(f64, f64, f64, f64)>,
+) -> PopoverPosition {
+    let (left, top, width, height) = (work.0 as f64, work.1 as f64, work.2 as f64, work.3 as f64);
+    let point = anchor.map(|(x, y, w, h)| (x + w / 2.0, y + h / 2.0));
+    let (center_x, center_y) = point.unwrap_or((left + width, top));
+    let screen_top = display.1 as f64;
+    let screen_bottom = screen_top + display.3 as f64;
+    let above = center_y > (screen_top + screen_bottom) / 2.0;
+    let (icon_y, icon_height) = anchor.map_or((top, 0.0), |(_, y, _, h)| (y, h));
+    let flush_top = !above && icon_height > 0.0;
+    // The shadow may extend beyond the work area. The visible card stays inside it.
+    let shadow = POPOVER_SHADOW_INSET * scale;
+    let min_y = (top - shadow).max(screen_top);
+    let max_y = (top + height + shadow).min(screen_bottom);
+    let gap = 8.0 * scale;
+    let edge_y = if above {
+        (icon_y + gap).clamp(min_y, max_y)
+    } else if flush_top {
+        // Align the window itself to the menu bar, with no transparent top inset.
+        // An auto-hidden bar may be visible on click without taking up work area.
+        if top > screen_top { top } else { (icon_y + icon_height).clamp(screen_top, max_y) }
+    } else {
+        (icon_y + icon_height - gap).clamp(min_y, max_y)
+    };
+    let available_height = if above { edge_y - min_y } else { max_y - edge_y };
+    let margin = 4.0 * scale;
+    let max_width = POPOVER_W.min(((width - 2.0 * margin) / scale).floor()).max(1.0);
+    let window_width = max_width * scale;
+    let window_left = (center_x - window_width / 2.0).clamp(
+        left + margin,
+        (left + width - margin - window_width).max(left + margin),
+    );
+    PopoverPosition {
+        layout: PopoverLayout {
+            max_width,
+            max_height: (available_height / scale).floor(),
+            above,
+            flush_top,
+        },
+        scale,
+        left: window_left,
+        edge_y,
+    }
+}
+
+#[tauri::command]
+async fn popover_layout(window: WebviewWindow) -> Option<PopoverLayout> {
+    if window.label() != "popover" {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        popover_position(window.app_handle()).map(|placement| placement.layout)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
 }
 
 /// Puts the popover next to the tray icon: above it when the tray is in the lower half
@@ -1714,6 +1825,21 @@ async fn fit_window(window: WebviewWindow, width: f64, height: f64, align: Optio
         let _ = window.destroy();
         return;
     }
+    #[cfg(target_os = "macos")]
+    if window.label() == "popover" {
+        if let Some(placement) = popover_position(&app) {
+            let (position, size) = placement.window_frame(width, height);
+            let _ = window.set_position(position);
+            let _ = window.set_size(size);
+            // AppKit resizes around the bottom edge; restore the menu-bar anchor.
+            let _ = window.set_position(position);
+            if !window.is_visible().unwrap_or(true) {
+                let _ = window.show();
+            }
+            let _ = window.set_focus();
+            return;
+        }
+    }
     let _ = window.set_size(tauri::LogicalSize::new(width, height));
     match window.label() {
         "cursor" => {}
@@ -2453,6 +2579,7 @@ pub fn run() {
             take_reminders,
             get_evening_status,
             fit_window,
+            popover_layout,
             open_url,
             platform_name,
             app_version,
@@ -2482,6 +2609,37 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::menu_status;
+    #[cfg(target_os = "macos")]
+    use super::{place_mac_tray_card, POPOVER_W};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_tray_card_touches_the_menu_bar_when_the_icon_is_inset() {
+        let display = (-3024, 0, 3024, 1964);
+        let work = (-3024, 48, 3024, 1772);
+        let anchor = (-860.0, 4.0, 40.0, 36.0);
+        let placed = place_mac_tray_card(display, work, 2.0, Some(anchor));
+        assert!(!placed.layout.above);
+        assert!(placed.layout.flush_top);
+        assert_eq!(placed.edge_y, 48.0);
+        assert_eq!(placed.left + POPOVER_W, -840.0);
+        assert_eq!(placed.layout.max_height, 902.0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_tray_card_uses_the_visible_anchor_when_the_menu_bar_is_auto_hidden() {
+        let display = (-960, -900, 1440, 900);
+        let work = (-960, -900, 1440, 900);
+        let anchor = (300.0, -900.0, 24.0, 24.0);
+        let placed = place_mac_tray_card(display, work, 1.0, Some(anchor));
+        assert!(placed.layout.flush_top);
+        assert_eq!(placed.edge_y, -876.0);
+
+        let cursor = (300.0, -876.0, 0.0, 0.0);
+        let placed = place_mac_tray_card(display, work, 1.0, Some(cursor));
+        assert!(!placed.layout.flush_top);
+    }
 
     #[test]
     fn tray_menu_shows_the_first_sentence() {

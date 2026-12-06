@@ -274,3 +274,7 @@ Mac 92 的独立签名 dev 通过正式 CLI 选择「至明天」。测试进程
 ### T21 旧托盘入口的专注启停独立复验
 
 Mac 92（macOS 15.7.3 arm64）的独立签名 dev 在原卡片上接入正式专注启停动作。通过实际 WKWebView 点击中英文按钮后，本机引擎先进入、再退出专注，同一个原生窗口始终可见。相邻的「暂停」仍展开时长选项，「跳过下次」执行后仍收起卡片。Rust 237 项通过、3 项既有忽略，JavaScript 20 项通过。此次验证的是旧卡片上的独立入口；完整卡片的专注进度与跨设备展示证据见上方 T21。原生与测试日志位于 `/tmp/yonder-tray-focus-split.QAIeHQ/`。
+
+### T1 菜单栏贴合与动态高度独立复验
+
+Mac 92（macOS 15.7.3，内建 2× Retina）用签名 dev 实测旧卡片初次打开、展开暂停选项、收起选项三步。虽然原生窗口高度在 404、529、404 点之间变化，卡片顶边始终贴紧菜单栏底部，间距为 0 点，左右及底部各留 16 点阴影空间。Rust 239 项通过、3 项既有忽略。原生取证用 WKWebView 和 AppKit 真实窗口，菜单栏图标由屏幕内参考锚点代替。完整卡片工作区用同样入口复核，窗口高 620、726、620 点，菜单栏间距仍全为 0。记录分别见 `/tmp/yonder-shell-placement.zounLQ/placement-fixture-runtime.log` 和 `/tmp/yonder-tray-working-tree.0UV5mu/native-frame.log`。

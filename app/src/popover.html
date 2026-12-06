@@ -16,6 +16,12 @@
       box-shadow: 0 10px 28px rgba(0,0,0,.22), 0 2px 6px rgba(0,0,0,.14);
       animation: pop .32s var(--e) both;
     }
+    #card[data-native-layout] {
+      width: min(300px, var(--popover-max-width));
+      max-height: var(--popover-max-height);
+      overflow-y: auto;
+    }
+    #card[data-flush-top] { margin-top: 0; animation: none; }
     @keyframes pop { from { opacity: 0; transform: translateY(6px) scale(.98); } }
     @media (prefers-reduced-motion: reduce) { #card { animation: none; } }
 
@@ -96,7 +102,18 @@
     import { dayKey, reportDate } from "./js/stats-logic.js";
 
     const $ = (s) => document.querySelector(s);
-    const settings = await invoke("get_settings");
+    const [settings, layout] = await Promise.all([
+      invoke("get_settings"),
+      invoke("popover_layout").catch(() => null),
+    ]);
+    const card = $("#card");
+    const topInset = layout?.flush_top ? 0 : 16;
+    if (layout) {
+      card.style.setProperty("--popover-max-width", `${Math.max(1, layout.max_width - 32)}px`);
+      card.style.setProperty("--popover-max-height", `${Math.max(1, layout.max_height - 16 - topInset)}px`);
+      card.toggleAttribute("data-native-layout", true);
+      card.toggleAttribute("data-flush-top", layout.flush_top);
+    }
     await initI18n(settings.language);
     applyTheme(settings.theme);
 
@@ -123,7 +140,13 @@
     let snap = null;
     const close = () => invoke("fit_window", { width: 0, height: 0 });
     const fitNow = () => {
-      const r = $("#card").getBoundingClientRect();
+      if (layout) {
+        return invoke("fit_window", {
+          width: card.offsetWidth + 32,
+          height: card.offsetHeight + 16 + topInset,
+        });
+      }
+      const r = card.getBoundingClientRect();
       // 16px margin on every side for the shadow
       return invoke("fit_window", { width: Math.ceil(r.width + 32), height: Math.ceil(r.height + 32) });
     };
