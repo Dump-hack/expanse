@@ -1,4 +1,5 @@
 node_modules/
+/design-yonder-tray-ui/.vite/
 **/target/
 app/src-tauri/gen/
 .DS_Store
