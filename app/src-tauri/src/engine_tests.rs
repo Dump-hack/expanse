@@ -1040,6 +1040,50 @@ fn restore_gap_past_idle_threshold_is_a_natural_break() {
 }
 
 #[test]
+fn restore_keeps_manual_and_timed_pauses_after_long_downtime() {
+    let now = now_epoch();
+    for remaining in [None, Some(60)] {
+        let saved = SavedState {
+            saved_at: now - RESTORE_MAX_AGE_SECS - 1,
+            work_secs: 22,
+            paused: true,
+            pause_until: remaining.map(|seconds| now + seconds),
+            ..SavedState::default()
+        };
+        let mut restored = core(test_settings());
+        assert!(restored.restore(&saved, now));
+        assert_eq!(restored.snapshot().phase, "paused");
+        assert_eq!(restored.snapshot().next_break_in, 38);
+        assert!(restored.stats.days.is_empty());
+    }
+}
+
+#[test]
+fn restore_only_counts_the_downtime_after_a_timed_pause_expires() {
+    let deadline = now_epoch();
+    let saved = SavedState {
+        saved_at: deadline - 30 * 60,
+        work_secs: 22,
+        paused: true,
+        pause_until: Some(deadline),
+        ..SavedState::default()
+    };
+    let mut restored = core(test_settings());
+    assert!(restored.restore(&saved, deadline + 60));
+    assert_eq!(restored.snapshot().phase, "working");
+    assert_eq!(restored.snapshot().next_break_in, 38);
+    assert!(restored.stats.days.is_empty());
+
+    let mut rested = core(test_settings());
+    assert!(rested.restore(&saved, deadline + 120));
+    assert_eq!(rested.snapshot().next_break_in, 60);
+    assert_eq!(rested.stats.today().natural_breaks, 1);
+
+    let mut stale = core(test_settings());
+    assert!(!stale.restore(&saved, deadline + RESTORE_MAX_AGE_SECS));
+}
+
+#[test]
 fn restore_never_resumes_a_break() {
     let mut a = core(test_settings());
     work_until_break(&mut a);

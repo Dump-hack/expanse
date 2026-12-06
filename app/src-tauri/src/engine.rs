@@ -498,8 +498,17 @@ impl Core {
     /// as away: it is not added to the countdown, and if it is at least the
     /// idle-reset threshold it counts as a natural break.
     pub fn restore(&mut self, saved: &SavedState, now: i64) -> bool {
-        let gap = now - saved.saved_at;
-        if gap < 0 || gap >= RESTORE_MAX_AGE_SECS {
+        if now < saved.saved_at {
+            return false;
+        }
+        // Only the time after a saved pause expires counts toward away and idle limits.
+        let away_since = if saved.paused {
+            saved.pause_until.unwrap_or(now).max(saved.saved_at)
+        } else {
+            saved.saved_at
+        };
+        let gap = now.saturating_sub(away_since).max(0);
+        if gap >= RESTORE_MAX_AGE_SECS {
             return false;
         }
         self.e.short_count = saved.short_count;
