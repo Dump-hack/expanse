@@ -96,6 +96,7 @@ struct Paths {
 }
 
 struct TrayItems {
+    menu: Menu<Wry>,
     status: MenuItem<Wry>,
     skip: MenuItem<Wry>,
     /// "Start/Stop focus session"; the label follows the session state.
@@ -135,6 +136,7 @@ struct AppState {
     popover_closed: Mutex<Option<Instant>>,
     #[cfg(target_os = "macos")]
     tray_clicks: Mutex<MacTrayClicks>,
+    popover_menu_open: AtomicBool,
     /// The last yonder-lan-sync:// link handled, to drop the duplicate some platforms deliver.
     last_link: Mutex<Option<(String, Instant)>>,
     /// Folder holding the log files.
@@ -455,7 +457,8 @@ fn show_popover(app: &AppHandle, anchor: Option<(f64, f64, f64, f64)>) {
     let handle = app.clone();
     w.on_window_event(move |ev| match ev {
         tauri::WindowEvent::Focused(true) => had_focus.store(true, Ordering::SeqCst),
-        tauri::WindowEvent::Focused(false) if had_focus.load(Ordering::SeqCst) => {
+        tauri::WindowEvent::Focused(false) if had_focus.load(Ordering::SeqCst)
+            && !state(&handle).popover_menu_open.load(Ordering::SeqCst) => {
             #[cfg(target_os = "macos")]
             remember_tray_blur(&handle);
             let closing = popover.clone();
@@ -1890,6 +1893,24 @@ async fn fit_window(window: WebviewWindow, width: f64, height: f64, align: Optio
 }
 
 #[tauri::command]
+async fn open_tray_menu(window: WebviewWindow, x: f64, y: f64) -> Result<(), String> {
+    if window.label() != "popover" || !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 {
+        return Err("The tray card is not open".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = state(window.app_handle());
+        let menu = st.tray.lock().unwrap().as_ref().map(|items| items.menu.clone())
+            .ok_or_else(|| "The tray menu is not ready".to_string())?;
+        if st.popover_menu_open.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        let result = window.popup_menu_at(&menu, tauri::LogicalPosition::new(x, y));
+        st.popover_menu_open.store(false, Ordering::SeqCst);
+        result.map_err(|error| error.to_string())
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn open_url(url: String) {
     platform::open_url(&url);
 }
@@ -2015,6 +2036,10 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 "pause_120" => run_action(app, "pause", Some(120)),
                 "pause_forever" => run_action(app, "pause", None),
                 "show_status" => show_popover(app, None),
+                "open_settings" => {
+                    close_window(app, "popover");
+                    open_settings(app);
+                }
                 other => run_action(app, other, None),
             });
         })
@@ -2023,6 +2048,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let mut labeled = vec![take.clone(), skip.clone(), p30, p60, p120, ptomorrow, pforever, resume.clone(), settings_item.clone(), quit.clone()];
     labeled.push(show_status.clone());
     *state(app).tray.lock().unwrap() = Some(TrayItems {
+        menu,
         status,
         skip: skip.0,
         focus: focus.0,
@@ -2548,6 +2574,7 @@ pub fn run() {
                 popover_closed: Mutex::new(None),
                 #[cfg(target_os = "macos")]
                 tray_clicks: Mutex::new(MacTrayClicks::default()),
+                popover_menu_open: AtomicBool::new(false),
                 last_link: Mutex::new(None),
                 #[cfg(debug_assertions)]
                 log_dir,
@@ -2610,6 +2637,7 @@ pub fn run() {
             fit_window,
             popover_layout,
             set_tray_backdrop,
+            open_tray_menu,
             open_url,
             platform_name,
             app_version,

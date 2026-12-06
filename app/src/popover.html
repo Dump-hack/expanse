@@ -129,7 +129,10 @@
       line-height: 1.15;
     }
     .tray-view-tabs .btn[aria-selected="true"] { background: var(--panel-2); }
-    #tray-calendar { grid-column: 1; grid-row: 1; padding: 6px; justify-content: center; }
+    #tray-calendar, #settings { grid-row: 1; padding: 6px; justify-content: center; }
+    #tray-calendar { grid-column: 1; }
+    #settings { grid-column: 3; }
+    #tray-menu-error { color: var(--danger); }
     #tray-stats .tray-date-nav { margin-block-start: 0; }
     #tray-stats .tray-stats__cards { padding-inline: 1px; }
     #tray-stats .tray-month__scroll { padding-inline: 1px; }
@@ -161,8 +164,6 @@
     .pair .btn span { min-width: 0; overflow-wrap: anywhere; }
     .pause-menu { display: grid; gap: 6px; }
     .pause-menu .btn { justify-content: flex-start; padding: 7px 12px; font-weight: 500; }
-    .foot { display: flex; justify-content: center; }
-    .foot .btn { color: var(--ink-2); font-weight: 500; }
   </style>
 </head>
 <body>
@@ -173,6 +174,7 @@
         <button type="button" class="btn ghost" id="tray-current-tab" role="tab" aria-selected="true" aria-controls="tray-current"></button>
         <button type="button" class="btn ghost" id="tray-stats-tab" role="tab" aria-selected="false" aria-controls="tray-stats" tabindex="-1"></button>
       </div>
+      <button type="button" class="btn ghost" id="settings" aria-haspopup="menu" aria-expanded="false"></button>
     </header>
     <div class="tray-legacy-current" id="tray-current" role="tabpanel" aria-labelledby="tray-current-tab">
       <div class="top">
@@ -208,9 +210,9 @@
           <button class="btn" data-pause="tomorrow"></button>
         </div>
       </div>
-      <div class="foot"><button class="btn ghost" id="settings"></button></div>
     </div>
     <section id="tray-stats" role="tabpanel" aria-labelledby="tray-stats-tab" hidden></section>
+    <div id="tray-menu-error" role="status" hidden></div>
   </div>
 
   <script type="module">
@@ -276,7 +278,11 @@
     document.querySelectorAll(".tile .l").forEach((el) => (el.textContent = t(el.textContent)));
     $("#take").innerHTML = withIcon("timer", t("Take a break now"));
     $("#skip").innerHTML = withIcon("skip_next", t("Skip next"));
-    $("#settings").innerHTML = withIcon("settings", t("Settings…"));
+    const menuButton = $("#settings");
+    const menuError = $("#tray-menu-error");
+    menuButton.innerHTML = icon("settings", 20);
+    menuButton.title = t("Open tray menu");
+    menuButton.setAttribute("aria-label", menuButton.title);
     $('[data-pause="30"]').textContent = t("For 30 minutes");
     $('[data-pause="60"]').textContent = t("For 1 hour");
     $('[data-pause="tomorrow"]').textContent = t("Until tomorrow");
@@ -442,7 +448,25 @@
     $("#take").onclick = () => act("take_break");
     $("#skip").onclick = () => act("skip");
     $("#focus").onclick = () => action("toggle_focus");
-    $("#settings").onclick = () => act("open_settings");
+    menuButton.onclick = async () => {
+      if (menuButton.getAttribute("aria-expanded") === "true") return;
+      menuButton.setAttribute("aria-expanded", "true");
+      menuError.hidden = true;
+      if (!$("#pauseMenu").hidden) {
+        $("#pauseMenu").hidden = true;
+        fit();
+      }
+      const bounds = menuButton.getBoundingClientRect();
+      try {
+        await invoke("open_tray_menu", { x: bounds.left, y: bounds.bottom + 3 });
+      } catch (error) {
+        menuError.textContent = t(String(error));
+        menuError.hidden = false;
+        fit();
+      } finally {
+        menuButton.setAttribute("aria-expanded", "false");
+      }
+    };
     $("#exitLocal").onclick = async () => {
       try { await invoke("sync_emergency_exit", { breakId: snap?.break_id }); await close(); }
       catch (e) { $("#label").textContent = t(String(e)); }
@@ -455,6 +479,7 @@
     document.querySelectorAll("[data-pause]").forEach((b) => (b.onclick = () =>
       b.dataset.pause === "tomorrow" ? act("pause_tomorrow") : act("pause", Number(b.dataset.pause))));
     addEventListener("keydown", (event) => {
+      if (menuButton.getAttribute("aria-expanded") === "true") return;
       if (event.key === "Escape" && !stats.closeCalendar()) close();
     });
 
