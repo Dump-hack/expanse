@@ -994,6 +994,39 @@ fn snapshot_reports_holding_while_typing() {
     assert!(c.e.brk.is_none());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn pause_until_tomorrow_uses_the_effective_schedule_zone() {
+    let wall = chrono::DateTime::parse_from_rfc3339("2026-12-06T13:00:00Z").unwrap().timestamp();
+    let mut c = core(test_settings());
+    c.group_now = Some(50);
+    c.group_zone = Some("America/New_York".into());
+    c.pause_until_tomorrow_at(wall);
+    assert_eq!(c.e.pause, Some(Some(50 + 16 * 3600)));
+
+    // An offline engine uses the inherited schedule zone for the same wall time.
+    c.group_zone = None;
+    c.offline_schedule_zone = Some("Asia/Shanghai".into());
+    c.pause_until_tomorrow_at(wall);
+    assert_eq!(c.e.pause, Some(Some(50 + 3 * 3600)));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn pause_until_tomorrow_uses_manual_resume_for_missing_or_repeated_midnight() {
+    for (zone, wall) in [
+        ("America/Sao_Paulo", "2018-11-03T16:00:00Z"),
+        ("America/Havana", "2020-10-31T16:00:00Z"),
+    ] {
+        let wall = chrono::DateTime::parse_from_rfc3339(wall).unwrap().timestamp();
+        let mut c = core(test_settings());
+        c.group_zone = Some(zone.into());
+        c.group_now = Some(50);
+        c.pause_until_tomorrow_at(wall);
+        assert_eq!(c.snapshot().paused_until, Some(-1), "{zone}");
+    }
+}
+
 // ---------------------------------------------------------- restore (state.json)
 
 fn saved_at(c: &Core, age: i64) -> SavedState {

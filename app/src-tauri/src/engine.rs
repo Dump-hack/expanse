@@ -1437,25 +1437,36 @@ impl Core {
     }
 
     pub fn pause_until_tomorrow(&mut self) -> Vec<Effect> {
-        let wall = now_epoch();
-        let now = self.schedule_time(wall);
-        let tomorrow = now.date_naive().succ_opt().and_then(|d| d.and_hms_opt(0, 0, 0));
+        self.pause_until_tomorrow_at(now_epoch())
+    }
+
+    fn pause_until_tomorrow_at(&mut self, wall: i64) -> Vec<Effect> {
         let mut fx = Vec::new();
-        let until = if self.group_zone.is_some() || self.offline_schedule_zone.is_some() {
-            tomorrow.and_then(|t| {
-                let approximate = t.and_local_timezone(*now.offset()).single()?.timestamp();
-                t.and_local_timezone(*self.schedule_time(approximate).offset()).single().map(|t| t.timestamp())
-            })
-        } else {
-            tomorrow.and_then(|t| t.and_local_timezone(Local).single()).map(|t| t.timestamp())
-        };
-        if let Some(t) = until {
-            self.e.pause = Some(Some(self.clock_now() + (t - wall).max(0)));
+        if let Some(t) = self.next_schedule_midnight(wall) {
+            let duration = t.saturating_sub(wall).max(0);
+            self.e.pause = Some(Some(self.clock_now().saturating_add(duration)));
         } else {
             self.e.pause = Some(None);
         }
         self.hide_prebreak(&mut fx);
         fx
+    }
+
+    fn next_schedule_midnight(&self, wall: i64) -> Option<i64> {
+        let midnight = self.schedule_time(wall).date_naive().succ_opt()?.and_hms_opt(0, 0, 0)?;
+        if self.group_zone.is_none() && self.offline_schedule_zone.is_none() {
+            return midnight.and_local_timezone(Local).single().map(|t| t.timestamp());
+        }
+        // Offsets before and after the date can differ at a transition. Accept a
+        // candidate only if converting through the named zone gives the same midnight.
+        let utc_midnight = midnight.and_utc().timestamp();
+        let mut candidates = [-86_400, 86_400].into_iter()
+            .map(|delta| *self.schedule_time(utc_midnight + delta).offset())
+            .filter_map(|offset| midnight.and_local_timezone(offset).single())
+            .map(|candidate| candidate.timestamp())
+            .filter(|&candidate| self.schedule_time(candidate).naive_local() == midnight);
+        let selected = candidates.next()?;
+        candidates.all(|other| other == selected).then_some(selected)
     }
 
     pub fn resume(&mut self) {
