@@ -135,6 +135,8 @@
   "Keyboard Shortcuts": "键盘快捷键",
   "Integrations": "集成",
   "Automation": "自动化",
+  "Begin focus": "专注会话",
+  "End focus": "结束专注",
   "Stats": "统计",
   "About": "关于",
   "Update available": "有可用更新",

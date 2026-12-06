@@ -41,7 +41,9 @@
 
     .actions { display: flex; flex-direction: column; gap: 8px; }
     .actions .btn { justify-content: center; padding: 8px 13px; }
-    .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .pair { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+    .pair .btn { padding-inline: 7px; }
+    .pair .btn span { min-width: 0; overflow-wrap: anywhere; }
     .pause-menu { display: grid; gap: 6px; }
     .pause-menu .btn { justify-content: flex-start; padding: 7px 12px; font-weight: 500; }
     .foot { display: flex; justify-content: center; }
@@ -75,6 +77,7 @@
       <div class="pair">
         <button class="btn" id="pause"></button>
         <button class="btn" id="skip"></button>
+        <button class="btn" id="focus"></button>
       </div>
       <div class="pause-menu" id="pauseMenu" hidden>
         <button class="btn" data-pause="30"></button>
@@ -162,6 +165,13 @@
       $("#exitLocal").innerHTML = withIcon("close", t(bothMacs ? "Dismiss overlays on both Macs" : "Dismiss on this Mac only"));
       $("#skip").disabled = s.skip_difficulty === "hardcore" || !!brk;
       $("#pause").innerHTML = paused ? withIcon("play_arrow", t("Resume")) : withIcon("pause", t("Pause"));
+      const focus = $("#focus");
+      const focusLabel = t(s.focus ? "End focus" : "Begin focus");
+      if (focus.textContent !== focusLabel) {
+        focus.innerHTML = withIcon("timer", focusLabel);
+        fit();
+      }
+      focus.disabled = !s.focus && (paused || !!brk);
       if (paused) $("#pauseMenu").hidden = true;
     }
 
@@ -173,10 +183,11 @@
       $("#tScore").textContent = score(d);
     }
 
-    // every action closes the popover, like a menu
+    // Leave the card open when toggling focus so the new state is visible.
     const act = async (name, arg) => { if (await action(name, arg)) close(); };
     $("#take").onclick = () => act("take_break");
     $("#skip").onclick = () => act("skip");
+    $("#focus").onclick = () => action("toggle_focus");
     $("#settings").onclick = () => act("open_settings");
     $("#exitLocal").onclick = async () => {
       try { await invoke("sync_emergency_exit", { breakId: snap?.break_id }); await close(); }
