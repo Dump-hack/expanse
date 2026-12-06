@@ -1001,22 +1001,9 @@ impl LanApp {
                     #[cfg(debug_assertions)]
                     super::log_info!("lan state: checkpoint_loaded role=host reason=offline_progress elapsed_ms={since}");
                 } else {
-                    active.group_zone = Some(authority.time_zone.clone());
-                    active.group_now = Some(runtime.clock_now());
-                    active.e = authority.engine.clone();
-                    let downtime = engine::now_epoch().saturating_sub(authority.saved_at).max(0) as u64;
-                    if let Some(remaining) = authority.pause_remaining {
-                        active.e.pause = (remaining > downtime)
-                            .then(|| Some(runtime.clock_now() + (remaining - downtime) as i64));
-                    }
-                    active.recover_group_break(downtime);
-                    if active.e.brk.is_none() {
-                        if let Some(id) = authority.break_id.take() {
-                            authority.event("break_interrupted", id);
-                        }
-                    }
-                    authority.engine = active.e.clone();
-                    authority.saved_at = engine::now_epoch();
+                    recover_host_authority(
+                        &mut active, &mut authority, engine::now_epoch(), runtime.clock_now(),
+                    );
                 }
                 authority.host_epoch = authority
                     .host_epoch
@@ -3121,6 +3108,30 @@ fn group_day(zone: &str, utc_seconds: i64) -> String {
     crate::stats::group_time_at(zone, utc_seconds).format("%Y-%m-%d").to_string()
 }
 
+fn recover_host_authority(core: &mut Core, authority: &mut Authority, wall_now: i64, group_now: i64) {
+    core.group_zone = Some(authority.time_zone.clone());
+    core.group_now = Some(group_now);
+    core.e = authority.engine.clone();
+    let downtime = wall_now.saturating_sub(authority.saved_at).max(0) as u64;
+    if let Some(remaining) = authority.pause_remaining {
+        let remaining = remaining.saturating_sub(downtime).min(i64::MAX as u64);
+        authority.pause_remaining = (remaining > 0).then_some(remaining);
+        if remaining == 0 {
+            core.resume();
+        } else {
+            core.e.pause = Some(Some(group_now.saturating_add(remaining as i64)));
+        }
+    }
+    core.recover_group_break(downtime);
+    if core.e.brk.is_none() {
+        if let Some(id) = authority.break_id.take() {
+            authority.event("break_interrupted", id);
+        }
+    }
+    authority.engine = core.e.clone();
+    authority.saved_at = wall_now;
+}
+
 fn replica_report_day(history: &History, replica: Option<&Update>) -> Option<String> {
     if let Some(snapshot) = replica.filter(|s| {
         s.group_id == history.group_id && !history.time_zone.is_empty()
@@ -3874,6 +3885,34 @@ mod tests {
             serde_json::from_slice(&serde_json::to_vec(&group).unwrap()).unwrap();
         assert_eq!(restored.engine.pause, Some(None));
         assert_eq!(restored.engine.focus.unwrap().work_mins, Some(25));
+    }
+
+    #[test]
+    fn timed_group_pause_is_not_extended_by_repeated_host_restarts() {
+        let settings = Settings::default();
+        let mut core = Core::new(settings.clone(), Stats::default());
+        core.group_now = Some(100);
+        core.pause(Some(30));
+        core.e.work_secs = 222;
+        let mut authority = new_authority("test".into(), &settings);
+        authority.saved_at = 1_000;
+        authority.engine = core.e;
+        authority.pause_remaining = Some(1_800);
+
+        for (wall_now, group_now, remaining) in [
+            (1_150, 200, Some(1_650)),
+            (2_750, 270, Some(50)),
+            (2_800, 300, None),
+        ] {
+            let mut recovered = Core::new(settings.clone(), Stats::default());
+            recover_host_authority(&mut recovered, &mut authority, wall_now, group_now);
+            assert_eq!(recovered.e.pause, remaining.map(|left| Some(group_now + left)));
+            assert_eq!(authority.saved_at, wall_now);
+            assert_eq!(authority.pause_remaining, remaining.map(|left| left as u64));
+            assert_eq!(authority.engine.work_secs, 222);
+
+            authority = serde_json::from_slice(&serde_json::to_vec(&authority).unwrap()).unwrap();
+        }
     }
 
     #[test]
