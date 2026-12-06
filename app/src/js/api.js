@@ -32,13 +32,12 @@ function actionFeedback(message, timed = true) {
 
 export async function action(name, arg = null, { breakId, occurrenceId } = {}) {
   const shared = !!(snapshot?.break_id || snapshot?.sync || breakId || occurrenceId);
-  if (["skip", "skip_held", "end_break"].includes(name)) breakId ??= snapshot?.break_id;
   if (shared) {
     pendingActions++;
     actionFeedback(t("Processing…"), false);
   }
   try {
-    await invoke("action", { name, arg, breakId, occurrenceId });
+    await requestAction(name, arg, { breakId, occurrenceId });
     if (shared && pendingActions === 1) actionFeedback("");
     return true;
   } catch (e) {
@@ -47,6 +46,11 @@ export async function action(name, arg = null, { breakId, occurrenceId } = {}) {
   } finally {
     if (shared) pendingActions--;
   }
+}
+
+export function requestAction(name, arg = null, { breakId, occurrenceId, trayContext } = {}) {
+  if (!trayContext && ["skip", "skip_held", "end_break"].includes(name)) breakId ??= snapshot?.break_id;
+  return invoke("action", { name, arg, breakId, occurrenceId, trayContext });
 }
 
 export function applyTheme(theme) {

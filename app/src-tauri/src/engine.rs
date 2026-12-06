@@ -84,13 +84,38 @@ pub struct FocusInfo {
     #[serde(deserialize_with = "deserialize_phase")]
     pub phase: Phase,
     pub secs_left: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_secs: Option<u64>,
     /// The current (or upcoming) break is the session's long one.
     pub long: bool,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+struct OfflineExtension {
+    seconds: u64,
+    previous_total: u64,
+}
+
+impl OfflineExtension {
+    fn record(&mut self, delay: u64, countdown_total: u64) {
+        if self.seconds == 0 {
+            self.previous_total = countdown_total;
+        }
+        self.seconds = self.seconds.saturating_add(delay);
+    }
+
+    fn clear_from(&mut self, extended: &mut u64, countdown_total: &mut u64) {
+        if self.seconds > 0 {
+            *extended = extended.saturating_sub(self.seconds);
+            *countdown_total = self.previous_total;
+            *self = Self::default();
+        }
+    }
+}
+
 /// Engine-side state of a focus session. The break itself is an ordinary
 /// `BreakInfo` of kind "focus", so only the work phase needs a clock here.
-#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 pub struct FocusSession {
     pub cycle: u32,
     /// Active screen seconds spent in the current focus period.
@@ -98,6 +123,12 @@ pub struct FocusSession {
     /// Length of the work period for this session only (`yonder --focus 25`);
     /// `None` uses the setting.
     pub work_mins: Option<u32>,
+    #[serde(default)]
+    pub extend_secs: u64,
+    #[serde(default)]
+    pub countdown_total_secs: u64,
+    #[serde(default)]
+    offline_extension: OfflineExtension,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -109,10 +140,22 @@ pub struct Snapshot {
     pub work_secs: u64,
     pub interval_secs: u64,
     pub next_break_in: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub countdown_total_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_break_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_break_total_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_extend_break: Option<bool>,
     pub next_is_long: bool,
     pub prebreak_secs: u64,
     /// epoch seconds, -1 for "until resumed", absent if not paused
     pub paused_until: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_remaining_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_total_secs: Option<u64>,
     pub reason: Option<String>,
     #[serde(rename = "break")]
     pub brk: Option<BreakInfo>,
@@ -132,6 +175,8 @@ pub struct Snapshot {
     pub break_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<crate::lan_app::SyncView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tray: Option<crate::lan_app::TrayView>,
 }
 
 fn deserialize_phase<'de, D>(de: D) -> Result<&'static str, D::Error>
@@ -156,6 +201,12 @@ pub struct Engine {
     pub work_secs: u64,
     pub short_count: u32,
     pub snooze_secs: u64,
+    extend_secs: u64,
+    countdown_total_secs: u64,
+    offline_extension: OfflineExtension,
+    pause_total_secs: Option<u64>,
+    #[serde(skip)]
+    pub(crate) tray_cycle_id: u64,
     pub prebreak_shown: bool,
     #[serde(with = "pause_state")]
     pub pause: Option<Option<i64>>,
@@ -202,6 +253,14 @@ pub struct OfflineCadence {
     work_mins: Option<u32>,
     short_count: u32,
     snooze_secs: u64,
+    #[serde(default)]
+    extend_secs: u64,
+    #[serde(default)]
+    countdown_total_secs: u64,
+    #[serde(default)]
+    offline_extension: OfflineExtension,
+    #[serde(default)]
+    pause_total_secs: Option<u64>,
     prebreak_shown: bool,
     focus: Option<FocusSession>,
     #[serde(with = "pause_state")]
@@ -250,6 +309,10 @@ pub struct SavedState {
     pub saved_at: i64,
     pub work_secs: u64,
     pub snooze_secs: u64,
+    pub extend_secs: u64,
+    pub countdown_total_secs: u64,
+    pub pause_total_secs: Option<u64>,
+    pub focus: Option<FocusSession>,
     pub short_count: u32,
     pub paused: bool,
     /// Epoch seconds the pause ends; `None` with `paused` means "until resumed".
@@ -265,15 +328,17 @@ impl SavedState {
     }
 
     pub fn save(&self, path: &std::path::Path) {
+        let _ = self.try_save(path);
+    }
+
+    pub fn try_save(&self, path: &std::path::Path) -> std::io::Result<()> {
         if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            std::fs::create_dir_all(dir)?;
         }
-        if let Ok(s) = serde_json::to_string(self) {
-            let tmp = path.with_extension("tmp");
-            if std::fs::write(&tmp, s).is_ok() {
-                let _ = std::fs::rename(&tmp, path);
-            }
-        }
+        let bytes = serde_json::to_vec(self)?;
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, bytes)?;
+        std::fs::rename(tmp, path)
     }
 }
 
@@ -314,6 +379,10 @@ impl Core {
             work_mins: Some(self.e.group_work_mins.unwrap_or(self.settings.work_mins)),
             short_count: self.e.short_count,
             snooze_secs: self.e.snooze_secs,
+            extend_secs: self.e.extend_secs,
+            countdown_total_secs: self.e.countdown_total_secs,
+            offline_extension: self.e.offline_extension.clone(),
+            pause_total_secs: self.e.pause_total_secs,
             prebreak_shown: self.e.prebreak_shown,
             focus: self.e.focus.clone(),
             pause_remaining: self.e.pause.map(|until| {
@@ -346,6 +415,10 @@ impl Core {
             self.e.work_secs = cadence.work_secs;
             self.e.short_count = cadence.short_count;
             self.e.snooze_secs = cadence.snooze_secs;
+            self.e.extend_secs = cadence.extend_secs;
+            self.e.countdown_total_secs = cadence.countdown_total_secs;
+            self.e.offline_extension = cadence.offline_extension.clone();
+            self.e.pause_total_secs = cadence.pause_total_secs;
             self.e.prebreak_shown = cadence.prebreak_shown;
             self.e.focus = cadence.focus.clone();
             self.offline_schedule_zone = cadence.time_zone.clone();
@@ -360,6 +433,10 @@ impl Core {
         } else {
             // A previously paired host may not send the optional cadence yet.
             self.e.work_secs = snapshot.work_secs;
+            self.e.extend_secs = 0;
+            self.e.countdown_total_secs = 0;
+            self.e.offline_extension = OfflineExtension::default();
+            self.e.pause_total_secs = snapshot.pause_total_secs;
             self.e.snooze_secs = snapshot.interval_secs.saturating_sub(self.interval_secs());
             self.e.short_count = if snapshot.next_is_long { self.settings.long_every.max(1) } else { 0 };
             self.e.focus = snapshot.focus.as_ref().map(|focus| FocusSession {
@@ -369,7 +446,7 @@ impl Core {
                 } else {
                     self.focus_work_secs()
                 },
-                work_mins: None,
+                ..FocusSession::default()
             });
             snapshot.paused_until.map(|deadline| {
                 (deadline != -1).then(|| deadline.saturating_sub(server_time_ms.div_euclid(1_000)).max(0))
@@ -383,6 +460,9 @@ impl Core {
             }
             None => None,
         };
+        if !matches!(self.e.pause, Some(Some(_))) {
+            self.e.pause_total_secs = None;
+        }
         self.e.held_secs = snapshot.held_secs;
         self.e.hold_overdue = snapshot.overdue;
         self.e.away = snapshot.phase == "away";
@@ -428,6 +508,18 @@ impl Core {
         next.group_zone = Some(zone);
         next.group_now = Some(group_now);
         next.e = self.e.clone();
+        // Carry effective local activity back into the group's existing cadence.
+        // Extensions submitted while offline were never confirmed for the group.
+        next.e.offline_extension.clear_from(
+            &mut next.e.extend_secs,
+            &mut next.e.countdown_total_secs,
+        );
+        if let Some(focus) = &mut next.e.focus {
+            focus.offline_extension.clear_from(
+                &mut focus.extend_secs,
+                &mut focus.countdown_total_secs,
+            );
+        }
         next.e.pause = self.e.pause.map(|until| {
             until.map(|deadline| group_now + deadline.saturating_sub(self.clock_now()).max(0))
         });
@@ -465,13 +557,15 @@ impl Core {
         let mut snapshot = snapshot.clone();
         snapshot.brk = None;
         self.resume_offline(Some(cadence), &snapshot, saved_ms, elapsed);
-        self.e.work_secs = 0;
+        self.reset_work_countdown();
         self.e.group_work_mins = Some(self.settings.work_mins);
-        self.e.snooze_secs = 0;
         self.e.prebreak_shown = false;
         self.reset_hold();
         if let Some(focus) = &mut self.e.focus {
             focus.work_elapsed = 0;
+            focus.extend_secs = 0;
+            focus.countdown_total_secs = 0;
+            focus.offline_extension = OfflineExtension::default();
         }
     }
 
@@ -484,6 +578,12 @@ impl Core {
             saved_at: now_epoch(),
             work_secs: if resting { 0 } else { self.e.work_secs },
             snooze_secs: if resting { 0 } else { self.e.snooze_secs },
+            extend_secs: if resting { 0 } else { self.e.extend_secs },
+            countdown_total_secs: if resting { 0 } else { self.e.countdown_total_secs },
+            pause_total_secs: self.e.pause_total_secs,
+            focus: self.e.focus.as_ref()
+                .filter(|focus| !resting && (focus.extend_secs > 0 || self.e.extend_secs > 0 || self.e.pause.is_some()))
+                .cloned(),
             short_count: self.e.short_count,
             paused: self.e.pause.is_some(),
             pause_until: self.e.pause.flatten(),
@@ -522,13 +622,19 @@ impl Core {
         } else {
             self.e.work_secs = saved.work_secs;
             self.e.snooze_secs = saved.snooze_secs;
+            self.e.extend_secs = saved.extend_secs;
+            self.e.countdown_total_secs = saved.countdown_total_secs;
+            self.e.focus = saved.focus.clone();
             self.e.held_secs = saved.held_secs;
             self.e.hold_overdue = saved.hold_overdue;
         }
         if saved.paused {
             match saved.pause_until {
                 None => self.e.pause = Some(None),
-                Some(t) if t > now => self.e.pause = Some(Some(t)),
+                Some(t) if t > now => {
+                    self.e.pause = Some(Some(t));
+                    self.e.pause_total_secs = saved.pause_total_secs;
+                }
                 Some(_) => {}
             }
         }
@@ -536,7 +642,8 @@ impl Core {
     }
 
     pub fn interval_secs(&self) -> u64 {
-        self.e.group_work_mins.unwrap_or(self.settings.work_mins).max(1) as u64 * 60 + self.e.snooze_secs
+        let base = self.e.group_work_mins.unwrap_or(self.settings.work_mins).max(1) as u64 * 60;
+        base.saturating_add(self.e.snooze_secs).saturating_add(self.e.extend_secs)
     }
 
     fn next_is_long(&self) -> bool {
@@ -549,7 +656,8 @@ impl Core {
 
     fn focus_work_secs(&self) -> u64 {
         let mins = self.e.focus.as_ref().and_then(|f| f.work_mins).unwrap_or(self.settings.focus.work_mins);
-        mins.max(1) as u64 * 60
+        let base = mins.max(1) as u64 * 60;
+        base.saturating_add(self.e.focus.as_ref().map_or(0, |focus| focus.extend_secs))
     }
 
     /// Seconds until the next break and whether it is a focus break.
@@ -559,15 +667,140 @@ impl Core {
     /// focus break is reported instead and the eye break is never started on its own.
     /// (The merge-window idea comes from EyePomo, which has no license: idea only.)
     fn next_break(&self) -> (i64, bool) {
-        let eye = self.interval_secs() as i64 - self.e.work_secs as i64;
+        let eye = signed_remaining(self.interval_secs(), self.e.work_secs);
         let focus = match (&self.e.focus, &self.e.brk) {
-            (Some(f), None) => Some(self.focus_work_secs() as i64 - f.work_elapsed as i64),
+            (Some(f), None) => Some(signed_remaining(self.focus_work_secs(), f.work_elapsed)),
             _ => None,
         };
         match focus {
-            Some(f) if f <= eye.max(0) + self.settings.focus.merge_window_mins as i64 * 60 => (f, true),
+            Some(f) if f <= eye.max(0).saturating_add(self.settings.focus.merge_window_mins as i64 * 60) => (f, true),
             _ => (eye, false),
         }
+    }
+
+    fn scheduled_break_duration(&self, focus: bool, long: bool) -> u64 {
+        match (focus, long) {
+            (true, true) => self.settings.focus.long_break_mins.max(1) as u64 * 60,
+            (true, false) => self.settings.focus.break_mins.max(1) as u64 * 60,
+            (false, true) => self.settings.long_mins.max(1) as u64 * 60,
+            (false, false) => self.settings.break_secs.max(5) as u64,
+        }
+    }
+
+    fn next_break_is_long(&self, focus_next: bool) -> bool {
+        if focus_next {
+            self.e.focus.as_ref().is_some_and(|f| f.cycle >= self.focus_total())
+        } else {
+            self.next_is_long()
+        }
+    }
+
+    fn countdown_total(&self, focus_next: bool) -> u64 {
+        if let Some(focus) = self.e.focus.as_ref().filter(|_| focus_next) {
+            if focus.countdown_total_secs > 0 {
+                return focus.countdown_total_secs;
+            }
+            return self.focus_work_secs();
+        }
+        if self.e.countdown_total_secs > 0 {
+            return self.e.countdown_total_secs;
+        }
+        self.interval_secs()
+    }
+
+    pub fn can_extend_break(&self) -> bool {
+        self.can_extend_deadline(self.next_break().0)
+    }
+
+    fn can_extend_deadline(&self, remaining: i64) -> bool {
+        self.e.brk.is_none()
+            && self.e.pause.is_none()
+            && !self.e.away
+            && !self.e.offhours
+            && self.e.smart_reason.is_none()
+            && self.settings.skip_difficulty != "hardcore"
+            && remaining > 0
+    }
+
+    pub fn extend_break_countdown(&mut self, mins: i64) -> Vec<Effect> {
+        let (remaining, focus_next) = self.next_break();
+        if !matches!(mins, 1 | 5 | 15) || !self.can_extend_deadline(remaining) {
+            return Vec::new();
+        }
+
+        let target = remaining.saturating_add(mins * 60);
+        let display_total = self.countdown_total(focus_next).max(target as u64);
+        let merge_window = self.settings.focus.merge_window_mins as i64 * 60;
+        let eye_remaining = signed_remaining(self.interval_secs(), self.e.work_secs);
+        let focus_total = self.countdown_total(true);
+        let focus_remaining = self.e.focus.as_ref().map(|focus| {
+            signed_remaining(self.focus_work_secs(), focus.work_elapsed)
+        });
+        if focus_next {
+            if let Some(focus) = &mut self.e.focus {
+                let delay = (target - remaining) as u64;
+                if self.using_offline_cadence {
+                    focus.offline_extension.record(delay, focus.countdown_total_secs);
+                }
+                focus.extend_secs = focus.extend_secs.saturating_add(delay);
+                focus.countdown_total_secs = display_total;
+            }
+            // When the focus timer itself is inside the merge window, an overdue
+            // eye break already merges with it, so it needs no additional delay.
+            if target > merge_window {
+                self.extend_eye_by(target.saturating_sub(merge_window).saturating_sub(eye_remaining));
+            }
+        } else {
+            self.extend_eye_by(target - remaining);
+            self.e.countdown_total_secs = display_total;
+            if let (Some(focus), Some(focus_remaining)) = (&mut self.e.focus, focus_remaining) {
+                let earliest_focus = target.saturating_add(merge_window).saturating_add(1);
+                let delay = earliest_focus.saturating_sub(focus_remaining).max(0) as u64;
+                if delay > 0 {
+                    if self.using_offline_cadence {
+                        focus.offline_extension.record(delay, focus.countdown_total_secs);
+                    }
+                    focus.extend_secs = focus.extend_secs.saturating_add(delay);
+                    focus.countdown_total_secs = focus_total.max(earliest_focus as u64);
+                }
+            }
+        }
+        let mut effects = Vec::new();
+        if target > self.settings.prebreak_secs as i64 {
+            self.hide_prebreak(&mut effects);
+        }
+        effects
+    }
+
+    fn extend_eye_by(&mut self, delay: i64) {
+        if delay > 0 {
+            let previous_total = self.countdown_total(false);
+            let remaining = signed_remaining(self.interval_secs(), self.e.work_secs);
+            if self.using_offline_cadence {
+                self.e.offline_extension.record(delay as u64, self.e.countdown_total_secs);
+            }
+            self.e.extend_secs = self.e.extend_secs.saturating_add(delay as u64);
+            self.e.countdown_total_secs = previous_total.max(remaining.saturating_add(delay).max(0) as u64);
+        }
+    }
+
+    fn advance_tray_cycle(&mut self) {
+        self.e.tray_cycle_id = self.e.tray_cycle_id.wrapping_add(1);
+    }
+
+    fn reset_work_countdown(&mut self) {
+        self.e.work_secs = 0;
+        self.e.snooze_secs = 0;
+        self.e.extend_secs = 0;
+        self.e.countdown_total_secs = 0;
+        self.e.offline_extension = OfflineExtension::default();
+    }
+
+    pub fn reset_timer(&mut self) -> Vec<Effect> {
+        self.advance_tray_cycle();
+        self.reset_work_countdown();
+        self.e.prebreak_shown = false;
+        vec![Effect::HidePrebreak]
     }
 
     fn in_office_hours(&self) -> bool {
@@ -630,11 +863,7 @@ impl Core {
             "working"
         };
         let (next_in, next_focus) = self.next_break();
-        let next_long = if next_focus {
-            self.e.focus.as_ref().map_or(false, |f| f.cycle >= self.focus_total())
-        } else {
-            self.next_is_long()
-        };
+        let next_long = self.next_break_is_long(next_focus);
         let focus = self.e.focus.as_ref().map(|f| {
             let on_break = self.e.brk.as_ref().filter(|b| b.kind == "focus");
             FocusInfo {
@@ -645,6 +874,7 @@ impl Core {
                     Some(b) => b.remaining(),
                     None => self.focus_work_secs().saturating_sub(f.work_elapsed),
                 },
+                total_secs: Some(on_break.map_or_else(|| self.focus_work_secs(), |brk| brk.total_secs)),
                 long: f.cycle >= self.focus_total(),
             }
         });
@@ -686,11 +916,22 @@ impl Core {
             },
             interval_secs: if next_focus { self.focus_work_secs() } else { interval },
             next_break_in: next_in,
+            countdown_total_secs: Some(self.countdown_total(next_focus)),
+            next_break_kind: Some(match (next_focus, next_long) {
+                (true, true) => "focus_long",
+                (true, false) => "focus",
+                (false, true) => "long",
+                (false, false) => "short",
+            }.into()),
+            next_break_total_secs: Some(self.scheduled_break_duration(next_focus, next_long)),
+            can_extend_break: Some(self.can_extend_deadline(next_in)),
             next_is_long: next_long,
             prebreak_secs: self.settings.prebreak_secs as u64,
             paused_until: self.e.pause.map(|p| p.map_or(-1, |t| {
                 self.group_now.map_or(t, |now| now_epoch() + (t - now).max(0))
             })),
+            paused_remaining_secs: self.e.pause.flatten().map(|t| t.saturating_sub(self.clock_now()).max(0) as u64),
+            pause_total_secs: self.e.pause.flatten().and(self.e.pause_total_secs),
             reason: self.e.smart_reason.clone(),
             brk: self.e.brk.clone(),
             can_skip,
@@ -703,6 +944,7 @@ impl Core {
             holding: self.e.brk.is_none() && next_in <= 0 && self.e.typing_wait > 0,
             break_id: None,
             sync: None,
+            tray: None,
         }
     }
 
@@ -876,7 +1118,7 @@ impl Core {
         // Manual pause.
         if let Some(until) = self.e.pause {
             match until {
-                Some(t) if now >= t => self.e.pause = None,
+                Some(t) if now >= t => self.resume(),
                 _ => {
                     self.hide_prebreak(&mut fx);
                     return fx;
@@ -912,8 +1154,10 @@ impl Core {
                 self.day_at(now_epoch()).natural_breaks += 1;
                 fx.push(Effect::SaveStats);
             }
-            self.e.work_secs = 0;
-            self.e.snooze_secs = 0;
+            if self.e.work_secs > 0 || self.e.snooze_secs > 0 || self.e.extend_secs > 0 {
+                self.advance_tray_cycle();
+            }
+            self.reset_work_countdown();
             self.reset_hold();
             self.e.away = true;
             self.hide_prebreak(&mut fx);
@@ -1147,22 +1391,17 @@ impl Core {
     /// move on, and no break window, sound or hook runs. `notify` also sends a quiet
     /// native notification.
     fn pass_break(&mut self, notify: bool, fx: &mut Vec<Effect>) {
-        let (kind, secs) = if self.next_break().1 {
-            let long = self.e.focus.as_ref().map_or(false, |f| f.cycle >= self.focus_total());
-            let f = &self.settings.focus;
-            ("focus", (if long { f.long_break_mins } else { f.break_mins }).max(1) as u64 * 60)
-        } else if self.next_is_long() {
-            ("long", self.settings.long_mins.max(1) as u64 * 60)
-        } else {
-            ("short", self.settings.break_secs.max(5) as u64)
-        };
+        let (_, focus_next) = self.next_break();
+        let long = self.next_break_is_long(focus_next);
+        let kind = if focus_next { "focus" } else if long { "long" } else { "short" };
+        let secs = self.scheduled_break_duration(focus_next, long);
         match kind {
             "long" => self.e.short_count = 0,
             "short" => self.e.short_count += 1,
             _ => self.advance_focus(),
         }
-        self.e.work_secs = 0;
-        self.e.snooze_secs = 0;
+        self.advance_tray_cycle();
+        self.reset_work_countdown();
         self.hide_prebreak(fx);
         self.e.typing_wait = 0;
         self.reset_hold();
@@ -1200,14 +1439,10 @@ impl Core {
     }
 
     fn start_focus_break(&mut self, fx: &mut Vec<Effect>) {
-        let long = self.e.focus.as_ref().map_or(false, |f| f.cycle >= self.focus_total());
-        let f = &self.settings.focus;
-        let (title, mins) = if long {
-            ("Long focus break", f.long_break_mins)
-        } else {
-            ("Focus break", f.break_mins)
-        };
-        self.start_break_with("focus", title.into(), "timer".into(), mins.max(1) as u64 * 60, fx);
+        let long = self.next_break_is_long(true);
+        let title = if long { "Long focus break" } else { "Focus break" };
+        let secs = self.scheduled_break_duration(true, long);
+        self.start_break_with("focus", title.into(), "timer".into(), secs, fx);
     }
 
     /// Moves the session on after a focus break (or a skipped one); ends it after the last.
@@ -1219,6 +1454,9 @@ impl Core {
             } else {
                 f.cycle += 1;
                 f.work_elapsed = 0;
+                f.extend_secs = 0;
+                f.countdown_total_secs = 0;
+                f.offline_extension = OfflineExtension::default();
             }
         }
     }
@@ -1228,12 +1466,13 @@ impl Core {
             return self.start_focus_break(fx);
         }
         let long = self.next_is_long();
-        let (kind, title, secs) = if long {
-            ("long", "Long break".to_string(), self.settings.long_mins.max(1) as u64 * 60)
+        let (kind, title) = if long {
+            ("long", "Long break")
         } else {
-            ("short", "Time for a break".to_string(), self.settings.break_secs.max(5) as u64)
+            ("short", "Time for a break")
         };
-        self.start_break_with(kind, title, String::new(), secs, fx);
+        let secs = self.scheduled_break_duration(false, long);
+        self.start_break_with(kind, title.into(), String::new(), secs, fx);
     }
 
     fn start_break_with(&mut self, kind: &str, title: String, icon: String, secs: u64, fx: &mut Vec<Effect>) {
@@ -1244,6 +1483,7 @@ impl Core {
             self.e.prebreak_shown = false;
             fx.push(Effect::HidePrebreak);
         }
+        self.advance_tray_cycle();
         let message = self.next_message();
         self.e.brk = Some(BreakInfo {
             kind: kind.into(),
@@ -1276,6 +1516,7 @@ impl Core {
 
     fn finish_break(&mut self, taken: bool, fx: &mut Vec<Effect>) {
         let Some(b) = self.e.brk.take() else { return };
+        self.advance_tray_cycle();
         let interrupted = taken && self.group_zone.is_some() && !self.e.group_break_presented;
         let taken = taken && !interrupted;
         let date = self.e.break_started_at.take().unwrap_or_else(now_epoch);
@@ -1288,8 +1529,7 @@ impl Core {
         // A deliberate break doesn't reset the countdown when skipped.
         let resume_countdown = !taken && b.kind == "custom";
         if !resume_countdown {
-            self.e.work_secs = 0;
-            self.e.snooze_secs = 0;
+            self.reset_work_countdown();
         }
         self.e.prebreak_shown = false;
         self.e.typing_wait = 0;
@@ -1382,8 +1622,8 @@ impl Core {
             return fx;
         }
         let focus_next = self.next_break().1;
-        self.e.work_secs = 0;
-        self.e.snooze_secs = 0;
+        self.advance_tray_cycle();
+        self.reset_work_countdown();
         self.reset_hold();
         if focus_next {
             self.advance_focus();
@@ -1406,6 +1646,7 @@ impl Core {
             if let Some(f) = &mut self.e.focus {
                 f.work_elapsed = total.saturating_sub(mins as u64 * 60);
             }
+            self.advance_tray_cycle();
             self.reset_hold();
             self.hide_prebreak(&mut fx);
             return fx;
@@ -1414,6 +1655,10 @@ impl Core {
         let base = self.e.group_work_mins.unwrap_or(self.settings.work_mins).max(1) as u64 * 60;
         let target = self.e.work_secs + mins as u64 * 60;
         self.e.snooze_secs = target.saturating_sub(base);
+        self.e.extend_secs = 0;
+        self.e.countdown_total_secs = 0;
+        self.e.offline_extension = OfflineExtension::default();
+        self.advance_tray_cycle();
         self.reset_hold();
         self.hide_prebreak(&mut fx);
         // Don't nag again right away for short snoozes.
@@ -1431,7 +1676,10 @@ impl Core {
 
     pub fn pause(&mut self, mins: Option<i64>) -> Vec<Effect> {
         let mut fx = Vec::new();
-        self.e.pause = Some(mins.map(|m| self.clock_now() + m * 60));
+        let duration = mins.map(|m| m.saturating_mul(60).max(0));
+        self.e.pause = Some(duration.map(|secs| self.clock_now().saturating_add(secs)));
+        self.e.pause_total_secs = duration.map(|secs| secs as u64);
+        self.advance_tray_cycle();
         self.hide_prebreak(&mut fx);
         fx
     }
@@ -1445,9 +1693,12 @@ impl Core {
         if let Some(t) = self.next_schedule_midnight(wall) {
             let duration = t.saturating_sub(wall).max(0);
             self.e.pause = Some(Some(self.clock_now().saturating_add(duration)));
+            self.e.pause_total_secs = Some(duration as u64);
         } else {
             self.e.pause = Some(None);
+            self.e.pause_total_secs = None;
         }
+        self.advance_tray_cycle();
         self.hide_prebreak(&mut fx);
         fx
     }
@@ -1470,7 +1721,20 @@ impl Core {
     }
 
     pub fn resume(&mut self) {
-        self.e.pause = None;
+        if self.e.pause.take().is_some() {
+            self.advance_tray_cycle();
+        }
+        self.e.pause_total_secs = None;
+    }
+
+    pub fn restore_group_pause(&mut self, remaining: u64, downtime: u64) -> Option<u64> {
+        let left = remaining.saturating_sub(downtime).min(i64::MAX as u64);
+        if left == 0 {
+            self.resume();
+            return None;
+        }
+        self.e.pause = Some(Some(self.clock_now().saturating_add(left as i64)));
+        Some(left)
     }
 
     /// Starts a focus session (cycle 1). The eye-break countdown keeps running and is
@@ -1481,13 +1745,20 @@ impl Core {
 
     /// Like `start_focus`, with a work period of `mins` instead of the setting.
     pub fn start_focus_for(&mut self, mins: Option<u32>) {
-        self.e.focus = Some(FocusSession { cycle: 1, work_elapsed: 0, work_mins: mins.filter(|m| *m > 0) });
+        self.advance_tray_cycle();
+        self.e.focus = Some(FocusSession {
+            cycle: 1,
+            work_mins: mins.filter(|m| *m > 0),
+            ..FocusSession::default()
+        });
     }
 
     /// Stops the session; the normal eye-break schedule carries on untouched.
     pub fn stop_focus(&mut self) -> Vec<Effect> {
         let mut fx = Vec::new();
-        self.e.focus = None;
+        if self.e.focus.take().is_some() {
+            self.advance_tray_cycle();
+        }
         // A heads-up for a focus break that no longer exists.
         self.hide_prebreak(&mut fx);
         fx
@@ -1507,6 +1778,10 @@ impl Core {
     }
 }
 
+
+fn signed_remaining(total: u64, elapsed: u64) -> i64 {
+    (total as i128 - elapsed as i128).clamp(i64::MIN as i128, i64::MAX as i128) as i64
+}
 
 pub fn now_epoch() -> i64 {
     chrono::Utc::now().timestamp()

@@ -12,8 +12,8 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 use crate::POPOVER_SHADOW_INSET;
 
-// Match the shadow inset and card radius in popover.html (logical points).
-const CARD_RADIUS: f64 = 18.0;
+// Match the shadow inset and card radius in tray-popover.css (logical points).
+const CARD_RADIUS: f64 = 32.0;
 
 pub(crate) fn reduce_transparency() -> bool {
     NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()

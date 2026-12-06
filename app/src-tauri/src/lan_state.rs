@@ -419,6 +419,8 @@ pub struct History {
     pub time_zone: String,
     #[serde(default)]
     pub report_day: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_mins: Option<u32>,
     pub stats: Stats,
 }
 
@@ -431,12 +433,39 @@ pub struct ActionRequest {
     pub occurrence_id: Option<u64>,
     pub name: String,
     pub arg: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tray_target: Option<TrayActionTarget>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct TrayActionTarget {
+    pub phase: String,
+    pub next_kind: Option<String>,
+}
+
+impl From<&Snapshot> for TrayActionTarget {
+    fn from(snapshot: &Snapshot) -> Self {
+        Self {
+            phase: snapshot.phase.into(),
+            next_kind: snapshot.next_break_kind.clone(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct TrayActionReceipt {
+    pub epoch: u64,
+    pub cycle_id: u64,
+    pub break_id: Option<u64>,
+    pub target: TrayActionTarget,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct ActionResult {
     pub request_id: String,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tray_receipt: Option<TrayActionReceipt>,
 }
 
 pub fn read<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {

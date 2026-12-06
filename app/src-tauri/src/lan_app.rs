@@ -3,7 +3,7 @@
 use super::{apply, engine, i18n, lan, platform, state, Core, Effect, Settings, Snapshot, Stats};
 use crate::lan_state::{
     self, ActionRequest, ActionResult, Authority, DeviceStatus, History, Occurrence, Presence,
-    PresenceClock, Protection, SharedConfig, Update, STALE,
+    PresenceClock, Protection, SharedConfig, TrayActionReceipt, TrayActionTarget, Update, STALE,
 };
 use crate::setting_assets::{self, Assembly, AssetKey, AssetRef, WireChunk};
 use crate::setting_entries::{self, LocalSettingVersions, SettingEntries};
@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use uuid::Uuid;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -29,6 +29,43 @@ pub struct StatsReport {
     stats: Stats,
     #[serde(skip_serializing_if = "Option::is_none")]
     report_day: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    work_mins: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct TrayActionContext {
+    source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<Uuid>,
+    epoch: u64,
+    cycle_id: u64,
+    break_id: Option<u64>,
+    #[serde(flatten)]
+    target: TrayActionTarget,
+}
+
+impl TrayActionContext {
+    fn matches_break(&self, other: &Self) -> bool {
+        self.source == other.source && self.epoch == other.epoch && self.cycle_id == other.cycle_id
+            && self.break_id == other.break_id && self.target == other.target
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct TrayView {
+    ready: bool,
+    can_act: bool,
+    can_emergency_exit: bool,
+    source: String,
+    context: TrayActionContext,
+}
+
+#[derive(Serialize)]
+pub struct EmergencyExitReceipt {
+    peer_unconfirmed: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -259,6 +296,8 @@ struct Runtime {
     previous: Option<Core>,
     adopt_on_leave: bool,
     temporary: Option<OfflineMode>,
+    tray_source: Uuid,
+    accepted_tray_replica: bool,
     participating: bool,
     activity: DeviceStatus,
     peer: Option<(SnapshotReceipt, DeviceStatus)>,
@@ -308,6 +347,8 @@ impl Runtime {
             previous: None,
             adopt_on_leave: false,
             temporary: None,
+            tray_source: Uuid::new_v4(),
+            accepted_tray_replica: false,
             participating: true,
             activity: DeviceStatus::default(),
             peer: None,
@@ -345,6 +386,67 @@ impl Runtime {
 
     fn active_client(&self) -> bool {
         self.role == "client" && self.temporary.is_none()
+    }
+
+    fn tray_authority(&self) -> Option<(u64, u64, Option<u64>)> {
+        if self.temporary.is_some() {
+            return None;
+        }
+        self.group.as_ref().map(|g| (g.host_epoch, g.cycle_id, g.break_id))
+            .or_else(|| self.replica.as_ref().filter(|_| self.active_client())
+                .map(|u| (u.host_epoch, u.cycle_id, u.snapshot.break_id)))
+    }
+
+    fn tray_source(&self) -> String {
+        let epoch = self.tray_authority().map_or(0, |(epoch, _, _)| epoch);
+        self.tray_epoch_source(epoch)
+    }
+
+    fn tray_epoch_source(&self, epoch: u64) -> String {
+        format!("{}:{epoch}", self.tray_source)
+    }
+
+    fn tray_context(&self, core: &Core, snapshot: &Snapshot) -> TrayActionContext {
+        let (epoch, cycle_id, break_id) = self.tray_authority()
+            .unwrap_or((0, core.e.tray_cycle_id, snapshot.break_id));
+        TrayActionContext {
+            source: self.tray_source(),
+            session: self.received.filter(|_| self.active_client()).map(|receipt| receipt.session),
+            epoch,
+            cycle_id,
+            break_id,
+            target: snapshot.into(),
+        }
+    }
+
+    fn tray_snapshot(&self, core: &Core) -> Snapshot {
+        let mut snapshot = if self.active_client() {
+            self.replica.as_ref().map_or_else(|| core.snapshot(), |u| u.snapshot.clone())
+        } else {
+            core.snapshot()
+        };
+        if self.temporary.is_some() && core.offline_break_is_inherited() {
+            snapshot.break_id = self.shown.map(|(id, _)| id);
+        }
+        snapshot
+    }
+
+    fn tray_ready(&self) -> bool {
+        !self.active_client() || self.accepted_tray_replica
+    }
+
+    fn tray_can_close_overlay(&self, context: &TrayActionContext, has_local_overlay: impl FnOnce() -> bool) -> bool {
+        self.tray_ready() && context.target.phase == "break" && match context.break_id {
+            Some(id) => self.dismissed_break != Some(id),
+            None => self.role == "standalone" || self.temporary.is_some(),
+        } && has_local_overlay()
+    }
+
+    fn tray_can_act(&self, network: &lan::LanStatus, session: Option<Uuid>) -> bool {
+        self.tray_ready() && (self.temporary.is_some() || self.role == "standalone"
+            || (self.role == "host" && network.peer.is_none() && self.group.is_some())
+            || (self.connection(network) == "connected" && (!self.active_client()
+                || self.received.is_some_and(|receipt| Some(receipt.session) == session))))
     }
 
     fn live(&self) -> bool {
@@ -624,6 +726,17 @@ impl Runtime {
             && current.host_epoch == incoming.host_epoch
             && current.break_id == incoming.break_id
             && current.revision.abs_diff(incoming.revision) <= STALE.as_secs()
+    }
+
+    fn can_notify_break_peer(&self, session: Uuid, tray_context: Option<&TrayActionContext>) -> bool {
+        if !self.participating || self.temporary.is_some() {
+            return false;
+        }
+        if self.active_client() {
+            return self.received.is_some_and(|receipt| receipt.session == session && receipt.at.elapsed() < STALE)
+                && tray_context.is_none_or(|context| context.session == Some(session));
+        }
+        self.peer.is_some_and(|(receipt, _)| receipt.session == session && receipt.at.elapsed() < MISSED_DEVICE_STATUS)
     }
 
     fn live_peer(&self, expected: bool) -> Option<DeviceStatus> {
@@ -1001,9 +1114,22 @@ impl LanApp {
                     #[cfg(debug_assertions)]
                     super::log_info!("lan state: checkpoint_loaded role=host reason=offline_progress elapsed_ms={since}");
                 } else {
-                    recover_host_authority(
-                        &mut active, &mut authority, engine::now_epoch(), runtime.clock_now(),
-                    );
+                    active.group_zone = Some(authority.time_zone.clone());
+                    active.group_now = Some(runtime.clock_now());
+                    active.e = authority.engine.clone();
+                    let wall_now = engine::now_epoch();
+                    let downtime = wall_now.saturating_sub(authority.saved_at).max(0) as u64;
+                    if let Some(remaining) = authority.pause_remaining {
+                        authority.pause_remaining = active.restore_group_pause(remaining, downtime);
+                    }
+                    active.recover_group_break(downtime);
+                    if active.e.brk.is_none() {
+                        if let Some(id) = authority.break_id.take() {
+                            authority.event("break_interrupted", id);
+                        }
+                    }
+                    authority.engine = active.e.clone();
+                    authority.saved_at = wall_now;
                 }
                 authority.host_epoch = authority
                     .host_epoch
@@ -1131,23 +1257,19 @@ impl LanApp {
         let runtime = self.runtime.lock().unwrap();
         let st = state(app);
         let core = st.core.lock().unwrap();
-        let mut snapshot = if runtime.active_client() {
-            runtime
-                .replica
-                .as_ref()
-                .map_or_else(|| core.snapshot(), |u| u.snapshot.clone())
-        } else {
-            core.snapshot()
-        };
-        if runtime.temporary.is_some() && core.offline_break_is_inherited() {
-            snapshot.break_id = runtime.shown.map(|(id, _)| id);
-        }
-        decorate(
-            &runtime,
-            &mut snapshot,
-            &self.network.status(),
-            &core.settings.language,
-        );
+        let mut snapshot = runtime.tray_snapshot(&core);
+        let network = self.network.status();
+        decorate(&runtime, &mut snapshot, &network, &core.settings.language);
+        let context = runtime.tray_context(&core, &snapshot);
+        let ready = runtime.tray_ready();
+        let can_emergency_exit = runtime.tray_can_close_overlay(&context, || has_local_break_overlay(app));
+        snapshot.tray = Some(TrayView {
+            ready,
+            can_act: runtime.tray_can_act(&network, self.network.session_id()),
+            can_emergency_exit,
+            source: context.source.clone(),
+            context,
+        });
         snapshot
     }
 
@@ -1163,7 +1285,7 @@ impl LanApp {
         json!({"settings": settings, "config_revision": if runtime.temporary.is_some() { None } else { runtime.config_revision() }})
     }
 
-    pub fn get_stats(&self, app: &AppHandle, scope: Option<&str>) -> StatsReport {
+    pub fn get_stats(&self, app: &AppHandle, scope: Option<&str>, tray: bool) -> StatsReport {
         let runtime = self.runtime.lock().unwrap();
         let st = state(app);
         let core = st.core.lock().unwrap();
@@ -1185,13 +1307,29 @@ impl LanApp {
         };
         let shared = scope == Some("shared") || (scope.is_none() && runtime.temporary.is_none()
             && (runtime.active_client() || runtime.group.is_some()));
+        let tray = tray && scope.is_none();
         let report_day = if shared {
             runtime.group.as_ref().map(|g| group_day(&g.time_zone, engine::now_epoch()))
                 .or_else(|| replica_report_day(&runtime.history, runtime.replica.as_ref()))
         } else {
-            None
+            tray.then(crate::stats::today_key)
         };
-        StatsReport { stats, report_day }
+        let (source, work_mins) = if !tray {
+            (None, None)
+        } else if runtime.active_client() {
+            let history = &runtime.history;
+            let source = (history.group_id == runtime.group_id && runtime.tray_ready())
+                .then(|| runtime.tray_epoch_source(history.host_epoch));
+            (source, history.work_mins.or(Some(core.settings.work_mins)))
+        } else {
+            (Some(runtime.tray_source()), Some(core.settings.work_mins))
+        };
+        StatsReport {
+            stats,
+            report_day,
+            source,
+            work_mins,
+        }
     }
 
     pub fn save_stats(&self, app: &AppHandle) {
@@ -1452,6 +1590,7 @@ impl LanApp {
             runtime.peer_sound = false;
         }
         runtime.temporary = target;
+        runtime.tray_source = Uuid::new_v4();
         runtime.error = checkpoint_error;
         runtime.shown = keep_overlay;
         runtime.observed_active.clear();
@@ -1510,12 +1649,18 @@ impl LanApp {
         Ok(())
     }
 
-    pub fn emergency_exit(&self, app: &AppHandle, break_id: Option<u64>) -> Result<(), String> {
-        self.break_window_action(app, break_id, lan::BreakScreenAction::CloseOverlay)
+    pub fn emergency_exit(
+        &self,
+        app: &AppHandle,
+        break_id: Option<u64>,
+        tray_context: Option<&TrayActionContext>,
+    ) -> Result<EmergencyExitReceipt, String> {
+        self.break_window_action(app, break_id, lan::BreakScreenAction::CloseOverlay, tray_context)
     }
 
     pub fn lock_break_screens(&self, app: &AppHandle, break_id: Option<u64>) -> Result<(), String> {
-        self.break_window_action(app, break_id, lan::BreakScreenAction::LockScreen)
+        self.break_window_action(app, break_id, lan::BreakScreenAction::LockScreen, None)
+            .map(|_| ())
     }
 
     fn break_window_action(
@@ -1523,11 +1668,24 @@ impl LanApp {
         app: &AppHandle,
         break_id: Option<u64>,
         action: lan::BreakScreenAction,
-    ) -> Result<(), String> {
+        tray_context: Option<&TrayActionContext>,
+    ) -> Result<EmergencyExitReceipt, String> {
         let _presentation = self.presentation.lock().unwrap();
         let session = self.network.session_id();
         let mut runtime = self.runtime.lock().unwrap();
         let mut to_peer = None;
+        let peer_unconfirmed = break_id.is_some() && runtime.role != "standalone";
+        if let Some(context) = tray_context {
+            let st = state(app);
+            let core = st.core.lock().unwrap();
+            let snapshot = runtime.tray_snapshot(&core);
+            let current = runtime.tray_context(&core, &snapshot);
+            if break_id != context.break_id || !current.matches_break(context)
+                || !runtime.tray_can_close_overlay(&current, || has_local_break_overlay(app))
+            {
+                return Err("State updated".into());
+            }
+        }
         if runtime.role == "standalone" || runtime.temporary.is_some() {
             let st = state(app);
             let core = st.core.lock().unwrap();
@@ -1560,8 +1718,7 @@ impl LanApp {
             // The UI stays usable when offline. An unconfirmed/stale local break
             // can be dismissed, but it cannot request any remote side effect.
             if break_id == actual
-                && runtime.participating
-                && (!runtime.active_client() || runtime.live())
+                && session.is_some_and(|session| runtime.can_notify_break_peer(session, tray_context))
                 && !runtime.host_gap(&self.network.status(), Instant::now())
             {
                 to_peer = session.zip(current);
@@ -1576,7 +1733,12 @@ impl LanApp {
             Ok(())
         };
         Self::apply_screen_control(app, action);
-        delivery
+        if tray_context.is_some() && action == lan::BreakScreenAction::CloseOverlay {
+            // Local closure is complete even when the peer transport failed.
+            // A queued peer command cannot confirm that its overlay closed.
+            return Ok(EmergencyExitReceipt { peer_unconfirmed });
+        }
+        delivery.map(|_| EmergencyExitReceipt { peer_unconfirmed })
     }
 
     fn apply_screen_control(app: &AppHandle, action: lan::BreakScreenAction) {
@@ -1661,36 +1823,74 @@ impl LanApp {
         break_id: Option<u64>,
         occurrence_id: Option<u64>,
         wait: bool,
-    ) -> Option<Result<(), String>> {
+        tray_context: Option<&TrayActionContext>,
+    ) -> Option<Result<Option<TrayActionContext>, String>> {
         if !super::is_timer_action(name) {
             return None;
         }
+        let extending = name == "extend_break_countdown";
         let presentation = self.presentation.lock().unwrap();
         let mut runtime = self.runtime.lock().unwrap();
-        if runtime.role == "standalone" {
-            if break_id.is_some() || occurrence_id.is_some() {
+        let st = state(app);
+        let mut core = st.core.lock().unwrap();
+        let tray_session = if let Some(context) = tray_context {
+            if runtime.tray_context(&core, &runtime.tray_snapshot(&core)) != *context {
                 return Some(Err("State updated".into()));
             }
-            return None;
-        }
-        if runtime.temporary.is_some() {
-            let st = state(app);
-            let mut core = st.core.lock().unwrap();
-            if !runtime.accepts_offline_action(&core, break_id, occurrence_id) {
+            if !runtime.tray_can_act(&self.network.status(), self.network.session_id()) {
+                return Some(Err("The host is unavailable".into()));
+            }
+            context.session
+        } else {
+            None
+        };
+        let standalone = runtime.role == "standalone";
+        if standalone || runtime.temporary.is_some() {
+            if standalone && (break_id.is_some() || occurrence_id.is_some()) {
                 return Some(Err("State updated".into()));
+            }
+            if standalone && tray_context.is_none() && !extending {
+                return None;
+            }
+            if !standalone && !runtime.accepts_offline_action(&core, break_id, occurrence_id) {
+                return Some(Err("State updated".into()));
+            }
+            let validation = if tray_context.is_some() {
+                validate_tray_action(&core, name, arg)
+            } else if extending {
+                validate_extend(&core, arg)
+            } else {
+                Ok(())
+            };
+            if let Err(error) = validation {
+                return Some(Err(error.into()));
             }
             let inherited = core.offline_break_is_inherited();
+            let before = extending.then(|| core.e.clone());
             let effects = super::timer_action_on(&mut core, name, arg);
+            if let Some(before) = before {
+                let saved = if standalone {
+                    core.saved_state().try_save(&st.paths.state).map_err(|error| error.to_string())
+                } else {
+                    self.save_client(&runtime, &core, runtime.temporary)
+                };
+                if let Err(error) = saved {
+                    core.e = before;
+                    return Some(Err(format!("Cannot save timer state: {error}")));
+                }
+            }
             if inherited && !core.offline_break_is_inherited() {
                 #[cfg(debug_assertions)]
                 runtime.finish_overlay_log("local_end");
                 runtime.dismissed_break = runtime.shown.take().map(|(id, _)| id);
             }
+            let receipt = tray_context.map(|_| runtime.tray_context(&core, &runtime.tray_snapshot(&core)));
             drop(core);
             drop(runtime);
             apply(app, effects);
-            return Some(Ok(()));
+            return Some(Ok(receipt));
         }
+        drop(core);
         drop(presentation);
         if runtime.host_gap(&self.network.status(), Instant::now()) {
             return Some(Err("The host is unavailable".into()));
@@ -1710,19 +1910,31 @@ impl LanApp {
             arg,
             break_id: break_id.or(observed_break),
             occurrence_id,
+            tray_target: tray_context.map(|context| context.target.clone()),
         };
-        if runtime.group.is_some() {
-            drop(runtime);
-            return Some(self.handle_action(app, request).error.map_or(Ok(()), Err));
-        }
-        let result = self.send_request(
-            runtime,
-            "ACTION_REQUEST",
-            &request.request_id,
-            &request,
-            wait,
-        );
-        Some(result)
+        let result = if runtime.group.is_some() {
+            let reply = self.handle_action(app, runtime, request, None);
+            reply.error.map_or(Ok(reply.tray_receipt), Err)
+        } else {
+            self.send_request(runtime, "ACTION_REQUEST", &request.request_id, &request, wait, tray_session)
+        };
+        Some(result.and_then(|receipt| {
+            let Some(original) = tray_context else { return Ok(None) };
+            if self.runtime.lock().unwrap().tray_source() != original.source {
+                return Err("State updated".into());
+            }
+            Ok(Some(match receipt {
+                Some(confirmed) => TrayActionContext {
+                    source: original.source.clone(),
+                    session: original.session,
+                    epoch: confirmed.epoch,
+                    cycle_id: confirmed.cycle_id,
+                    break_id: confirmed.break_id,
+                    target: confirmed.target,
+                },
+                None => original.clone(),
+            }))
+        }))
     }
 
     fn send_request(
@@ -1732,7 +1944,8 @@ impl LanApp {
         id: &str,
         request: &impl Serialize,
         wait: bool,
-    ) -> Result<(), String> {
+        session: Option<Uuid>,
+    ) -> Result<Option<TrayActionReceipt>, String> {
         let receiver = if wait {
             let (sender, receiver) = mpsc::sync_channel(1);
             runtime.pending.insert(id.into(), sender);
@@ -1740,29 +1953,52 @@ impl LanApp {
         } else {
             None
         };
-        drop(runtime);
-        let sent = serde_json::to_value(request)
-            .map_err(|e| e.to_string())
-            .and_then(|p| self.network.send(kind, p));
-        let result = sent.and_then(|_| match receiver {
-            None => Ok(()),
-            Some(r) => r
-                .recv_timeout(Duration::from_secs(3))
-                .map_err(|_| "Host confirmation timed out".to_string())?
-                .error
-                .map_or(Ok(()), Err),
+        let sent = if let Some(session) = session {
+            // Keep the action in its original authority until it is queued on
+            // the same authenticated connection that supplied the tray state.
+            let sent = serde_json::to_value(request).map_err(|e| e.to_string())
+                .and_then(|p| self.network.send_for_session(session, kind, p));
+            drop(runtime);
+            sent
+        } else {
+            drop(runtime);
+            serde_json::to_value(request).map_err(|e| e.to_string())
+                .and_then(|p| self.network.send(kind, p))
+        };
+        let result = sent.and_then(|_| {
+            let Some(receiver) = receiver else { return Ok(None) };
+            let reply = receiver.recv_timeout(Duration::from_secs(3)).map_err(|error| {
+                if session.is_some() && error == mpsc::RecvTimeoutError::Disconnected {
+                    "State updated".to_string()
+                } else {
+                    "Host confirmation timed out".to_string()
+                }
+            })?;
+            if session.is_some() && self.network.session_id() != session {
+                return Err("State updated".into());
+            }
+            reply.error.map_or(Ok(reply.tray_receipt), Err)
         });
         self.runtime.lock().unwrap().pending.remove(id);
         result
     }
 
-    fn handle_action(&self, app: &AppHandle, request: ActionRequest) -> ActionResult {
-        let mut runtime = self.runtime.lock().unwrap();
+    fn handle_action(
+        &self,
+        app: &AppHandle,
+        mut runtime: std::sync::MutexGuard<'_, Runtime>,
+        request: ActionRequest,
+        peer: Option<SnapshotReceipt>,
+    ) -> ActionResult {
         let result = |error| ActionResult {
             request_id: request.request_id.clone(),
             error,
+            tray_receipt: None,
         };
-        if runtime.temporary.is_some() || runtime.host_gap(&self.network.status(), Instant::now()) {
+        if runtime.role != "host" || runtime.temporary.is_some()
+            || runtime.host_gap(&self.network.status(), Instant::now())
+            || peer.is_some_and(|r| Some(r.session) != self.network.session_id() || r.at.elapsed() >= STALE)
+        {
             return result(Some("The host is unavailable".into()));
         }
         let Some(mut group) = runtime.group.take() else {
@@ -1796,12 +2032,9 @@ impl LanApp {
         } else {
             super::timer_action_on(&mut core, &request.name, request.arg)
         };
-        let reply = result(None);
-        group.actions.push_back(reply.clone());
-        if group.actions.len() > 512 {
-            group.actions.pop_front();
-        }
-        let saved = self.advance(&mut runtime, &mut group, &mut core, &mut effects, true);
+        let mut reply = result(None);
+        let action = Some((&mut reply, request.tray_target.is_some()));
+        let saved = self.advance(&mut runtime, &mut group, &mut core, &mut effects, action);
         if saved.is_err() {
             core.e = before.engine.clone();
             core.stats = before.stats.clone();
@@ -1975,6 +2208,7 @@ impl LanApp {
         let result = |error| ActionResult {
             request_id: update.request_id.clone(),
             error,
+            tray_receipt: None,
         };
         let applied = (|| {
             let mut runtime = self.runtime.lock().unwrap();
@@ -2136,14 +2370,14 @@ impl LanApp {
                     group_id: update.group_id.clone(), host_epoch: update.host_epoch,
                     request_id: runtime.request_id(), chunk,
                 };
-                self.send_request(runtime, "ASSET_UPLOAD", &upload.request_id, &upload, true)?;
+                self.send_request(runtime, "ASSET_UPLOAD", &upload.request_id, &upload, true, None)?;
             }
         }
         let runtime = self.runtime.lock().unwrap();
         if self.network.session_id() != Some(session) || runtime.config_epoch() != Some(update.host_epoch) {
             return Err("LAN session changed".into());
         }
-        self.send_request(runtime, "CONFIG_UPDATE", &update.request_id, update, true)
+        self.send_request(runtime, "CONFIG_UPDATE", &update.request_id, update, true, None).map(|_| ())
     }
 
     fn accept_config_snapshot(
@@ -2353,7 +2587,7 @@ impl LanApp {
         if incomplete {
             core.stats.on_date(interval_day).incomplete_secs += 1;
         }
-        let saved = self.advance(&mut runtime, &mut group, &mut core, &mut effects, false);
+        let saved = self.advance(&mut runtime, &mut group, &mut core, &mut effects, None);
         if saved.is_err() {
             core.e = before.engine.clone();
             core.stats = before.stats.clone();
@@ -2365,7 +2599,8 @@ impl LanApp {
         drop(core);
         drop(runtime);
         if saved.is_ok() {
-            self.publish(app, false);
+            let stats_changed = effects.iter().any(|effect| matches!(effect, Effect::SaveStats));
+            self.publish(app, stats_changed);
             self.present(app, effects);
         }
         true
@@ -2377,14 +2612,14 @@ impl LanApp {
         group: &mut Authority,
         core: &mut Core,
         effects: &mut Vec<Effect>,
-        action: bool,
+        action: Option<(&mut ActionResult, bool)>,
     ) -> Result<(), String> {
         let next = |g: &mut Authority| {
             g.occurrence_seq += 1;
             g.occurrence_seq
         };
         let prebreak_changed = group.update_prebreak(effects);
-        let mut changed = action || prebreak_changed
+        let mut changed = action.is_some() || prebreak_changed
             || group.engine.planned_clock_skips != core.e.planned_clock_skips;
         let now = engine::now_epoch();
         let today = crate::stats::group_time_at(&group.time_zone, now)
@@ -2453,9 +2688,22 @@ impl LanApp {
         if group.engine.work_secs > core.e.work_secs
             || group.engine.short_count != core.e.short_count
             || group.break_id.is_some() != group.engine.brk.is_some()
+            || group.engine.tray_cycle_id != core.e.tray_cycle_id
         {
             group.cycle_id += 1;
             changed = true;
+        }
+        if let Some((reply, include_context)) = action {
+            reply.tray_receipt = include_context.then(|| TrayActionReceipt {
+                epoch: group.host_epoch,
+                cycle_id: group.cycle_id,
+                break_id: group.break_id,
+                target: (&core.snapshot()).into(),
+            });
+            group.actions.push_back(reply.clone());
+            if group.actions.len() > 512 {
+                group.actions.pop_front();
+            }
         }
         group.revision += 1;
         group.engine = core.e.clone();
@@ -2524,6 +2772,7 @@ impl LanApp {
                     revision: g.revision,
                     time_zone: g.time_zone.clone(),
                     report_day: Some(group_day(&g.time_zone, update.server_time_ms.div_euclid(1000))),
+                    work_mins: Some(core.settings.work_mins),
                     stats: g.stats.clone()
                 }),
             ))
@@ -2662,6 +2911,7 @@ impl LanApp {
         ActionResult {
             request_id: upload.request_id,
             error: result.err(),
+            tray_receipt: None,
         }
     }
 
@@ -2685,8 +2935,9 @@ impl LanApp {
             }
             ("host", "ACTION_REQUEST") => {
                 if let Ok(request) = serde_json::from_value(payload) {
-                    let result = self.handle_action(app, request);
-                    let _ = self.network.send("ACTION_RESULT", json!(result));
+                    let runtime = self.runtime.lock().unwrap();
+                    let result = self.handle_action(app, runtime, request, Some(receipt));
+                    let _ = self.network.send_for_session(receipt.session, "ACTION_RESULT", json!(result));
                 }
             }
             ("host", "CONFIG_UPDATE") => {
@@ -2775,7 +3026,13 @@ impl LanApp {
                         &self.group_path(&history.group_id, "history-v1.json"),
                         &history,
                     );
+                    let tray_source = (runtime.active_client() && runtime.group_id == history.group_id)
+                        .then(|| runtime.tray_epoch_source(history.host_epoch));
                     runtime.history = history;
+                    drop(runtime);
+                    if let Some(source) = tray_source {
+                        let _ = app.emit_to("popover", "tray-stats-changed", source);
+                    }
                 }
             }
             ("client", "STATE_EVENT") => {
@@ -2831,6 +3088,7 @@ impl LanApp {
                     }
                     runtime.last_snapshot = receipt.at;
                     runtime.received = Some(receipt);
+                    runtime.accepted_tray_replica = true;
                     runtime.one_way_delay = self.network.estimated_rtt().unwrap_or_default().min(STALE) / 2;
                     runtime.incomplete = update.incomplete;
                     let active = runtime.temporary.is_none();
@@ -3108,30 +3366,6 @@ fn group_day(zone: &str, utc_seconds: i64) -> String {
     crate::stats::group_time_at(zone, utc_seconds).format("%Y-%m-%d").to_string()
 }
 
-fn recover_host_authority(core: &mut Core, authority: &mut Authority, wall_now: i64, group_now: i64) {
-    core.group_zone = Some(authority.time_zone.clone());
-    core.group_now = Some(group_now);
-    core.e = authority.engine.clone();
-    let downtime = wall_now.saturating_sub(authority.saved_at).max(0) as u64;
-    if let Some(remaining) = authority.pause_remaining {
-        let remaining = remaining.saturating_sub(downtime).min(i64::MAX as u64);
-        authority.pause_remaining = (remaining > 0).then_some(remaining);
-        if remaining == 0 {
-            core.resume();
-        } else {
-            core.e.pause = Some(Some(group_now.saturating_add(remaining as i64)));
-        }
-    }
-    core.recover_group_break(downtime);
-    if core.e.brk.is_none() {
-        if let Some(id) = authority.break_id.take() {
-            authority.event("break_interrupted", id);
-        }
-    }
-    authority.engine = core.e.clone();
-    authority.saved_at = wall_now;
-}
-
 fn replica_report_day(history: &History, replica: Option<&Update>) -> Option<String> {
     if let Some(snapshot) = replica.filter(|s| {
         s.group_id == history.group_id && !history.time_zone.is_empty()
@@ -3149,6 +3383,11 @@ fn localize_break_message(snapshot: &mut Snapshot, settings: &Settings) {
         b.message = settings.messages.iter().find(|m| !m.trim().is_empty()).cloned()
             .unwrap_or_else(|| "Rest your eyes for a moment.".into());
     }
+}
+
+fn has_local_break_overlay(app: &AppHandle) -> bool {
+    state(app).break_wins.lock().unwrap().list.iter()
+        .any(|(label, _, _)| app.get_webview_window(label).is_some())
 }
 
 fn decorate(runtime: &Runtime, snapshot: &mut Snapshot, network: &lan::LanStatus, language: &str) {
@@ -3199,6 +3438,7 @@ fn project_countdown(snapshot: &mut Snapshot, seconds: u64, server_ms: i64, lang
                 f.secs_left = f.secs_left.saturating_sub(step);
             }
             snapshot.label = if snapshot.next_break_in == 0 {
+                snapshot.can_extend_break = Some(false);
                 i18n::tr(lang, "Break starting soon", &[])
             } else {
                 label(if snapshot.next_is_long { "Next long break in {t}" } else { "Next break in {t}" },
@@ -3218,8 +3458,11 @@ fn project_countdown(snapshot: &mut Snapshot, seconds: u64, server_ms: i64, lang
         }
         "paused" => {
             if let Some(until) = snapshot.paused_until.filter(|t| *t >= 0) {
-                let left = until.saturating_sub(server_ms.div_euclid(1000)).max(0) as u64;
-                snapshot.label = label("Paused — resumes in {t}", left.saturating_sub(seconds));
+                let left = snapshot.paused_remaining_secs.unwrap_or_else(|| {
+                    until.saturating_sub(server_ms.div_euclid(1000)).max(0) as u64
+                }).saturating_sub(seconds);
+                snapshot.paused_remaining_secs = Some(left);
+                snapshot.label = label("Paused — resumes in {t}", left);
             }
         }
         _ => {}
@@ -3228,6 +3471,34 @@ fn project_countdown(snapshot: &mut Snapshot, seconds: u64, server_ms: i64, lang
 
 fn can_overlay(device: DeviceStatus) -> bool {
     device.can_present() && !device.protection.is_some_and(Protection::suppress_overlay)
+}
+
+fn validate_extend(core: &Core, minutes: Option<i64>) -> Result<(), &'static str> {
+    if !matches!(minutes, Some(1 | 5 | 15)) {
+        return Err("Invalid timer action");
+    }
+    if !core.can_extend_break() {
+        return Err("The next break cannot be postponed now");
+    }
+    Ok(())
+}
+
+fn validate_tray_action(core: &Core, name: &str, arg: Option<i64>) -> Result<(), &'static str> {
+    match name {
+        "extend_break_countdown" => return validate_extend(core, arg),
+        "pause" if matches!(arg, None | Some(30 | 60 | 120)) => {}
+        "take_break" | "skip" | "resume" | "pause_tomorrow" | "toggle_focus" if arg.is_none() => {}
+        _ => return Err("Invalid timer action"),
+    }
+    match name {
+        "take_break" | "skip" | "pause" | "pause_tomorrow" | "resume" if core.e.brk.is_some() => {
+            Err("A break is already running")
+        }
+        "skip" if core.settings.skip_difficulty == "hardcore" => Err("This break cannot be skipped yet"),
+        "pause" | "pause_tomorrow" if core.e.pause.is_some() => Err("State updated"),
+        "resume" if core.e.pause.is_none() => Err("State updated"),
+        _ => Ok(()),
+    }
 }
 
 fn validate_action(
@@ -3245,7 +3516,22 @@ fn validate_action(
     if request.host_epoch != group.host_epoch {
         return Err("State updated");
     }
+    if request.tray_target.is_some() || request.name == "extend_break_countdown" {
+        if request.cycle_id != group.cycle_id || request.break_id != group.break_id {
+            return Err("State updated");
+        }
+        if let Some(target) = &request.tray_target {
+            let actual = TrayActionTarget::from(&core.snapshot());
+            if target.phase != actual.phase
+                || (target.next_kind.is_some() && target.next_kind != actual.next_kind)
+            {
+                return Err("State updated");
+            }
+            return validate_tray_action(core, &request.name, request.arg);
+        }
+    }
     match request.name.as_str() {
+        "extend_break_countdown" => validate_extend(core, request.arg)?,
         "reminder_done" | "reminder_dismiss" => {
             if !group
                 .occurrences
@@ -3804,11 +4090,231 @@ mod tests {
             occurrence_id: None,
             name: "skip".into(),
             arg: None,
+            tray_target: None,
         };
         assert_eq!(
             validate_action(&group, &core, &request),
             Err("State updated")
         );
+    }
+
+    #[test]
+    fn tray_extension_checks_target_and_preserves_legacy_action_receipts() {
+        let settings = Settings::default();
+        let mut core = Core::new(settings.clone(), Stats::default());
+        let group = new_authority("test".into(), &settings);
+        let mut request = ActionRequest {
+            request_id: "extend".into(),
+            host_epoch: group.host_epoch,
+            cycle_id: group.cycle_id,
+            break_id: None,
+            occurrence_id: None,
+            name: "extend_break_countdown".into(),
+            arg: Some(5),
+            tray_target: Some((&core.snapshot()).into()),
+        };
+        assert_eq!(validate_action(&group, &core, &request), Ok(()));
+        request.cycle_id += 1;
+        assert_eq!(validate_action(&group, &core, &request), Err("State updated"));
+        request.cycle_id -= 1;
+        request.arg = Some(10);
+        assert_eq!(validate_action(&group, &core, &request), Err("Invalid timer action"));
+        request.arg = Some(5);
+        core.pause(Some(30));
+        assert_eq!(validate_action(&group, &core, &request), Err("State updated"));
+        request.tray_target = Some((&core.snapshot()).into());
+        assert_eq!(validate_action(&group, &core, &request), Err("The next break cannot be postponed now"));
+
+        let legacy_request: ActionRequest = serde_json::from_value(json!({
+            "request_id": "legacy", "host_epoch": group.host_epoch, "cycle_id": 0,
+            "name": "toggle_focus"
+        })).unwrap();
+        assert_eq!(validate_action(&group, &core, &legacy_request), Ok(()));
+        let legacy_reply: ActionResult = serde_json::from_value(json!({
+            "request_id": "legacy", "error": null
+        })).unwrap();
+        assert!(legacy_reply.tray_receipt.is_none());
+    }
+
+    #[test]
+    fn tray_controls_reject_unavailable_actions_in_local_and_shared_state() {
+        let settings = Settings::default();
+        let mut core = Core::new(settings.clone(), Stats::default());
+        let check = |core: &Core, name: &str, arg, expected| {
+            let mut group = new_authority("test".into(), &settings);
+            group.break_id = core.e.brk.as_ref().map(|_| 36);
+            let request = ActionRequest {
+                request_id: "tray-control".into(),
+                host_epoch: group.host_epoch,
+                cycle_id: group.cycle_id,
+                break_id: group.break_id,
+                occurrence_id: None,
+                name: name.into(),
+                arg,
+                tray_target: Some((&core.snapshot()).into()),
+            };
+            assert_eq!(validate_tray_action(core, name, arg), expected);
+            assert_eq!(validate_action(&group, core, &request), expected);
+        };
+
+        for duration in [Some(30), Some(60), Some(120), None] {
+            check(&core, "pause", duration, Ok(()));
+        }
+        check(&core, "pause_tomorrow", None, Ok(()));
+        check(&core, "pause", Some(5), Err("Invalid timer action"));
+        check(&core, "reset_timer", None, Err("Invalid timer action"));
+        check(&core, "resume", None, Err("State updated"));
+        check(&core, "skip", None, Ok(()));
+        core.settings.skip_difficulty = "hardcore".into();
+        check(&core, "skip", None, Err("This break cannot be skipped yet"));
+
+        core.pause(Some(30));
+        check(&core, "resume", None, Ok(()));
+        check(&core, "pause_tomorrow", None, Err("State updated"));
+        core.resume();
+        core.take_break_now(None);
+        for action in ["take_break", "skip", "pause", "pause_tomorrow", "resume"] {
+            check(&core, action, None, Err("A break is already running"));
+        }
+        check(&core, "toggle_focus", None, Ok(()));
+    }
+
+    #[test]
+    fn tray_request_context_expires_when_the_client_session_is_replaced() {
+        let mut runtime = Runtime::new();
+        let core = Core::new(Settings::default(), Stats::default());
+        runtime.role = "client".into();
+        let snapshot = core.snapshot();
+        runtime.received = Some(SnapshotReceipt { session: Uuid::new_v4(), at: Instant::now() });
+        let old = runtime.tray_context(&core, &snapshot);
+        runtime.received = None;
+        assert_ne!(runtime.tray_context(&core, &snapshot), old);
+        runtime.received = Some(SnapshotReceipt { session: Uuid::new_v4(), at: Instant::now() });
+        let current = runtime.tray_context(&core, &snapshot);
+        assert_ne!(current, old);
+        assert_eq!(current.source, old.source);
+        assert_eq!(current.target, old.target);
+    }
+
+    #[test]
+    fn tray_emergency_exit_requires_a_local_overlay() {
+        let mut core = Core::new(Settings::default(), Stats::default());
+        core.take_break_now(None);
+        let mut runtime = Runtime::new();
+        let local = runtime.tray_context(&core, &core.snapshot());
+        assert!(runtime.tray_can_close_overlay(&local, || true));
+        assert!(!runtime.tray_can_close_overlay(&local, || false));
+
+        runtime.role = "client".into();
+        runtime.accepted_tray_replica = true;
+        let mut replica = replica_from(&core);
+        replica.snapshot.break_id = Some(36);
+        runtime.replica = Some(replica);
+        let shared = runtime.tray_context(&core, &runtime.tray_snapshot(&core));
+        assert!(runtime.tray_can_close_overlay(&shared, || true));
+        assert!(!runtime.tray_can_close_overlay(&shared, || false));
+        runtime.dismissed_break = shared.break_id;
+        assert!(!runtime.tray_can_close_overlay(&shared, || true));
+
+        runtime.temporary = Some(OfflineMode::Disconnected);
+        assert!(runtime.tray_can_close_overlay(&local, || true));
+        assert!(!runtime.tray_can_close_overlay(&local, || false));
+    }
+
+    #[test]
+    fn tray_emergency_exit_keeps_the_local_break_target_and_only_notifies_the_observed_session() {
+        let mut runtime = Runtime::new();
+        runtime.role = "client".into();
+        let mut core = Core::new(Settings::default(), Stats::default());
+        core.take_break_now(None);
+        let mut replica = replica_from(&core);
+        replica.snapshot.break_id = Some(36);
+        runtime.replica = Some(replica);
+
+        let first = SnapshotReceipt { session: Uuid::new_v4(), at: Instant::now() };
+        let replacement = SnapshotReceipt { session: Uuid::new_v4(), at: Instant::now() };
+        runtime.received = Some(first);
+        let snapshot = runtime.tray_snapshot(&core);
+        let old = runtime.tray_context(&core, &snapshot);
+        assert!(runtime.can_notify_break_peer(first.session, Some(&old)));
+        assert!(!runtime.can_notify_break_peer(replacement.session, Some(&old)));
+
+        runtime.received = None;
+        assert!(runtime.tray_context(&core, &snapshot).matches_break(&old));
+        assert!(!runtime.can_notify_break_peer(first.session, Some(&old)));
+
+        runtime.received = Some(replacement);
+        let current = runtime.tray_context(&core, &snapshot);
+        assert!(current.matches_break(&old));
+        assert!(!runtime.can_notify_break_peer(replacement.session, Some(&old)));
+        assert!(runtime.can_notify_break_peer(replacement.session, Some(&current)));
+        let mut next = current.clone();
+        next.break_id = Some(37);
+        assert!(!next.matches_break(&old));
+        next = current.clone();
+        next.source = Uuid::new_v4().to_string();
+        assert!(!next.matches_break(&old));
+
+        runtime.role = "host".into();
+        runtime.peer = Some((first, DeviceStatus::default()));
+        assert!(runtime.can_notify_break_peer(first.session, None));
+        assert!(!runtime.can_notify_break_peer(replacement.session, None));
+        runtime.peer = Some((replacement, DeviceStatus::default()));
+        assert!(!runtime.can_notify_break_peer(first.session, None));
+        assert!(runtime.can_notify_break_peer(replacement.session, None));
+    }
+
+    #[test]
+    fn tray_source_and_ready_separate_cached_replica_and_local_authority() {
+        let mut runtime = Runtime::new();
+        let core = Core::new(Settings::default(), Stats::default());
+        runtime.role = "client".into();
+        runtime.replica = Some(replica_from(&core));
+        assert!(!runtime.tray_ready());
+        runtime.accepted_tray_replica = true;
+        let shared = runtime.tray_source();
+        assert_eq!(runtime.tray_context(&core, &runtime.tray_snapshot(&core)).source, shared);
+        assert_ne!(runtime.tray_epoch_source(1), shared);
+        runtime.temporary = Some(OfflineMode::Disconnected);
+        runtime.tray_source = Uuid::new_v4();
+        assert!(runtime.tray_ready());
+        let offline = runtime.tray_source();
+        assert_ne!(offline, shared);
+        runtime.temporary = None;
+        runtime.tray_source = Uuid::new_v4();
+        assert_ne!(runtime.tray_source(), shared);
+        assert_ne!(runtime.tray_source(), offline);
+    }
+
+    #[test]
+    fn tray_pause_projection_can_reach_zero_without_resuming_work() {
+        let mut core = Core::new(Settings::default(), Stats::default());
+        core.pause(Some(30));
+        let mut snapshot = core.snapshot();
+        let original_work = snapshot.next_break_in;
+        project_countdown(&mut snapshot, 1_800, 0, "en");
+        assert_eq!(snapshot.paused_remaining_secs, Some(0));
+        assert_eq!(snapshot.pause_total_secs, Some(1_800));
+        assert_eq!(snapshot.phase, "paused");
+        assert_eq!(snapshot.next_break_in, original_work);
+        assert_eq!(snapshot.can_extend_break, Some(false));
+    }
+
+    #[test]
+    fn tray_work_projection_disables_extensions_when_due_without_starting_a_break() {
+        let mut core = Core::new(Settings::default(), Stats::default());
+        core.e.work_secs = core.interval_secs() - 2;
+        let mut snapshot = core.snapshot();
+        assert_eq!(snapshot.can_extend_break, Some(true));
+        project_countdown(&mut snapshot, 1, 0, "en");
+        assert_eq!(snapshot.next_break_in, 1);
+        assert_eq!(snapshot.can_extend_break, Some(true));
+        project_countdown(&mut snapshot, 1, 0, "en");
+        assert_eq!(snapshot.next_break_in, 0);
+        assert_eq!(snapshot.can_extend_break, Some(false));
+        assert_eq!(snapshot.phase, "working");
+        assert!(snapshot.brk.is_none());
+        assert_eq!(core.snapshot().next_break_in, 2);
     }
 
     #[test]
@@ -3885,34 +4391,6 @@ mod tests {
             serde_json::from_slice(&serde_json::to_vec(&group).unwrap()).unwrap();
         assert_eq!(restored.engine.pause, Some(None));
         assert_eq!(restored.engine.focus.unwrap().work_mins, Some(25));
-    }
-
-    #[test]
-    fn timed_group_pause_is_not_extended_by_repeated_host_restarts() {
-        let settings = Settings::default();
-        let mut core = Core::new(settings.clone(), Stats::default());
-        core.group_now = Some(100);
-        core.pause(Some(30));
-        core.e.work_secs = 222;
-        let mut authority = new_authority("test".into(), &settings);
-        authority.saved_at = 1_000;
-        authority.engine = core.e;
-        authority.pause_remaining = Some(1_800);
-
-        for (wall_now, group_now, remaining) in [
-            (1_150, 200, Some(1_650)),
-            (2_750, 270, Some(50)),
-            (2_800, 300, None),
-        ] {
-            let mut recovered = Core::new(settings.clone(), Stats::default());
-            recover_host_authority(&mut recovered, &mut authority, wall_now, group_now);
-            assert_eq!(recovered.e.pause, remaining.map(|left| Some(group_now + left)));
-            assert_eq!(authority.saved_at, wall_now);
-            assert_eq!(authority.pause_remaining, remaining.map(|left| left as u64));
-            assert_eq!(authority.engine.work_secs, 222);
-
-            authority = serde_json::from_slice(&serde_json::to_vec(&authority).unwrap()).unwrap();
-        }
     }
 
     #[test]

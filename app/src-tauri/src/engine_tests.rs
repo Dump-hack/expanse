@@ -188,7 +188,7 @@ fn offline_takeover_preserves_both_schedules_and_local_statistics() {
     host.e.short_count = 2;
     host.e.snooze_secs = 30;
     host.e.prebreak_shown = true;
-    host.e.focus = Some(FocusSession { cycle: 2, work_elapsed: 80, work_mins: Some(2) });
+    host.e.focus = Some(FocusSession { cycle: 2, work_elapsed: 80, work_mins: Some(2), ..FocusSession::default() });
     host.e.reminder_elapsed.insert("drink".into(), 37);
     host.e.planned_fired.insert(format!("lunch@{}", host.date_key(now_epoch())));
     let cadence = serde_json::from_value::<OfflineCadence>(serde_json::to_value(host.offline_cadence()).unwrap()).unwrap();
@@ -306,7 +306,7 @@ fn host_rejoin_keeps_offline_progress_with_only_shared_stats() {
     offline.e.short_count = 2;
     offline.e.snooze_secs = 60;
     offline.e.pause = Some(Some(now_epoch() + 25));
-    offline.e.focus = Some(FocusSession { cycle: 1, work_elapsed: 18, work_mins: None });
+    offline.e.focus = Some(FocusSession { cycle: 1, work_elapsed: 18, ..FocusSession::default() });
     offline.stats.today().screen_secs = 10;
     let mut shared = Stats::default();
     shared.today().screen_secs = 80;
@@ -1395,6 +1395,104 @@ fn skipping_a_break_still_pulses_the_end() {
 }
 
 #[test]
+fn tray_extension_accumulates_preserves_work_and_resets_after_real_break() {
+    let mut c = core(test_settings());
+    c.e.work_secs = 3;
+    for (minutes, remaining) in [(1, 117), (5, 417), (15, 1_317)] {
+        c.extend_break_countdown(minutes);
+        let snapshot = c.snapshot();
+        assert_eq!(snapshot.next_break_in, remaining);
+        assert_eq!(snapshot.countdown_total_secs, Some(remaining as u64));
+        assert_eq!(snapshot.work_secs, 3);
+        assert_eq!(snapshot.next_break_kind.as_deref(), Some("short"));
+    }
+    assert_eq!(starts(&tick_n(&mut c, 1_316, 0)), 0);
+    assert_eq!(starts(&tick_n(&mut c, 1, 0)), 1);
+    assert_eq!(ends(&tick_n(&mut c, 20, 0)), 1);
+    assert_eq!(c.snapshot().countdown_total_secs, Some(60));
+}
+
+#[test]
+fn tray_extension_preserves_focus_choice_and_minimum_eye_delay() {
+    let mut s = test_settings();
+    s.focus.merge_window_mins = 1;
+    let mut c = core(s);
+    c.start_focus_for(Some(1));
+    c.e.work_secs = 20;
+    c.e.focus.as_mut().unwrap().work_elapsed = 10;
+    assert_eq!(c.next_break(), (50, true));
+    c.extend_break_countdown(5);
+    assert_eq!(c.next_break(), (350, true));
+    assert_eq!(c.interval_secs() - c.e.work_secs, 290);
+    assert_eq!(c.e.focus.as_ref().unwrap().work_elapsed, 10);
+    assert_eq!(c.snapshot().focus.unwrap().total_secs, Some(360));
+    assert_eq!(starts(&tick_n(&mut c, 349, 0)), 0);
+    assert_eq!(starts(&tick_n(&mut c, 1, 0)), 1);
+    assert_eq!(c.e.brk.unwrap().kind, "focus");
+}
+
+#[test]
+fn tray_extension_preserves_eye_choice_just_outside_merge_window() {
+    let mut s = test_settings();
+    s.focus.merge_window_mins = 1;
+    let mut c = core(s);
+    c.start_focus_for(Some(2));
+    c.e.work_secs = 20;
+    assert_eq!(c.next_break(), (40, false));
+    c.extend_break_countdown(1);
+    assert_eq!(c.next_break(), (100, false));
+    assert_eq!(c.snapshot().focus.unwrap().secs_left, 161);
+    assert_eq!(starts(&tick_n(&mut c, 99, 0)), 0);
+    assert_eq!(starts(&tick_n(&mut c, 1, 0)), 1);
+    assert_eq!(c.e.brk.unwrap().kind, "short");
+}
+
+#[test]
+fn tray_extension_rejects_invalid_or_unavailable_timers_and_preserves_snooze_semantics() {
+    let mut c = core(test_settings());
+    let original = c.next_break();
+    c.extend_break_countdown(4);
+    assert_eq!(c.next_break(), original);
+    c.settings.skip_difficulty = "hardcore".into();
+    c.extend_break_countdown(1);
+    assert_eq!(c.next_break(), original);
+    c.settings.skip_difficulty = "balanced".into();
+    c.pause(Some(30));
+    assert_eq!(c.snapshot().can_extend_break, Some(false));
+    c.extend_break_countdown(1);
+    assert_eq!(c.next_break(), original);
+    c.resume();
+    c.extend_break_countdown(15);
+    c.snooze(5);
+    assert_eq!(c.next_break(), (300, false));
+}
+
+#[test]
+fn tray_extensions_survive_saved_and_offline_restore_without_promoting_offline_changes() {
+    let mut host = core(test_settings());
+    host.e.work_secs = 45;
+    host.extend_break_countdown(5);
+    let mut restarted = core(test_settings());
+    let saved = serde_json::from_value(serde_json::to_value(host.saved_state()).unwrap()).unwrap();
+    assert!(restarted.restore(&saved, now_epoch()));
+    assert_eq!(restarted.next_break(), (315, false));
+    assert_eq!(restarted.snapshot().countdown_total_secs, Some(315));
+
+    let mut offline = core(test_settings());
+    offline.resume_offline(Some(&host.offline_cadence()), &host.snapshot(), 0, Duration::ZERO);
+    offline.extend_break_countdown(1);
+    assert_eq!(offline.next_break(), (375, false));
+    let mut offline_restart = core(test_settings());
+    offline_restart.restore_offline_checkpoint(
+        &offline.offline_cadence(), &offline.snapshot(), 0, Duration::ZERO, false,
+    );
+    assert_eq!(offline_restart.next_break(), (375, false));
+    let rejoined = offline_restart.rejoin_as_host("UTC".into(), now_epoch(), Stats::default());
+    assert_eq!(rejoined.next_break(), (315, false));
+    assert_eq!(rejoined.snapshot().countdown_total_secs, Some(315));
+}
+
+#[test]
 fn tray_local_breaks_store_the_start_time() {
     let mut c = core(test_settings());
     let before = now_epoch();
@@ -1422,4 +1520,91 @@ fn tray_local_and_offline_completions_use_the_break_start_day() {
         assert_eq!(c.stats.days.len(), 1);
         assert_eq!(c.stats.days.get(&start_day).map(|day| day.breaks_taken), Some(1));
     }
+}
+
+#[test]
+fn tray_pause_retains_frozen_work_and_its_original_denominator_after_restart() {
+    let mut c = core(test_settings());
+    c.e.work_secs = 22;
+    c.pause(Some(30));
+    let pause_deadline = c.e.pause.flatten().unwrap();
+    let saved = saved_at(&c, 600);
+    let mut restarted = core(test_settings());
+    assert!(restarted.restore(&saved, pause_deadline - 600));
+    restarted.group_now = Some(pause_deadline - 600);
+    let snapshot = restarted.snapshot();
+    assert_eq!(snapshot.paused_remaining_secs, Some(600));
+    assert_eq!(snapshot.pause_total_secs, Some(1_800));
+    assert_eq!(snapshot.next_break_in, 38);
+    restarted.resume();
+    assert_eq!(restarted.snapshot().pause_total_secs, None);
+    assert_eq!(restarted.snapshot().next_break_in, 38);
+}
+
+#[test]
+fn tray_pause_restart_excludes_frozen_time_from_idle_reset() {
+    let mut c = core(test_settings());
+    c.e.work_secs = 22;
+    c.extend_break_countdown(1);
+    c.pause(Some(30));
+    let deadline = c.e.pause.flatten().unwrap();
+    let saved = c.saved_state();
+
+    let mut restarted = core(test_settings());
+    assert!(restarted.restore(&saved, deadline + 60));
+    assert_eq!(restarted.snapshot().phase, "working");
+    assert_eq!(restarted.snapshot().next_break_in, 98);
+    assert!(restarted.stats.days.is_empty());
+
+    let mut restarted = core(test_settings());
+    assert!(restarted.restore(&saved, deadline + 120));
+    assert_eq!(restarted.snapshot().next_break_in, 60);
+    assert_eq!(restarted.stats.today().natural_breaks, 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn tray_pause_until_tomorrow_uses_the_effective_schedule_zone() {
+    let wall = chrono::DateTime::parse_from_rfc3339("2026-12-06T13:00:00Z").unwrap().timestamp();
+    let mut c = core(test_settings());
+    c.group_zone = Some("America/New_York".into());
+    c.group_now = Some(50);
+    c.pause_until_tomorrow_at(wall);
+    assert_eq!(c.snapshot().pause_total_secs, Some(16 * 3600));
+    assert_eq!(c.e.pause, Some(Some(50 + 16 * 3600)));
+
+    // An offline device keeps the schedule zone independently of the statistics day.
+    c.group_zone = None;
+    c.offline_schedule_zone = Some("Asia/Shanghai".into());
+    c.pause_until_tomorrow_at(wall);
+    assert_eq!(c.snapshot().pause_total_secs, Some(3 * 3600));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn tray_pause_until_tomorrow_uses_manual_resume_when_midnight_does_not_exist() {
+    let wall = chrono::DateTime::parse_from_rfc3339("2018-11-03T16:00:00Z").unwrap().timestamp();
+    let mut c = core(test_settings());
+    c.group_zone = Some("America/Sao_Paulo".into());
+    c.group_now = Some(50);
+    c.pause_until_tomorrow_at(wall);
+    let snapshot = c.snapshot();
+    assert_eq!(snapshot.paused_until, Some(-1));
+    assert_eq!(snapshot.pause_total_secs, None);
+}
+
+#[test]
+fn tray_group_pause_rebases_remaining_time_on_each_restart_without_extending() {
+    let mut c = core(test_settings());
+    c.group_now = Some(100);
+    c.pause(Some(30));
+    c.group_now = Some(200);
+    let remaining = c.restore_group_pause(1800, 150).unwrap();
+    assert_eq!(c.snapshot().paused_remaining_secs, Some(1_650));
+    c.group_now = Some(270);
+    let remaining = c.restore_group_pause(remaining, 1600).unwrap();
+    assert_eq!(c.snapshot().pause_total_secs, Some(1_800));
+    assert_eq!(c.snapshot().paused_remaining_secs, Some(50));
+    assert_eq!(c.restore_group_pause(remaining, 70), None);
+    assert_eq!(c.snapshot().pause_total_secs, None);
 }

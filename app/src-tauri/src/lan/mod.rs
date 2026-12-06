@@ -726,12 +726,23 @@ impl Lan {
         Ok(())
     }
 
-    pub fn send(&self, kind: &str, mut payload: Value) -> Result<()> {
+    pub fn send(&self, kind: &str, payload: Value) -> Result<()> {
+        self.send_frame(None, kind, payload)
+    }
+
+    pub fn send_for_session(&self, expected: Uuid, kind: &str, payload: Value) -> Result<()> {
+        self.send_frame(Some(expected), kind, payload)
+    }
+
+    fn send_frame(&self, expected: Option<Uuid>, kind: &str, mut payload: Value) -> Result<()> {
         let s = self.0.lock().unwrap();
         if !wire::allowed(&s.profile.role, kind) {
             return Err("Invalid message direction or type.".into());
         }
         let session = s.session.as_ref().ok_or("Peer is offline.")?;
+        if expected.is_some_and(|expected| expected != session.id) {
+            return Err("State updated".into());
+        }
         if matches!(kind, "DEVICE_STATUS" | "STATE_SNAPSHOT") {
             if let Some(body) = payload.as_object_mut() {
                 // Older peers ignore this optional field and never receive the new frame.
@@ -830,6 +841,19 @@ mod heartbeat_tests {
             matches!(event, LanEvent::Message { session, at, kind, .. }
                 if *session == first && *at <= queued_by && kind == "STATE_SNAPSHOT")
         }));
+        // A tray action sampled on that same connection cannot be retargeted either.
+        assert_eq!(
+            client.send_for_session(first, "ACTION_REQUEST", serde_json::json!({"marker": "old"})),
+            Err("State updated".into())
+        );
+        let current = client.session_id().unwrap();
+        client.send_for_session(current, "ACTION_REQUEST", serde_json::json!({"marker": "new"})).unwrap();
+        wait_for(|| {
+            host.0.lock().unwrap().events.iter().any(|event| {
+                matches!(event, LanEvent::Message { kind, payload, .. }
+                    if kind == "ACTION_REQUEST" && payload["marker"] == "new")
+            })
+        });
         #[cfg(debug_assertions)]
         {
             let text = log.read();

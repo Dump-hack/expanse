@@ -129,9 +129,9 @@ struct AppState {
     tray: Mutex<Option<TrayItems>>,
     /// (light taskbar, paused) the tray glyph was last drawn for
     tray_look: Mutex<Option<TrayLook>>,
-    /// Where the tray icon is (physical x, y, w, h), or the cursor, for placing the popover.
+    /// Tray icon or cursor rectangle. macOS uses global points, other platforms use pixels.
     popover_anchor: Mutex<Option<(f64, f64, f64, f64)>>,
-    /// When the popover last closed, so the tray click that blurred it doesn't reopen it.
+    /// On Windows, suppress the native click that blurred and closed the card.
     #[cfg(not(target_os = "macos"))]
     popover_closed: Mutex<Option<Instant>>,
     #[cfg(target_os = "macos")]
@@ -408,14 +408,21 @@ fn show_cursor_pill(app: &AppHandle) {
 
 // ================================================================== popover
 
-const POPOVER_W: f64 = 332.0; // 300px card + room for its shadow
+const POPOVER_SHADOW_INSET: f64 = 16.0;
+const POPOVER_W: f64 = 372.0 + 2.0 * POPOVER_SHADOW_INSET;
 
-/// Opens or closes the tray popover. `anchor` is the tray icon rect (physical px);
+fn dismiss_tray_popover(window: &WebviewWindow) {
+    if !window.is_visible().unwrap_or(false) || window.emit("tray-dismiss", ()).is_err() {
+        let _ = window.destroy();
+    }
+}
+
+/// Opens or closes the tray popover. `anchor` is the tray icon rectangle;
 /// without one the popover appears at the mouse pointer.
 #[cfg(not(target_os = "macos"))]
 fn toggle_popover(app: &AppHandle, anchor: Option<(f64, f64, f64, f64)>) {
-    if app.get_webview_window("popover").is_some() {
-        close_window(app, "popover");
+    if let Some(window) = app.get_webview_window("popover") {
+        dismiss_tray_popover(&window);
         return;
     }
     // The click that blurred (and so closed) the popover must not reopen it. Tray clicks wait
@@ -433,7 +440,7 @@ fn show_popover(app: &AppHandle, anchor: Option<(f64, f64, f64, f64)>) {
         return;
     }
     remember_before_focus(app);
-    let anchor = anchor.or_else(|| app.cursor_position().ok().map(|p| (p.x, p.y, 0.0, 0.0)));
+    let anchor = anchor.or_else(|| popover_cursor_position(app).map(|(x, y)| (x, y, 0.0, 0.0)));
     *state(app).popover_anchor.lock().unwrap() = anchor;
     let Ok(w) = WebviewWindowBuilder::new(app, "popover", WebviewUrl::App("popover.html".into()))
         .title(&app.package_info().name)
@@ -477,11 +484,12 @@ fn show_popover(app: &AppHandle, anchor: Option<(f64, f64, f64, f64)>) {
                 if h.get_webview_window("popover").is_some() {
                     return;
                 }
-                let focused_break = {
-                    let st = state(&h);
+                let st = state(&h);
+                let full_screen_break = {
                     let c = st.core.lock().unwrap();
                     c.e.brk.is_some() && !matches!(c.settings.break_style.as_str(), "gentle" | "notify")
                 };
+                let focused_break = full_screen_break && !st.break_wins.lock().unwrap().list.is_empty();
                 if !focused_break {
                     restore_after_focus(&h);
                 }
@@ -492,20 +500,17 @@ fn show_popover(app: &AppHandle, anchor: Option<(f64, f64, f64, f64)>) {
     // shown (and focused) by the page via fit_window once it has laid out
 }
 
-#[cfg(target_os = "macos")]
-const POPOVER_SHADOW_INSET: f64 = 16.0;
-
-/// Logical window dimensions for the display that owns the tray click.
+/// Logical window dimensions and animation origin for the display that owns the tray click.
 #[derive(serde::Serialize)]
 struct PopoverLayout {
     max_width: f64,
     max_height: f64,
     above: bool,
     flush_top: bool,
+    anchor_x: f64,
     reduce_transparency: bool,
 }
 
-#[cfg(target_os = "macos")]
 struct PopoverPosition {
     layout: PopoverLayout,
     scale: f64,
@@ -513,21 +518,26 @@ struct PopoverPosition {
     edge_y: f64,
 }
 
-#[cfg(target_os = "macos")]
 impl PopoverPosition {
-    fn window_frame(&self, width: f64, height: f64) -> (tauri::LogicalPosition<f64>, tauri::LogicalSize<f64>) {
+    fn window_frame(&self, width: f64, height: f64, logical: bool) -> (tauri::Position, tauri::Size) {
         let width = width.clamp(1.0, self.layout.max_width.max(1.0));
         let height = height.clamp(1.0, self.layout.max_height.max(1.0));
         let top = if self.layout.above { self.edge_y - height * self.scale } else { self.edge_y };
-        // A hidden window can still have its old display's scale when moved.
-        (
-            tauri::LogicalPosition::new(self.left / self.scale, top / self.scale),
-            tauri::LogicalSize::new(width, height),
-        )
+        if logical {
+            // On macOS the hidden window may still have its old display's scale when moved.
+            (
+                tauri::LogicalPosition::new(self.left / self.scale, top / self.scale).into(),
+                tauri::LogicalSize::new(width, height).into(),
+            )
+        } else {
+            (
+                PhysicalPosition::new(self.left.round() as i32, top.round() as i32).into(),
+                PhysicalSize::new((width * self.scale).round() as u32, (height * self.scale).round() as u32).into(),
+            )
+        }
     }
 }
 
-#[cfg(target_os = "macos")]
 fn popover_cursor_position(app: &AppHandle) -> Option<(f64, f64)> {
     let position = app.cursor_position().ok()?;
     // Tao's macOS cursor coordinates are scaled using the primary display, even over another display.
@@ -540,7 +550,6 @@ fn popover_cursor_position(app: &AppHandle) -> Option<(f64, f64)> {
     Some((position.x, position.y))
 }
 
-#[cfg(target_os = "macos")]
 fn popover_monitor_at(app: &AppHandle, point: Option<(f64, f64)>) -> Option<tauri::Monitor> {
     if cfg!(target_os = "macos") {
         // CoreGraphics compares global points. Per-display pixel rectangles can overlap.
@@ -550,7 +559,6 @@ fn popover_monitor_at(app: &AppHandle, point: Option<(f64, f64)>) -> Option<taur
     monitor_at(app, point)
 }
 
-#[cfg(target_os = "macos")]
 fn tray_popover_anchor(rect: tauri::Rect, scale: f64) -> (f64, f64, f64, f64) {
     let position = rect.position.to_logical::<f64>(scale);
     let size = rect.size.to_logical::<f64>(scale);
@@ -664,37 +672,36 @@ fn macos_tray_click(app: &AppHandle, event: TrayIconEvent) {
         match intent {
             MacTrayIntent::Dismiss => {
                 if let Some(window) = window {
-                    let _ = window.destroy();
+                    dismiss_tray_popover(&window);
                 }
             }
-            MacTrayIntent::Open if app.get_webview_window("popover").is_none() => {
-                let position = rect.position.to_physical::<f64>(1.0);
-                let size = rect.size.to_physical::<f64>(1.0);
-                show_popover(app, Some((position.x, position.y, size.width, size.height)));
-            }
+            MacTrayIntent::Open if app.get_webview_window("popover").is_none() => show_popover(app, Some(anchor)),
             _ => {}
         }
     });
 }
 
-#[cfg(target_os = "macos")]
 fn popover_position(app: &AppHandle) -> Option<PopoverPosition> {
     let anchor = *state(app).popover_anchor.lock().unwrap();
     let point = anchor.map(|(x, y, w, h)| (x + w / 2.0, y + h / 2.0));
     let monitor = popover_monitor_at(app, point)?;
     let scale = monitor.scale_factor();
-    let anchor = anchor.map(|(x, y, w, h)| (x * scale, y * scale, w * scale, h * scale));
+    let anchor = if cfg!(target_os = "macos") {
+        anchor.map(|(x, y, w, h)| (x * scale, y * scale, w * scale, h * scale))
+    } else {
+        anchor
+    };
     let area = monitor.work_area();
     let work = (area.position.x, area.position.y, area.size.width, area.size.height);
-    Some(place_mac_tray_card(rect_of(&monitor), work, scale, anchor))
+    Some(place_tray_card(rect_of(&monitor), work, scale, anchor, cfg!(target_os = "macos")))
 }
 
-#[cfg(target_os = "macos")]
-fn place_mac_tray_card(
+fn place_tray_card(
     display: monitors::Rect,
     work: monitors::Rect,
     scale: f64,
     anchor: Option<(f64, f64, f64, f64)>,
+    macos: bool,
 ) -> PopoverPosition {
     let (left, top, width, height) = (work.0 as f64, work.1 as f64, work.2 as f64, work.3 as f64);
     let point = anchor.map(|(x, y, w, h)| (x + w / 2.0, y + h / 2.0));
@@ -703,7 +710,7 @@ fn place_mac_tray_card(
     let screen_bottom = screen_top + display.3 as f64;
     let above = center_y > (screen_top + screen_bottom) / 2.0;
     let (icon_y, icon_height) = anchor.map_or((top, 0.0), |(_, y, _, h)| (y, h));
-    let flush_top = !above && icon_height > 0.0;
+    let flush_top = macos && !above && icon_height > 0.0;
     // The shadow may extend beyond the work area. The visible card stays inside it.
     let shadow = POPOVER_SHADOW_INSET * scale;
     let min_y = (top - shadow).max(screen_top);
@@ -726,12 +733,15 @@ fn place_mac_tray_card(
         left + margin,
         (left + width - margin - window_width).max(left + margin),
     );
+    let anchor_x = ((center_x - window_left - shadow) / (window_width - 2.0 * shadow).max(1.0))
+        .clamp(0.0, 1.0) * 100.0;
     PopoverPosition {
         layout: PopoverLayout {
             max_width,
             max_height: (available_height / scale).floor(),
             above,
             flush_top,
+            anchor_x,
             reduce_transparency: false,
         },
         scale,
@@ -741,21 +751,16 @@ fn place_mac_tray_card(
 }
 
 #[tauri::command]
-async fn popover_layout(window: WebviewWindow) -> Option<PopoverLayout> {
+async fn popover_layout(window: WebviewWindow) -> Result<PopoverLayout, String> {
     if window.label() != "popover" {
-        return None;
+        return Err("The tray card is not open".into());
     }
+    let layout = popover_position(window.app_handle())
+        .map(|placement| placement.layout)
+        .ok_or_else(|| "Could not read the tray display".to_owned())?;
     #[cfg(target_os = "macos")]
-    {
-        popover_position(window.app_handle()).map(|placement| PopoverLayout {
-            reduce_transparency: tray_backdrop::reduce_transparency(),
-            ..placement.layout
-        })
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        None
-    }
+    let layout = PopoverLayout { reduce_transparency: tray_backdrop::reduce_transparency(), ..layout };
+    Ok(layout)
 }
 
 #[tauri::command]
@@ -773,27 +778,6 @@ async fn set_tray_backdrop(window: WebviewWindow, enabled: bool) -> bool {
         let _ = enabled;
         false
     }
-}
-
-/// Puts the popover next to the tray icon: above it when the tray is in the lower half
-/// of its screen (Windows taskbar), below it otherwise (macOS menu bar), clamped on screen.
-fn place_popover(app: &AppHandle, win: &WebviewWindow) {
-    let anchor = *state(app).popover_anchor.lock().unwrap();
-    let Some((ax, ay, aw, ah)) = anchor else { return place_top(app, win, true) };
-    let Some(m) = monitor_at(app, Some((ax + aw / 2.0, ay + ah / 2.0))) else { return };
-    let scale = m.scale_factor();
-    let size = size_on(win, scale, (332, 400));
-    let (mp, ms) = (m.position(), m.size());
-    let (w, h) = (size.0 as f64, size.1 as f64);
-    let (mx, my, mw, mh) = (mp.x as f64, mp.y as f64, ms.width as f64, ms.height as f64);
-    // the page keeps 16px of shadow room around the card; the card sits 8px off the icon
-    let off = 8.0 * scale;
-    let y = if ay + ah / 2.0 > my + mh / 2.0 { ay - h + off } else { ay + ah - off };
-    let x = ax + aw / 2.0 - w / 2.0;
-    let edge = 4.0 * scale;
-    let x = x.clamp(mx + edge, (mx + mw - w - edge).max(mx + edge));
-    let y = y.clamp(my, (my + mh - h).max(my));
-    let _ = win.set_position(PhysicalPosition::new(x as i32, y as i32));
 }
 
 fn close_window(app: &AppHandle, label: &str) {
@@ -1101,8 +1085,10 @@ fn end_break_windows(app: &AppHandle, delay_ms: u64) {
         st.snapshots.lock().unwrap().retain(|label, _| !labels.contains(label));
         let mut windows = st.break_wins.lock().unwrap();
         windows.list.retain(|(label, _, _)| !labels.contains(label));
-        if windows.list.is_empty() {
-            drop(windows);
+        let last_overlay_closed = windows.list.is_empty();
+        drop(windows);
+        // If the user opened the tray card during a break, the card now owns focus restoration.
+        if last_overlay_closed && app.get_webview_window("popover").is_none() {
             restore_after_focus(&app);
         }
     });
@@ -1310,7 +1296,7 @@ fn register_shortcuts(app: &AppHandle) {
 fn is_timer_action(name: &str) -> bool {
     matches!(name, "take_break" | "skip" | "skip_held" | "end_break" | "snooze" | "start_focus"
         | "stop_focus" | "toggle_focus" | "start_now" | "pause" | "pause_tomorrow" | "resume"
-        | "toggle_pause" | "reset_timer" | "reminder_done" | "reminder_dismiss")
+        | "toggle_pause" | "reset_timer" | "reminder_done" | "reminder_dismiss" | "extend_break_countdown")
 }
 
 fn timer_action_on(c: &mut Core, name: &str, arg: Option<i64>) -> Vec<Effect> {
@@ -1320,6 +1306,7 @@ fn timer_action_on(c: &mut Core, name: &str, arg: Option<i64>) -> Vec<Effect> {
         "skip_held" => c.skip_held(),
         "end_break" => c.skip_or_end_break(),
         "snooze" => c.snooze(arg.unwrap_or(5) as u32),
+        "extend_break_countdown" => c.extend_break_countdown(arg.unwrap_or_default()),
         "start_focus" => { c.start_focus_for(arg.map(|a| a as u32)); Vec::new() }
         "stop_focus" => c.stop_focus(),
         "toggle_focus" => c.toggle_focus(),
@@ -1329,19 +1316,14 @@ fn timer_action_on(c: &mut Core, name: &str, arg: Option<i64>) -> Vec<Effect> {
         "resume" => { c.resume(); Vec::new() }
         "toggle_pause" if c.e.pause.is_some() => { c.resume(); Vec::new() }
         "toggle_pause" => c.pause(None),
-        "reset_timer" => {
-            c.e.work_secs = 0;
-            c.e.snooze_secs = 0;
-            c.e.prebreak_shown = false;
-            vec![Effect::HidePrebreak]
-        }
+        "reset_timer" => c.reset_timer(),
         "reminder_done" => { c.reminder_done(); Vec::new() }
         _ => Vec::new(),
     }
 }
 
 fn run_action(app: &AppHandle, name: &str, arg: Option<i64>) {
-    if let Some(_result) = state(app).lan.timer_action(app, name, arg, None, None, false) {
+    if let Some(_result) = state(app).lan.timer_action(app, name, arg, None, None, false, None) {
         #[cfg(debug_assertions)]
         if let Err(error) = _result { log_warn!("shared action {name}: {error}"); }
         return;
@@ -1491,12 +1473,9 @@ async fn get_settings_snapshot(app: AppHandle) -> serde_json::Value {
 
 #[tauri::command]
 async fn save_settings(app: AppHandle, settings: Settings, base_settings: Option<Settings>, config_revision: Option<u64>) -> Result<Option<u64>, String> {
-    let handle = app.clone();
-    let revision = tauri::async_runtime::spawn_blocking(move || {
-        state(&handle).lan.save_settings(&handle, settings, base_settings, config_revision)
-    }).await.map_err(|e| e.to_string())??;
-    let _ = app.emit_to("popover", "tray-settings-changed", ());
-    Ok(revision)
+    tauri::async_runtime::spawn_blocking(move || {
+        state(&app).lan.save_settings(&app, settings, base_settings, config_revision)
+    }).await.map_err(|e| e.to_string())?
 }
 
 /// Stores new settings and refreshes everything that depends on them.
@@ -1523,6 +1502,7 @@ fn refresh_local_settings(app: &AppHandle) {
         }
     }
     broadcast(app);
+    let _ = app.emit_to("popover", "tray-settings-changed", ());
 }
 
 #[tauri::command]
@@ -1531,8 +1511,8 @@ async fn get_state(app: AppHandle) -> Snapshot {
 }
 
 #[tauri::command]
-async fn get_stats(app: AppHandle, scope: Option<String>) -> lan_app::StatsReport {
-    state(&app).lan.get_stats(&app, scope.as_deref())
+async fn get_stats(app: AppHandle, scope: Option<String>, tray: Option<bool>) -> lan_app::StatsReport {
+    state(&app).lan.get_stats(&app, scope.as_deref(), tray.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -1546,19 +1526,35 @@ async fn reset_stats(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn action(app: AppHandle, window: WebviewWindow, name: String, arg: Option<i64>, break_id: Option<u64>, occurrence_id: Option<u64>) -> Result<(), String> {
+async fn action(
+    app: AppHandle,
+    window: WebviewWindow,
+    name: String,
+    arg: Option<i64>,
+    break_id: Option<u64>,
+    occurrence_id: Option<u64>,
+    tray_context: Option<lan_app::TrayActionContext>,
+) -> Result<Option<lan_app::TrayActionContext>, String> {
+    if window.label() == "popover" {
+        if tray_context.is_none() {
+            return Err("State updated".into());
+        }
+        if !is_timer_action(&name) || break_id.is_some() || occurrence_id.is_some() {
+            return Err("Invalid timer action".into());
+        }
+    }
     tauri::async_runtime::spawn_blocking(move || {
         if name == "lock" {
             if !window.label().starts_with("break-") {
                 return Err("No break is open".into());
             }
-            return state(&app).lan.lock_break_screens(&app, break_id);
+            return state(&app).lan.lock_break_screens(&app, break_id).map(|_| None);
         }
-        if let Some(result) = state(&app).lan.timer_action(&app, &name, arg, break_id, occurrence_id, true) {
+        if let Some(result) = state(&app).lan.timer_action(&app, &name, arg, break_id, occurrence_id, true, tray_context.as_ref()) {
             return result;
         }
         run_local_action(&app, &name, arg);
-        Ok(())
+        Ok(None)
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -1573,11 +1569,19 @@ async fn sync_control(app: AppHandle, request: lan_app::Control) -> Result<serde
 }
 
 #[tauri::command]
-async fn sync_emergency_exit(app: AppHandle, window: WebviewWindow, break_id: Option<u64>) -> Result<(), String> {
+async fn sync_emergency_exit(
+    app: AppHandle,
+    window: WebviewWindow,
+    break_id: Option<u64>,
+    tray_context: Option<lan_app::TrayActionContext>,
+) -> Result<lan_app::EmergencyExitReceipt, String> {
     if window.label() != "popover" && !window.label().starts_with("break-") {
         return Err("No collaborative break is open".into());
     }
-    tauri::async_runtime::spawn_blocking(move || state(&app).lan.emergency_exit(&app, break_id))
+    if window.label() == "popover" && tray_context.is_none() {
+        return Err("State updated".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || state(&app).lan.emergency_exit(&app, break_id, tray_context.as_ref()))
         .await.map_err(|e| e.to_string())?
 }
 
@@ -1855,38 +1859,35 @@ async fn fit_window(window: WebviewWindow, width: f64, height: f64, align: Optio
         let _ = window.destroy();
         return;
     }
-    #[cfg(target_os = "macos")]
     if window.label() == "popover" {
         if let Some(placement) = popover_position(&app) {
-            let (position, size) = placement.window_frame(width, height);
+            let (position, size) = placement.window_frame(width, height, cfg!(target_os = "macos"));
             let _ = window.set_position(position);
             let _ = window.set_size(size);
+            #[cfg(target_os = "macos")]
             // AppKit resizes around the bottom edge; restore the menu-bar anchor.
             let _ = window.set_position(position);
-            if !window.is_visible().unwrap_or(true) {
-                let _ = window.show();
-            }
-            let _ = window.set_focus();
-            return;
+        } else {
+            let _ = window.set_size(tauri::LogicalSize::new(width, height));
+            place_top(&app, &window, true);
         }
+        // Subsequent content resizes must not take focus from a native menu or another app.
+        if !window.is_visible().unwrap_or(true) {
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+        return;
     }
     let _ = window.set_size(tauri::LogicalSize::new(width, height));
     match window.label() {
         "cursor" => {}
-        "popover" => place_popover(&app, &window),
         _ => place_top(&app, &window, align.as_deref() == Some("right")),
     }
     if window.label() != "cursor" {
         // Moving to a monitor with another DPI scale can rescale the window: restate the size.
         let _ = window.set_size(tauri::LogicalSize::new(width, height));
     }
-    if window.label() == "popover" {
-        // the one floating window that takes focus: you just clicked the tray for it
-        if !window.is_visible().unwrap_or(true) {
-            let _ = window.show();
-        }
-        let _ = window.set_focus();
-    } else if !window.is_visible().unwrap_or(true) {
+    if !window.is_visible().unwrap_or(true) {
         // only the small floating windows go through here; never let them take focus
         show_quietly(&window);
     }
@@ -2664,52 +2665,6 @@ pub fn run() {
         });
 }
 
-#[cfg(test)]
-mod tests {
-    use super::menu_status;
-    #[cfg(target_os = "macos")]
-    use super::{place_mac_tray_card, POPOVER_W};
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_tray_card_touches_the_menu_bar_when_the_icon_is_inset() {
-        let display = (-3024, 0, 3024, 1964);
-        let work = (-3024, 48, 3024, 1772);
-        let anchor = (-860.0, 4.0, 40.0, 36.0);
-        let placed = place_mac_tray_card(display, work, 2.0, Some(anchor));
-        assert!(!placed.layout.above);
-        assert!(placed.layout.flush_top);
-        assert_eq!(placed.edge_y, 48.0);
-        assert_eq!(placed.left + POPOVER_W, -840.0);
-        assert_eq!(placed.layout.max_height, 902.0);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_tray_card_uses_the_visible_anchor_when_the_menu_bar_is_auto_hidden() {
-        let display = (-960, -900, 1440, 900);
-        let work = (-960, -900, 1440, 900);
-        let anchor = (300.0, -900.0, 24.0, 24.0);
-        let placed = place_mac_tray_card(display, work, 1.0, Some(anchor));
-        assert!(placed.layout.flush_top);
-        assert_eq!(placed.edge_y, -876.0);
-
-        let cursor = (300.0, -876.0, 0.0, 0.0);
-        let placed = place_mac_tray_card(display, work, 1.0, Some(cursor));
-        assert!(!placed.layout.flush_top);
-    }
-
-    #[test]
-    fn tray_menu_shows_the_first_sentence() {
-        assert_eq!(
-            menu_status("Break due — waiting while you're in a call (Discord). It starts 1 minute after that. At the latest in 59 minutes."),
-            "Break due — waiting while you're in a call (Discord)"
-        );
-        assert_eq!(menu_status("Next break in 12:34"), "Next break in 12:34");
-        assert_eq!(menu_status("休息时间已到 — 正在等待：你正在通话。结束后 1 分钟 开始。"), "休息时间已到 — 正在等待：你正在通话");
-    }
-}
-
 #[cfg(all(test, target_os = "macos"))]
 mod macos_tray_click_tests {
     use super::{MacTrayClicks, MacTrayIntent, MacTraySpot};
@@ -2774,5 +2729,104 @@ mod macos_tray_click_tests {
         clicks.blur = Some((next, FIRST.pointer));
         clicks.press(reopen, FIRST, false);
         assert_eq!(clicks.release(reopen + Duration::from_millis(10), FIRST, false, DOUBLE_CLICK), MacTrayIntent::Open);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{menu_status, place_tray_card, POPOVER_SHADOW_INSET};
+
+    #[test]
+    fn non_macos_tray_card_opens_below_a_top_taskbar_with_an_eight_point_gap() {
+        let display = (-3024, 0, 3024, 1964);
+        let work = (-3024, 48, 3024, 1772);
+        let anchor = (-860.0, 0.0, 40.0, 48.0);
+        let placed = place_tray_card(display, work, 2.0, Some(anchor), false);
+        assert!(!placed.layout.above);
+        assert!(!placed.layout.flush_top);
+        assert_eq!(placed.edge_y + POPOVER_SHADOW_INSET * placed.scale, 64.0);
+        assert_eq!(placed.left + 404.0, -840.0);
+        assert_eq!(placed.layout.anchor_x, 50.0);
+        assert_eq!(placed.layout.max_height, 910.0);
+    }
+
+    #[test]
+    fn macos_tray_card_touches_the_menu_bar_when_the_icon_is_inset() {
+        let display = (-3024, 0, 3024, 1964);
+        let work = (-3024, 48, 3024, 1772);
+        let anchor = (-860.0, 4.0, 40.0, 36.0);
+        let placed = place_tray_card(display, work, 2.0, Some(anchor), true);
+        assert!(!placed.layout.above);
+        assert!(placed.layout.flush_top);
+        assert_eq!(placed.edge_y, 48.0);
+        assert_eq!(placed.left + 404.0, -840.0);
+        assert_eq!(placed.layout.anchor_x, 50.0);
+        assert_eq!(placed.layout.max_height, 902.0);
+    }
+
+    #[test]
+    fn macos_tray_card_uses_the_visible_anchor_when_the_menu_bar_is_auto_hidden() {
+        let display = (-960, -900, 1440, 900);
+        let work = (-960, -900, 1440, 900);
+        let anchor = (300.0, -900.0, 24.0, 24.0);
+        let placed = place_tray_card(display, work, 1.0, Some(anchor), true);
+        assert!(placed.layout.flush_top);
+        assert_eq!(placed.edge_y, -876.0);
+
+        let cursor = (300.0, -876.0, 0.0, 0.0);
+        let placed = place_tray_card(display, work, 1.0, Some(cursor), true);
+        assert!(!placed.layout.flush_top);
+    }
+
+    #[test]
+    fn tray_card_opens_above_a_bottom_taskbar_and_stays_inside_a_narrow_display() {
+        let display = (-500, -160, 500, 1100);
+        let work = (-500, -160, 500, 1020);
+        let anchor = (-24.0, 860.0, 24.0, 80.0);
+        let placed = place_tray_card(display, work, 1.5, Some(anchor), false);
+        assert!(placed.layout.above);
+        assert!(!placed.layout.flush_top);
+        assert_eq!(placed.edge_y - 24.0, 848.0);
+        assert_eq!(placed.layout.max_width, 325.0);
+        assert!(placed.left >= -494.0);
+        assert!(placed.left + placed.layout.max_width * placed.scale <= -6.0);
+        assert_eq!(placed.layout.anchor_x, 100.0);
+    }
+
+    #[test]
+    fn macos_tray_card_uses_target_display_even_when_primary_pixels_overlap_it() {
+        let primary_pixels = (0, 0, 3024, 1964); // 1512 points at 2×
+        let external = (1512, 0, 1280, 1024); // display to the right, at 1×
+        let work = (1512, 24, 1280, 1000);
+        let anchor = (2696.0, 0.0, 36.0, 24.0);
+        // Matching absolute pixels to monitor frames could pick the wrong (primary) screen.
+        assert!(super::monitors::contains(primary_pixels, 2714.0, 12.0));
+        assert!(super::monitors::contains(external, 2714.0, 12.0));
+        // macOS selects in global points, then places using the selected display's pixel geometry.
+        let placed = place_tray_card(external, work, 1.0, Some(anchor), true);
+        let (position, size) = placed.window_frame(404.0, 600.0, true);
+        assert_eq!(position, tauri::LogicalPosition::new(2384.0, 24.0).into());
+        assert_eq!(size, tauri::LogicalSize::new(404.0, 600.0).into());
+    }
+
+    #[test]
+    fn macos_tray_frame_is_logical_before_a_window_moves_to_a_retina_display() {
+        let display = (2560, 0, 2880, 1800);
+        let work = (2560, 48, 2880, 1620);
+        let anchor = (4200.0, 0.0, 80.0, 48.0);
+        let placed = place_tray_card(display, work, 2.0, Some(anchor), true);
+        let (position, size) = placed.window_frame(404.0, 600.0, true);
+        assert_eq!(position, tauri::LogicalPosition::new(1918.0, 24.0).into());
+        assert_eq!(size, tauri::LogicalSize::new(404.0, 600.0).into());
+    }
+
+    #[test]
+    fn tray_menu_shows_the_first_sentence() {
+        assert_eq!(
+            menu_status("Break due — waiting while you're in a call (Discord). It starts 1 minute after that. At the latest in 59 minutes."),
+            "Break due — waiting while you're in a call (Discord)"
+        );
+        assert_eq!(menu_status("Next break in 12:34"), "Next break in 12:34");
+        assert_eq!(menu_status("休息时间已到 — 正在等待：你正在通话。结束后 1 分钟 开始。"), "休息时间已到 — 正在等待：你正在通话");
     }
 }
