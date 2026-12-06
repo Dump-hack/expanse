@@ -278,3 +278,7 @@ Mac 92（macOS 15.7.3 arm64）的独立签名 dev 在原卡片上接入正式专
 ### T1 菜单栏贴合与动态高度独立复验
 
 Mac 92（macOS 15.7.3，内建 2× Retina）用签名 dev 实测旧卡片初次打开、展开暂停选项、收起选项三步。虽然原生窗口高度在 404、529、404 点之间变化，卡片顶边始终贴紧菜单栏底部，间距为 0 点，左右及底部各留 16 点阴影空间。Rust 239 项通过、3 项既有忽略。原生取证用 WKWebView 和 AppKit 真实窗口，菜单栏图标由屏幕内参考锚点代替。完整卡片工作区用同样入口复核，窗口高 620、726、620 点，菜单栏间距仍全为 0。记录分别见 `/tmp/yonder-shell-placement.zounLQ/placement-fixture-runtime.log` 和 `/tmp/yonder-tray-working-tree.0UV5mu/native-frame.log`。
+
+### T29–T31 统计详情与月历独立复验
+
+Mac 92 的签名 dev 以实际 WKWebView 和 Tauri 统计接口取数。当前摘要、统计详情和月历对同日给出相同评分；历史 0 分、无记录及未来日期分别显示。浅色和深色均拉开实分与占位的对比。日期箭头默认隐藏，详情可按日切换，选择日期、按 Escape 返回以及保留现有当前页按钮共 19 项原生断言，在同一构建上连续两次通过。JavaScript 现有统计测试 6 项通过。受控来源切换覆盖纯单机、协同、短暂重连、离线及回组，并丢弃已过期的前一次请求。此提交继续使用既有统计接口，带组标识、权威世代与报表工作间隔的完整来源联动仍待复验。证据见 `/tmp/yonder-stats-split.IEfbNq/mac-combined-fixture-repeat.log` 和 `mac-combined-source-switch.log`。

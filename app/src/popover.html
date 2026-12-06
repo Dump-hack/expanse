@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <title>Yonder status</title>
   <link rel="stylesheet" href="css/base.css" />
+  <link rel="stylesheet" href="css/tray-stats.css" />
   <style>
     html, body { background: transparent; overflow: hidden; }
     :root { --e: cubic-bezier(.22,.8,.2,1); }
@@ -24,6 +25,75 @@
     #card[data-flush-top] { margin-top: 0; animation: none; }
     @keyframes pop { from { opacity: 0; transform: translateY(6px) scale(.98); } }
     @media (prefers-reduced-motion: reduce) { #card { animation: none; } }
+
+    :root { --tray-light: initial; --tray-dark: ; }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) { --tray-light: ; --tray-dark: initial; }
+    }
+    :root[data-theme="dark"] { --tray-light: ; --tray-dark: initial; }
+
+    #tray-stats {
+    --fg: var(--tray-light, #1a272b) var(--tray-dark, #fff);
+    --fg2: var(--tray-light, #435a56) var(--tray-dark, rgba(255,255,255,.89));
+    --fg3: var(--tray-light, #4b6163) var(--tray-dark, rgba(255,255,255,.88));
+    --control-line: var(--tray-light, #667d74) var(--tray-dark, rgba(255,255,255,.49));
+    --card: var(--tray-light, rgba(61,94,84,.08)) var(--tray-dark, rgba(255,255,255,.075));
+    --btn-hover: var(--tray-light, #c8d8d0) var(--tray-dark, #696e78);
+    --hover-fill: var(--tray-light, rgba(45,86,73,.11)) var(--tray-dark, rgba(255,255,255,.10));
+    --coral: var(--tray-light, #9a343e) var(--tray-dark, #fff0f0);
+    --compare-teal: var(--tray-light, #075d56) var(--tray-dark, #b9f8ef);
+    --focus-ring: var(--tray-light, #15636b) var(--tray-dark, #8be9f5);
+    --score-outer-start: var(--tray-light, #806000) var(--tray-dark, #b58b1b);
+    --score-outer-end: var(--tray-light, #967019) var(--tray-dark, #f1d170);
+    --score-inner-start: var(--tray-light, #086e7a) var(--tray-dark, #1fb5a5);
+    --score-inner-end: var(--tray-light, #087c75) var(--tray-dark, #8be9f5);
+    --score-outer-track: var(--tray-light, rgba(128,96,0,.23)) var(--tray-dark, rgba(241,209,112,.22));
+    --score-inner-track: var(--tray-light, rgba(8,110,122,.21)) var(--tray-dark, rgba(139,233,245,.20));
+    --score-dot-idle: var(--tray-light, #4b6163) var(--tray-dark, #fff);
+    --floating-bg: var(--tray-light, #edf2f0) var(--tray-dark, #3d4751);
+    --floating-hover: var(--tray-light, #d9e5df) var(--tray-dark, #4b5660);
+    --floating-shadow: var(--tray-light, 0 6px 17px rgba(20,47,37,.22)) var(--tray-dark, 0 6px 17px rgba(0,0,0,.32));
+    --chart-current-blue: var(--tray-light, #1d7097) var(--tray-dark, #30b7ef);
+    --chart-current-teal: var(--tray-light, #0a7669) var(--tray-dark, #29d2c1);
+    --chart-previous: var(--tray-light, #667b74) var(--tray-dark, #c1c4ca);
+    --outside-fill: var(--tray-light, rgba(61,94,84,.04)) var(--tray-dark, rgba(255,255,255,.04));
+    --heat-0: var(--tray-light, #c4cbc7) var(--tray-dark, rgba(255,255,255,.16));
+    --heat-1: var(--tray-light, #9ccec3) var(--tray-dark, rgba(41,210,193,.25));
+    --heat-2: var(--tray-light, #67b2a3) var(--tray-dark, rgba(41,210,193,.45));
+    --heat-3: var(--tray-light, #368d7d) var(--tray-dark, rgba(41,210,193,.70));
+    --heat-4: var(--chart-current-teal);
+    --badge-ink: #11282a;
+      max-height: min(592px, max(105px, calc(var(--popover-max-height, 680px) - 90px)));
+    }
+    #card[data-view="stats"] { width: min(372px, var(--popover-max-width, 372px)); }
+    .tray-legacy-current { display: contents; }
+    .tray-view-header {
+      display: grid;
+      grid-template-columns: 32px minmax(0, 200px) 32px;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .tray-view-tabs {
+      grid-column: 2;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 2px;
+      padding: 3px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+    }
+    .tray-view-tabs .btn {
+      justify-content: center;
+      padding: 4px;
+      white-space: normal;
+      line-height: 1.15;
+    }
+    .tray-view-tabs .btn[aria-selected="true"] { background: var(--panel-2); }
+    #tray-calendar { grid-column: 1; grid-row: 1; padding: 6px; justify-content: center; }
+    #tray-stats .tray-date-nav { margin-block-start: 0; }
+    #tray-stats .tray-stats__cards { padding-inline: 1px; }
+    #tray-stats .tray-month__scroll { padding-inline: 1px; }
 
     .top { display: flex; align-items: center; gap: 16px; }
     .ring { position: relative; width: 104px; height: 104px; flex: none; }
@@ -58,40 +128,50 @@
 </head>
 <body>
   <div id="card">
-    <div class="top">
-      <div class="ring" id="ring">
-        <svg viewBox="0 0 120 120"><circle class="track" cx="60" cy="60" r="52"/><circle class="progress" id="prog" cx="60" cy="60" r="52"/></svg>
-        <div class="ring-text"><div class="v" id="count">—</div></div>
+    <header class="tray-view-header">
+      <button type="button" class="btn ghost" id="tray-calendar" aria-controls="tray-stats" hidden disabled></button>
+      <div class="tray-view-tabs" role="tablist" id="tray-views">
+        <button type="button" class="btn ghost" id="tray-current-tab" role="tab" aria-selected="true" aria-controls="tray-current"></button>
+        <button type="button" class="btn ghost" id="tray-stats-tab" role="tab" aria-selected="false" aria-controls="tray-stats" tabindex="-1"></button>
       </div>
-      <div class="meta">
-        <div class="phase" id="phase"></div>
-        <div class="sub" id="sub"></div>
-        <div class="label" id="label"></div>
-        <div class="label" id="connection" hidden></div>
+    </header>
+    <div class="tray-legacy-current" id="tray-current" role="tabpanel" aria-labelledby="tray-current-tab">
+      <div class="top">
+        <div class="ring" id="ring">
+          <svg viewBox="0 0 120 120"><circle class="track" cx="60" cy="60" r="52"/><circle class="progress" id="prog" cx="60" cy="60" r="52"/></svg>
+          <div class="ring-text"><div class="v" id="count">—</div></div>
+        </div>
+        <div class="meta">
+          <div class="phase" id="phase"></div>
+          <div class="sub" id="sub"></div>
+          <div class="label" id="label"></div>
+          <div class="label" id="connection" hidden></div>
+        </div>
       </div>
-    </div>
 
-    <div class="tiles">
-      <div class="tile"><div class="l">Screen time</div><div class="v" id="tScreen">—</div></div>
-      <div class="tile"><div class="l">Breaks taken</div><div class="v" id="tTaken">—</div></div>
-      <div class="tile"><div class="l">Screen score today</div><div class="v" id="tScore">—</div></div>
-    </div>
+      <div class="tiles">
+        <div class="tile"><div class="l">Screen time</div><div class="v" id="tScreen">—</div></div>
+        <div class="tile"><div class="l">Breaks taken</div><div class="v" id="tTaken">—</div></div>
+        <div class="tile"><div class="l">Screen score today</div><div class="v" id="tScore">—</div></div>
+      </div>
 
-    <div class="actions">
-      <button class="btn primary" id="take"></button>
-      <button class="btn" id="exitLocal" hidden></button>
-      <div class="pair">
-        <button class="btn" id="pause"></button>
-        <button class="btn" id="skip"></button>
-        <button class="btn" id="focus"></button>
+      <div class="actions">
+        <button class="btn primary" id="take"></button>
+        <button class="btn" id="exitLocal" hidden></button>
+        <div class="pair">
+          <button class="btn" id="pause"></button>
+          <button class="btn" id="skip"></button>
+          <button class="btn" id="focus"></button>
+        </div>
+        <div class="pause-menu" id="pauseMenu" hidden>
+          <button class="btn" data-pause="30"></button>
+          <button class="btn" data-pause="60"></button>
+          <button class="btn" data-pause="tomorrow"></button>
+        </div>
       </div>
-      <div class="pause-menu" id="pauseMenu" hidden>
-        <button class="btn" data-pause="30"></button>
-        <button class="btn" data-pause="60"></button>
-        <button class="btn" data-pause="tomorrow"></button>
-      </div>
+      <div class="foot"><button class="btn ghost" id="settings"></button></div>
     </div>
-    <div class="foot"><button class="btn ghost" id="settings"></button></div>
+    <section id="tray-stats" role="tabpanel" aria-labelledby="tray-stats-tab" hidden></section>
   </div>
 
   <script type="module">
@@ -100,6 +180,7 @@
     import { initI18n, t } from "./js/i18n.js";
     import { connectionText } from "./js/device-sync.js";
     import { dayKey, reportDate } from "./js/stats-logic.js";
+    import { createTrayStats, scoreForDay } from "./js/tray-stats.js";
 
     const $ = (s) => document.querySelector(s);
     const [settings, layout] = await Promise.all([
@@ -128,16 +209,21 @@
     $('[data-pause="tomorrow"]').textContent = t("Until tomorrow");
 
     const PHASES = { working: "Working", break: "On a break", paused: "Paused", smart: "Holding breaks", offhours: "Off the clock", away: "Away" };
-    // same formula as the Stats page
-    function score(d) {
-      if (!d || !d.screen_secs) return "—";
-      const expected = Math.max(1, Math.floor(d.screen_secs / (settings.work_mins * 60)));
-      const ratio = Math.min(1, ((d.breaks_taken || 0) + (d.natural_breaks || 0)) / expected);
-      const skipPenalty = Math.min(0.3, (d.breaks_skipped || 0) * 0.05);
-      return Math.round(Math.max(0, ratio - skipPenalty) * 100);
-    }
-
     let snap = null;
+    let report = null;
+    let reportSource;
+    let reportRequest = 0;
+    let reportError = false;
+    let reportWorkMins = settings.work_mins;
+    const currentPanel = $("#tray-current");
+    const statsPanel = $("#tray-stats");
+    const currentTab = $("#tray-current-tab");
+    const statsTab = $("#tray-stats-tab");
+    const calendarButton = $("#tray-calendar");
+    const statsSource = (state) => {
+      if (!state.sync) return "standalone";
+      return state.sync.connection === "temporary_standalone" ? "offline" : "shared";
+    };
     const close = () => invoke("fit_window", { width: 0, height: 0 });
     const fitNow = () => {
       if (layout) {
@@ -156,8 +242,60 @@
       fitFrame = requestAnimationFrame(fitNow);
     };
 
+    const updateCalendarButton = () => {
+      const label = stats.calendarOpen ? "Back to statistics" : "Open calendar";
+      calendarButton.innerHTML = icon(stats.calendarOpen ? "chevron_left" : "calendar_month", 17);
+      calendarButton.setAttribute("aria-label", t(label));
+      calendarButton.title = t(label);
+    };
+    const stats = createTrayStats(statsPanel, {
+      onLayout: () => { if (!statsPanel.hidden) fit(); },
+      onCalendarChange: updateCalendarButton,
+    });
+    $("#tray-views").setAttribute("aria-label", t("Tray card views"));
+    currentTab.textContent = t("Current");
+    statsTab.textContent = t("Statistics");
+    updateCalendarButton();
+
+    const showStats = (show) => {
+      if (!show) stats.closeCalendar({ animate: false, restore: false });
+      for (const [tab, selected] of [[currentTab, !show], [statsTab, show]]) {
+        tab.setAttribute("aria-selected", selected);
+        tab.tabIndex = selected ? 0 : -1;
+      }
+      currentPanel.hidden = show;
+      statsPanel.hidden = !show;
+      calendarButton.hidden = !show;
+      card.dataset.view = show ? "stats" : "current";
+      fit();
+    };
+    currentTab.onclick = () => showStats(false);
+    statsTab.onclick = () => showStats(true);
+    $("#tray-views").addEventListener("keydown", (event) => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      const show = event.key === "End" || (event.key !== "Home" && statsPanel.hidden);
+      showStats(show);
+      (show ? statsTab : currentTab).focus();
+    });
+    calendarButton.onclick = () => stats.toggleCalendar({ opener: calendarButton });
+
     function render(s) {
+      const previousConnection = snap?.sync?.connection;
       snap = s;
+      const source = statsSource(s);
+      if (reportSource !== source) {
+        reportSource = source;
+        report = null;
+        reportError = false;
+        renderStats();
+        void refreshStats();
+      } else {
+        renderStats();
+        if (s.sync?.connection === "connected" && previousConnection !== "connected") {
+          void refreshStats();
+        }
+      }
       const paused = s.phase === "paused";
       const brk = s.phase === "break" && s.break;
       const count = $("#count");
@@ -198,12 +336,32 @@
       if (paused) $("#pauseMenu").hidden = true;
     }
 
+    function renderStats() {
+      const day = report?.days[dayKey(reportDate(report))];
+      $("#tScreen").textContent = report ? fmtHuman(day?.screen_secs || 0) : "—";
+      $("#tTaken").textContent = report ? day?.breaks_taken || 0 : "—";
+      $("#tScore").textContent = scoreForDay(day, reportWorkMins).score ?? "—";
+      stats.render({
+        report, workMins: reportWorkMins, loading: !reportError && !report, error: reportError,
+        stale: reportError || (reportSource === "shared" && ["connecting", "reconnecting"].includes(snap?.sync?.connection)),
+      });
+      calendarButton.disabled = !stats.canOpenCalendar && !stats.calendarOpen;
+    }
+
     async function refreshStats() {
-      const stats = await invoke("get_stats");
-      const d = stats.days[dayKey(reportDate(stats))] || {};
-      $("#tScreen").textContent = fmtHuman(d.screen_secs || 0);
-      $("#tTaken").textContent = d.breaks_taken || 0;
-      $("#tScore").textContent = score(d);
+      const request = ++reportRequest;
+      try {
+        const [next, effectiveSettings] = await Promise.all([invoke("get_stats"), invoke("get_settings")]);
+        if (request !== reportRequest) return;
+        report = next;
+        reportWorkMins = effectiveSettings.work_mins;
+        reportError = false;
+      } catch (error) {
+        if (request !== reportRequest) return;
+        reportError = true;
+        console.warn("Could not read tray statistics", error);
+      }
+      renderStats();
     }
 
     // Leave the card open when toggling focus so the new state is visible.
@@ -223,12 +381,14 @@
     };
     document.querySelectorAll("[data-pause]").forEach((b) => (b.onclick = () =>
       b.dataset.pause === "tomorrow" ? act("pause_tomorrow") : act("pause", Number(b.dataset.pause))));
-    addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+    addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !stats.closeCalendar()) close();
+    });
 
     listen("state", render);
+    listen("sync-config", refreshStats);
     setInterval(refreshStats, 10000);
     render(await invoke("get_state"));
-    await refreshStats();
     // The hidden WKWebView may not schedule an animation frame until it is visible.
     await fitNow();
   </script>
