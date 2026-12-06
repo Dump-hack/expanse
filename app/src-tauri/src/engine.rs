@@ -4,7 +4,7 @@
 use crate::i18n;
 use crate::settings::{Reminder, Settings};
 use crate::stats::{group_time_at, DayStats, Stats};
-use chrono::{Datelike, Local, Timelike};
+use chrono::{Datelike, Local, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -584,7 +584,10 @@ impl Core {
     }
 
     fn calendar_time(&self, seconds: i64) -> chrono::DateTime<chrono::FixedOffset> {
-        self.group_zone.as_ref().map_or_else(|| Local::now().fixed_offset(), |zone| group_time_at(zone, seconds))
+        match &self.group_zone {
+            Some(zone) => group_time_at(zone, seconds),
+            None => Local.timestamp_opt(seconds, 0).single().unwrap_or_else(Local::now).fixed_offset(),
+        }
     }
 
     fn schedule_time(&self, seconds: i64) -> chrono::DateTime<chrono::FixedOffset> {
@@ -1241,8 +1244,8 @@ impl Core {
             total_secs: secs,
             elapsed_secs: 0,
         });
+        self.e.break_started_at = Some(now_epoch());
         if self.group_zone.is_some() {
-            self.e.break_started_at = Some(now_epoch());
             self.e.group_break_presented = false;
         }
         self.e.typing_wait = 0;

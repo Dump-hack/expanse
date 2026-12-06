@@ -1316,3 +1316,33 @@ fn skipping_a_break_still_pulses_the_end() {
     assert_eq!(ends(&fx), 1);
     assert_eq!(haptics(&fx, Haptic::End), 1);
 }
+
+#[test]
+fn tray_local_breaks_store_the_start_time() {
+    let mut c = core(test_settings());
+    let before = now_epoch();
+    assert_eq!(starts(&c.take_break_now(None)), 1);
+    let recorded = c.e.break_started_at.expect("record the local break start");
+    assert!((before..=now_epoch()).contains(&recorded));
+}
+
+#[test]
+fn tray_local_and_offline_completions_use_the_break_start_day() {
+    use chrono::TimeZone;
+
+    let before_midnight = Local.with_ymd_and_hms(2001, 7, 15, 23, 59, 59).earliest().unwrap();
+    let start_day = before_midnight.format("%Y-%m-%d").to_string();
+    for offline in [false, true] {
+        let mut c = core(test_settings());
+        if offline {
+            let mut host = core(test_settings());
+            host.group_zone = Some("UTC".into());
+            c.resume_offline(Some(&host.offline_cadence()), &host.snapshot(), 0, Duration::ZERO);
+        }
+        assert_eq!(starts(&c.take_break_now(None)), 1);
+        c.e.break_started_at = Some(before_midnight.timestamp());
+        assert_eq!(ends(&tick_n(&mut c, 20, 0)), 1);
+        assert_eq!(c.stats.days.len(), 1);
+        assert_eq!(c.stats.days.get(&start_day).map(|day| day.breaks_taken), Some(1));
+    }
+}
