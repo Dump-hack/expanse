@@ -1,0 +1,108 @@
+.month-calendar {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 100%;
+  padding: var(--stats-nav-top-gap) 14px var(--pop-edge-padding, 16px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  animation: tabIn 0.22s ease-out;
+}
+
+.month-calendar__nav {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  width: min(100%, 218px);
+  height: var(--stats-nav-height);
+  margin: 0 auto 13px;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+}
+
+.month-calendar__nav h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.month-calendar__nav button {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--fg2);
+}
+
+.month-calendar__nav button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.month-calendar__weekdays,
+.month-calendar__days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.month-calendar__weekdays {
+  margin-bottom: 10px;
+  color: var(--fg2);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.month-calendar__day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  min-height: 70px;
+  padding: 6px 2px 5px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.month-calendar__date {
+  color: var(--fg2);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 14px;
+}
+
+.month-calendar__day[data-empty="true"] .month-calendar__date {
+  color: var(--fg3);
+}
+
+.month-calendar__day[data-outside="true"] {
+  opacity: 0.55;
+}
+
+.month-calendar__day:disabled {
+  cursor: default;
+}
+
+.month-calendar__day[aria-pressed="true"] {
+  border-color: var(--fg2);
+}
+
+.month-calendar__day[aria-pressed="true"] .month-calendar__date {
+  color: var(--fg);
+}
+
+.month-calendar__nav button:hover:not(:disabled),
+.month-calendar__day:hover:not(:disabled) {
+  background: var(--btn);
+}
