@@ -16,6 +16,8 @@ mod setting_assets;
 mod setting_entries;
 mod settings;
 mod stats;
+#[cfg(target_os = "macos")]
+mod tray_backdrop;
 mod wayland_idle;
 
 use engine::{Core, Effect, Snapshot};
@@ -497,6 +499,7 @@ struct PopoverLayout {
     max_height: f64,
     above: bool,
     flush_top: bool,
+    reduce_transparency: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -726,6 +729,7 @@ fn place_mac_tray_card(
             max_height: (available_height / scale).floor(),
             above,
             flush_top,
+            reduce_transparency: false,
         },
         scale,
         left: window_left,
@@ -740,11 +744,31 @@ async fn popover_layout(window: WebviewWindow) -> Option<PopoverLayout> {
     }
     #[cfg(target_os = "macos")]
     {
-        popover_position(window.app_handle()).map(|placement| placement.layout)
+        popover_position(window.app_handle()).map(|placement| PopoverLayout {
+            reduce_transparency: tray_backdrop::reduce_transparency(),
+            ..placement.layout
+        })
     }
     #[cfg(not(target_os = "macos"))]
     {
         None
+    }
+}
+
+#[tauri::command]
+async fn set_tray_backdrop(window: WebviewWindow, enabled: bool) -> bool {
+    if window.label() != "popover" {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let flush_top = popover_position(window.app_handle()).is_some_and(|placement| placement.layout.flush_top);
+        return tray_backdrop::set(window, enabled, flush_top).await;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = enabled;
+        false
     }
 }
 
@@ -1464,9 +1488,12 @@ async fn get_settings_snapshot(app: AppHandle) -> serde_json::Value {
 
 #[tauri::command]
 async fn save_settings(app: AppHandle, settings: Settings, base_settings: Option<Settings>, config_revision: Option<u64>) -> Result<Option<u64>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        state(&app).lan.save_settings(&app, settings, base_settings, config_revision)
-    }).await.map_err(|e| e.to_string())?
+    let handle = app.clone();
+    let revision = tauri::async_runtime::spawn_blocking(move || {
+        state(&handle).lan.save_settings(&handle, settings, base_settings, config_revision)
+    }).await.map_err(|e| e.to_string())??;
+    let _ = app.emit_to("popover", "tray-settings-changed", ());
+    Ok(revision)
 }
 
 /// Stores new settings and refreshes everything that depends on them.
@@ -2533,6 +2560,8 @@ pub fn run() {
                 log_warn!("couldn't create the tray icon: {e}");
                 return Err(e.into());
             }
+            #[cfg(target_os = "macos")]
+            tray_backdrop::watch_transparency(&handle);
             evening_startup(&handle);
             register_shortcuts(&handle);
             if first_run && state(&handle).core.lock().unwrap().settings.launch_at_login {
@@ -2580,6 +2609,7 @@ pub fn run() {
             get_evening_status,
             fit_window,
             popover_layout,
+            set_tray_backdrop,
             open_url,
             platform_name,
             app_version,

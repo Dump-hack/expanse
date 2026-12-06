@@ -11,8 +11,10 @@
     /* 16px of room around the card for its shadow; the window is sized to the card + this margin */
     #card {
       margin: 16px; width: 300px; padding: 16px; display: flex; flex-direction: column; gap: 14px;
-      background: color-mix(in srgb, var(--panel) 88%, transparent);
-      backdrop-filter: blur(28px) saturate(1.6);
+      --card-background: linear-gradient(#edf2f0, #e3eae7);
+      --card-glass: linear-gradient(rgba(237,242,240,.96), rgba(227,234,231,.97));
+      --card-filter: none;
+      background: var(--card-background);
       border: 1px solid var(--line); border-radius: 18px;
       box-shadow: 0 10px 28px rgba(0,0,0,.22), 0 2px 6px rgba(0,0,0,.14);
       animation: pop .32s var(--e) both;
@@ -22,7 +24,44 @@
       max-height: var(--popover-max-height);
       overflow-y: auto;
     }
+    :root[data-theme="dark"] #card {
+      --card-background: linear-gradient(#3e4452, #4a4a4c);
+      --card-glass: linear-gradient(rgba(62,68,82,.86), rgba(74,74,76,.90));
+      --card-filter: blur(44px) saturate(1.7);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) #card {
+        --card-background: linear-gradient(#3e4452, #4a4a4c);
+        --card-glass: linear-gradient(rgba(62,68,82,.86), rgba(74,74,76,.90));
+        --card-filter: blur(44px) saturate(1.7);
+      }
+    }
+    @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+      #card {
+        background: var(--card-glass);
+        -webkit-backdrop-filter: var(--card-filter);
+        backdrop-filter: var(--card-filter);
+      }
+    }
+    #card[data-native-backdrop="true"] {
+      background: linear-gradient(rgba(62,68,82,.68), rgba(74,74,76,.74));
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+    #card[data-reduce-transparency="true"] {
+      background: var(--card-background);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+    @media (prefers-reduced-transparency: reduce) {
+      #card, #card[data-native-backdrop="true"] {
+        background: var(--card-background);
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
+      }
+    }
     #card[data-flush-top] { margin-top: 0; animation: none; }
+    #card[data-native-backdrop="true"] { animation: none; }
     @keyframes pop { from { opacity: 0; transform: translateY(6px) scale(.98); } }
     @media (prefers-reduced-motion: reduce) { #card { animation: none; } }
 
@@ -197,6 +236,40 @@
     }
     await initI18n(settings.language);
     applyTheme(settings.theme);
+
+    const systemDark = matchMedia("(prefers-color-scheme: dark)");
+    const reduceTransparency = matchMedia("(prefers-reduced-transparency: reduce)");
+    card.dataset.reduceTransparency = String(layout?.reduce_transparency === true);
+    let backdropWanted = false;
+    let backdropTask = Promise.resolve();
+    function updateBackdrop() {
+      const enabled = getComputedStyle(card).colorScheme === "dark" &&
+        !reduceTransparency.matches && card.dataset.reduceTransparency !== "true";
+      if (enabled === backdropWanted) return backdropTask;
+      backdropWanted = enabled;
+      if (!enabled) delete card.dataset.nativeBackdrop;
+      backdropTask = backdropTask.then(async () => {
+        if (enabled !== backdropWanted) return;
+        const applied = await invoke("set_tray_backdrop", { enabled });
+        if (enabled && applied && backdropWanted) card.dataset.nativeBackdrop = "true";
+      }).catch((error) => console.warn("Could not set native tray backdrop", error));
+      return backdropTask;
+    }
+    systemDark.addEventListener("change", updateBackdrop);
+    reduceTransparency.addEventListener("change", updateBackdrop);
+    await Promise.all([
+      listen("tray-native-transparency", (value) => {
+        card.dataset.reduceTransparency = String(value);
+        return updateBackdrop();
+      }),
+      listen("tray-settings-changed", async () => {
+        const next = await invoke("get_settings");
+        applyTheme(next.theme);
+        return updateBackdrop();
+      }),
+    ]).catch((error) => console.warn("Could not subscribe to tray appearances", error));
+    // Prepare the native material before the first fit displays the WebView.
+    await updateBackdrop();
 
     // static labels (with their icons)
     const withIcon = (name, text) => `${icon(name, 17)}<span>${text}</span>`;

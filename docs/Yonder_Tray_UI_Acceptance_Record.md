@@ -282,3 +282,7 @@ Mac 92（macOS 15.7.3，内建 2× Retina）用签名 dev 实测旧卡片初次�
 ### T29–T31 统计详情与月历独立复验
 
 Mac 92 的签名 dev 以实际 WKWebView 和 Tauri 统计接口取数。当前摘要、统计详情和月历对同日给出相同评分；历史 0 分、无记录及未来日期分别显示。浅色和深色均拉开实分与占位的对比。日期箭头默认隐藏，详情可按日切换，选择日期、按 Escape 返回以及保留现有当前页按钮共 19 项原生断言，在同一构建上连续两次通过。JavaScript 现有统计测试 6 项通过。受控来源切换覆盖纯单机、协同、短暂重连、离线及回组，并丢弃已过期的前一次请求。此提交继续使用既有统计接口，带组标识、权威世代与报表工作间隔的完整来源联动仍待复验。证据见 `/tmp/yonder-stats-split.IEfbNq/mac-combined-fixture-repeat.log` 和 `mac-combined-source-switch.log`。
+
+### T3 双主题与原生背景材质独立复验
+
+Mac 92 上的独立签名 dev 使用真实 AppKit 和 WKWebView。深色首帧已启用 Dark Aqua 窗后材质，切浅色时移除，切回深色时恢复。通过模拟系统降低透明度通知，确认当前统计页保持打开，底板切成不透明，再关闭该选项则重新启用原生材质。真实桌面的模糊和系统开关操作见上方 Mac 114 取证。此次拆分验证覆盖本机主题及材质联动。Rust 239 项通过、3 项既有忽略。原生记录见 `/tmp/yonder-shell-material-composed.6AjvPV/material-fixture-runtime.log`。
