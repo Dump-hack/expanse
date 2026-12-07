@@ -1,0 +1,121 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+
+scripts_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+repo_root=${scripts_dir%/*}
+source "$scripts_dir/sign-macos.sh"
+
+usage='Usage: ./scripts/release-macos.sh --version VERSION --identity-dir ABS_PATH --keychain ABS_PATH --output ABS_NEW_DIR [--zip]'
+targets=(aarch64-apple-darwin x86_64-apple-darwin)
+version=''
+identity_dir=''
+keychain=''
+output=''
+zip=0
+while [[ $# -gt 0 ]]; do
+  if [[ $1 == --zip && $zip == 0 ]]; then
+    zip=1
+    shift
+    continue
+  fi
+  [[ $# -ge 2 && -n $2 ]] || release_die "$usage"
+  case $1 in
+    --version) [[ -z $version ]] || release_die "$usage"; version=$2 ;;
+    --identity-dir) [[ -z $identity_dir ]] || release_die "$usage"; identity_dir=$2 ;;
+    --keychain) [[ -z $keychain ]] || release_die "$usage"; keychain=$2 ;;
+    --output) [[ -z $output ]] || release_die "$usage"; output=$2 ;;
+    *) release_die "$usage" ;;
+  esac
+  shift 2
+done
+[[ -n $version && $identity_dir == /* && $keychain == /* && $output == /* ]] || release_die "$usage"
+[[ ! -e $output && ! -L $output && -d ${output%/*}/ ]] ||
+  release_die 'The output directory must be new, with an existing parent.'
+
+cd -- "$repo_root"
+source_status=$(git status --porcelain --untracked-files=all -- app scripts)
+source_revision=$(git rev-parse --short HEAD)
+printf 'Source revision: %s\n' "$source_revision" >&2
+if [[ -n $source_status ]]; then
+  printf '%s\n' 'Building with local changes under app/ or scripts/.' >&2
+fi
+config="$repo_root/app/src-tauri/tauri.conf.json"
+configured_version=$(/usr/bin/plutil -extract version raw -o - -- "$config")
+configured_id=$(/usr/bin/plutil -extract identifier raw -o - -- "$config")
+[[ $version == "$configured_version" ]] || release_die "Requested version differs from the Tauri version: $configured_version"
+release_identity_load "$identity_dir"
+[[ $configured_id == "$RELEASE_BUNDLE_ID" ]] || release_die 'The approved signing identity belongs to a different Bundle ID.'
+
+work=$(/usr/bin/mktemp -d /private/tmp/expanse-release.XXXXXXXX)
+lock_on_exit=0
+cleanup() {
+  local status=$?
+  trap - EXIT
+  if [[ $lock_on_exit == 1 ]] && ! /usr/bin/security lock-keychain "$keychain"; then
+    printf 'Could not lock the dedicated release Keychain: %s\n' "$keychain" >&2
+    if [[ $status == 0 ]]; then status=1; fi
+  fi
+  /bin/rm -rf -- "$work"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+release_check_keychain "$keychain" "$work"
+keychain=$RELEASE_KEYCHAIN
+if [[ $keychain != "$RELEASE_SYSTEM_KEYCHAIN" ]]; then
+  lock_on_exit=1
+fi
+
+(
+  source "$scripts_dir/install-dev-deps.sh"
+  yonder_configure_toolchain check
+  for target in "${targets[@]}"; do
+    yonder_require_rust_target check "$target"
+  done
+  cd -- "$repo_root/app"
+  node --test src/js/*.test.mjs
+  CARGO_TARGET_DIR="$repo_root/app/src-tauri/target/macos-local/build" \
+    cargo test --locked --target "$YONDER_TARGET" --manifest-path src-tauri/Cargo.toml
+) >&2
+
+apps=()
+for target in "${targets[@]}"; do
+  stage="$work/$target"
+  mkdir -- "$stage"
+  result_file="$work/$target-app-path"
+  if "$scripts_dir/build-app.sh" release --stage-dir "$stage" --target "$target" > "$result_file"; then
+    IFS= read -r app < "$result_file" || release_die 'The build emitted no staged App path.'
+  else
+    build_status=$?
+    printf 'Build for %s failed (exit %s).\n' "$target" "$build_status" >&2
+    exit "$build_status"
+  fi
+  /usr/bin/cmp -s "$result_file" <(printf '%s\n' "$app") ||
+    release_die 'The build emitted more than one result or an invalid path.'
+  [[ $app == "$stage/"*.app && ${app%/*} == "$stage" && $app != *$'\r'* && -d $app && ! -L $app ]] ||
+    release_die 'Unexpected staged App path.'
+  [[ ! -e $app/Contents/_CodeSignature && ! -L $app/Contents/_CodeSignature ]] ||
+    release_die 'The staged App already has a bundle signature.'
+  plist="$app/Contents/Info.plist"
+  [[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist") == "$configured_id" ]] ||
+    release_die 'Staged App identifier does not match the current build.'
+  [[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist") == "$version" ]] ||
+    release_die 'Staged App version does not match the requested release.'
+  apps+=("$app")
+done
+
+for app in "${apps[@]}"; do
+  "$scripts_dir/sign-macos.sh" --identity-dir "$identity_dir" --keychain "$keychain" "$app" >&2
+done
+if [[ $lock_on_exit == 1 ]]; then
+  /usr/bin/security lock-keychain "$keychain"
+  lock_on_exit=0
+fi
+printf 'Verified build version %s for %s.\n' "$version" "$configured_id" >&2
+package_args=(--identity-dir "$identity_dir" --output "$output")
+if [[ $zip == 1 ]]; then
+  package_args+=(--zip)
+fi
+"$scripts_dir/package-macos.sh" "${package_args[@]}" "${apps[@]}"

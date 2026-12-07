@@ -1,0 +1,76 @@
+# Expanse macOS 自签名验收
+
+2026-12-07 · Apple Silicon · macOS 15.7.3 (24G419) · Xcode 26.2
+
+## 工程和身份
+
+- Tauri 配置与实际开发包一致。App 为 `Expanse.app`，显示和构建版本均为 `1.0.0`，Bundle ID 为 `io.github.dump-hack.yonder-lan-sync`，配置的最低系统目标为 macOS 10.15。双架构正式产物的 Mach-O 部署目标见下文。
+- 实际开发包只有 `Contents/MacOS/yonder` 一个 Mach-O。资源含应用图标和简体中文系统名。应用未声明签名 entitlements，现有拓扑无 helper、framework 或 XPC。签名脚本保持 Hardened Runtime，发现新增嵌套代码或权限配置时停止，等待逐项审查。
+- GitHub 插件查询 `Dump-hack/expanse` 的 Releases 返回空列表。已有 macOS CI 的临时签名与条件 Apple 签名流程保留，新的本地流程由发行脚本运行。
+- 所有者指定的生产身份为系统钥匙串 `Expanse_sign`。公开证书及固定元数据保存在本机 `~/.config/expanse/system-signing-identity/`，私钥保留在系统钥匙串。证书为 RSA-4096、SHA-256 自签名、Code Signing EKU，有效期 7300 天，至 2046-12-02 05:56:46 UTC。该既有证书的 Key Usage 比脚本生成的新证书更广，预检只接受固定指纹。
+- 生产证书 SHA-256 为 `0B42CFD4FD6A70180536121C6769F6BF4A86159F761EA0EE256B1527138D2CB1`。生产 DR 为 `identifier "io.github.dump-hack.yonder-lan-sync" and certificate leaf = H"647AB193A036CDCA1A53386FD709BBBDC01FA5B4"`。初次预检返回 `CSSMERR_TP_NOT_TRUSTED`。所有者为该证书设置信任后，正式签名的预检通过。
+- 隔离测试身份为 `io.github.expanse.signing-test-fixture`，RSA-4096、SHA-256，有效期 7300 天，测试证书 SHA-256 为 `2BEABE1938FBAB2879FDCB27628272C0B0E2938A10CF99B4844CA7428710F520`。
+
+## 执行证据
+
+- 现有前端用例 `node --test src/js/*.test.mjs` 20 项通过。Rust 在允许本机回环连接的环境执行 `cargo test --locked --target aarch64-apple-darwin --manifest-path src-tauri/Cargo.toml`，261 项通过，3 项项目既有忽略。
+- `./scripts/build-app.sh dev` 生成真实 arm64 开发包，通过 `codesign --verify --deep --strict`。`dev-dmg` 通过实际 `hdiutil create` 与 `hdiutil verify`。另从独立 Bundle ID 的 Expanse 开发包启动至初始化日志，随后关闭测试进程并清理隔离配置。
+- 原构建脚本迁移到 `scripts/build-app.sh`。构建、普通 DMG 和正式 staging 使用同一 Tauri 命令及同一 `lockf` 锁。使用真实 arm64 Mach-O 和替代 Tauri 编译入口的隔离夹具，确认含空格的路径交接、两次并发构建串行、13 个负例及退出码保留。交互菜单及四种模式回归通过，夹具 DMG 使用系统工具创建和校验。编排故障注入通过 11 个负例及 1 个成功用例，覆盖密钥预检、测试失败、构建退出 42 透传、异常路径、旧签名、版本或标识错误和成功清理。
+- 独立 Keychain 的临时 P12 导入、错误密码和错误容器拒绝均已验证。经所有者批准，测试期间临时设置信任，并把测试钥匙串追加到当前用户的搜索列表。临时身份通过 `sign-macos.sh` 签名 arm64 夹具 A 版 1.0.1 (101) 和 B 版 1.0.2 (102)。两版通过严格验签，证书和编译后的 DR 一致。修改已签名资源后验签失败，Ad-hoc 签名也被固定身份校验拒绝。
+- `package-macos.sh --zip` 生成已签 B 版的 DMG 和 ZIP。DMG 校验、只读挂载重新验签和卸载通过。ZIP 解包后重新验签通过，两个安装包的 SHA-256 校验通过。A 和 B 在同一隔离安装位置替换后都可执行。另以打包夹具复测禁止覆盖与挂载时验签失败清理。
+- 测试结束后恢复当前用户信任和钥匙串搜索列表，导出的信任设置、搜索顺序和默认钥匙串与原状态一致。撤销临时信任后，同一个原始测试 App 的系统严格验签返回 `CSSMERR_TP_NOT_TRUSTED`。本机 Gatekeeper 评估原已停用，因此不能将 `spctl` 结果作为默认防护验收。
+
+## 1.0.0 本机正式打包
+
+- 2026-12-07 在 Apple Silicon Mac（macOS 15.7.3）从 `99b7605` 的 App 源码和本地发行脚本构建。运行 `release-macos.sh`，选择系统钥匙串里的 `Expanse_sign` 和已固定的公开证书基准。正式构建前复跑前端和 Rust 测试，分别有 20 项和 261 项通过，另有 3 项既有 Rust 测试按配置跳过。
+- 单独的 staging App 通过严格验签、固定证书和 DR 比对。共享 Cargo 产物保持无 App bundle 签名。发行脚本校验 DMG 并只读挂载，挂载中的 `Expanse.app` 再次通过验签，随后卸载。正式 App 的显示版本和构建版本为 `1.0.0`，架构为 arm64。
+- 交付文件为 `dist/expanse-1.0.0-arm64/Expanse_1.0.0_arm64_release.dmg`，3,556,686 字节。最终目录的 `shasum -a 256 -c SHA256SUMS.txt` 通过。DMG 的 SHA-256 为 `9d96809c8299b69a6019e756d57c5d61d37ce0e1d8c3ffea4461e273abbfa00f`。产物保留在本机，尚未公开发行。本轮验收覆盖正式签名和安装包校验，实际安装和运行待验。
+
+## 1.0.0 双架构正式打包
+
+- 2026-12-07 在 Apple Silicon Mac（macOS 15.7.3，SDK 26.2）验证 `install-dev-deps.sh --release-targets` 能准备两套 Rust 目标。正式入口在宿主机运行前端和 Rust 测试，分别有 20 项和 261 项通过，另有 3 项既有 Rust 测试按配置跳过。原生 `build-app.sh dev` 实际构建成功，arm64 开发包通过严格验签。
+- 正式入口分别调用 Tauri 编译 `aarch64-apple-darwin` 和 `x86_64-apple-darwin`，构建并检查两个独立 App。共享 Cargo 产物均保持无 App bundle 签名。两个暂存 App 均使用系统钥匙串 `Expanse_sign` 签名，随后各自生成 DMG。两份镜像通过完整性校验，只读挂载后均通过固定证书和 DR 验签，实际 Mach-O 架构与文件名一致。
+- 交付目录为 `dist/expanse-1.0.0/`。最终目录的 `shasum -a 256 -c SHA256SUMS.txt` 校验通过。旧的单独 arm64 目录保留且重新核对通过。
+- 隔离测试验证了错配架构的暂存 App 会被拒绝。模拟第二次构建失败时，脚本保留退出码，清理暂存，签名和打包均未执行。额外验证了双架构 `--zip` 的四个文件共用一份校验清单，以及重复架构和第二个镜像验签失败时的清理。
+- 双架构正式包仅保存在本机。Intel 版为交叉编译，尚未在 Intel 实机上安装运行。Mach-O 部署目标来自 `vtool -show-build`，实际兼容性仍需对应系统实测。
+
+| DMG | Mach-O 架构 | Mach-O 最低 macOS | 字节数 | SHA-256 |
+| --- | --- | --- | ---: | --- |
+| `Expanse_1.0.0_arm64_release.dmg` | arm64 | 11.0 | 3,556,365 | `41b38f7e049c8e752f108650aacb50fa5052442f7dfe5473626a22b60354920e` |
+| `Expanse_1.0.0_x86_64_release.dmg` | x86_64 | 10.15 | 3,912,867 | `8d81ef732e853ed99cf0aa24052bb1290aea16a857f9c5a717f180505303588f` |
+
+## 验收状态
+
+状态按 v1.4 指南记录。夹具的测试范围在证据中单独注明。
+
+| 编号 | 状态 | 证据或待验项目 |
+| --- | --- | --- |
+| T01 | PASS | 重复初始化保留原始文件，并发只产生一套身份，缺件停止 |
+| T02 | PASS | 脚本生成 RSA-4096，公私钥匹配，拒绝 RSA-2048 |
+| T03 | PASS | 核对 SHA-256 签名、代码签名 EKU、7300 天期限与证书指纹 |
+| T04 | PASS | 临时 P12 成功导入并完成实际签名，错误密码和容器被拒绝 |
+| T05 | PASS | A/B 夹具固定叶证书和 DR 一致，两版均满足同一验签要求 |
+| T06 | PASS | RSA 签名夹具严格验签通过，篡改资源后失败 |
+| T07 | PASS | 发行验签拒绝 Ad-hoc，打包入口未留下产物 |
+| T08 | NOT APPLICABLE | 当前 App 无嵌套代码，额外 Mach-O 夹具按预期拒绝 |
+| T09 | PASS | 正式 arm64 和 x86_64 DMG 均通过镜像校验和挂载后验签，夹具另验证了双架构 ZIP 解包 |
+| T10 | NOT RUN | 同路径替换后 A/B 夹具可执行，真实 Expanse 版本与用户数据待验 |
+| T11 | PASS | 身份校验、构建或挂载后验签失败停止，不生成发行包 |
+| T12 | PASS | 双架构正式产物包含两个请求的 DMG 和同一份 SHA-256 清单，校验通过 |
+| T13 | PASS | 临时私钥和 P12 在仓库外，工作区与产物白名单核对通过 |
+| T14 | NOT RUN | 损坏 P12 已从原密钥和证书重建，固定指纹不变，重建容器导入和签名待验 |
+| T15 | NOT RUN | 本机评估已停用，干净 Mac 的下载隔离及 Gatekeeper 操作待验 |
+| T16 | NOT RUN | 两版本升级前后的 TCC 授权连续性待验 |
+| T17 | NOT RUN | 在 macOS 15.7.3 Apple Silicon 上完成双架构编译和验签，Intel 实机及其他支持系统待验 |
+| T18 | PASS | 临时信任和搜索列表恢复，导出信任、搜索顺序、默认钥匙串均与测试前一致 |
+| T19 | PASS | 正式文件名和内层 App 的 plist 版本一致。夹具验证不覆盖既有目录 |
+| T20 | NOT RUN | 本地维护步骤已记录，所有者尚未完成正式演练 |
+| T21 | PASS | 原 Tauri 编译和共享缓存保留，实际 dev、dev-dmg 与锁的夹具测试通过 |
+| T22 | PASS | 夹具验证并发、旧产物、参数、失败退出码及单行绝对路径契约 |
+| T23 | PASS | 两个架构的正式 Tauri 产物在各自的 staging 签名，分别生成 DMG 并挂载重新验签 |
+| T24 | PASS | 真实 dev、dev-dmg 和隔离 Tauri 替代夹具的菜单、四模式回归 |
+| T25 | PASS | 两份正式产物的 bundle 名与 plist 版本一致，两个文件名各自匹配实际架构 |
+| T26 | PASS | README、AGENTS、贡献指南和 CI 使用新入口。旧名仅见于指南或历史证据 |
+| T27 | PASS | 编排负例保留失败状态，拒绝异常 staging 输出并清理 |
+
+首次公开发行需完成上述 P0 剩余项。该流程的操作与恢复入口见 [本地发行文档](RELEASE.md)。

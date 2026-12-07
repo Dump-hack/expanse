@@ -44,6 +44,10 @@ cd expanse
 
 Open the `Expanse.app` path printed by the build. In Settings, open **Device sync** to pair two Macs. Keep both devices on the same local network during pairing.
 
+## macOS release signing
+
+The local release process uses a persistent self-signed identity. These packages are not Apple-notarized, so Gatekeeper may block the first launch. Verify the package from the official repository and use the per-app option in **System Settings → Privacy & Security** if macOS offers it. To upgrade, quit Expanse and replace it in Applications with the verified version. [Release guide](docs/RELEASE.md) · [Official releases](https://github.com/Dump-hack/expanse/releases)
+
 ## Contributing and license
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development and testing. Report problems in [GitHub Issues](https://github.com/Dump-hack/expanse/issues).

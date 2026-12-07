@@ -44,6 +44,10 @@ cd expanse
 
 打开构建完成后输出的 `Expanse.app`。需要双机同步时，在设置中进入「设备同步」完成配对。配对时请让两台 Mac 处于同一局域网。
 
+## macOS 发行签名
+
+憩眺的本地发行流程复用同一自签名身份。这样的安装包未经 Apple 公证，首次打开可能被 Gatekeeper 拦截。请从官方仓库下载并校验安装包，再按系统提供的选项在「系统设置 → 隐私与安全性」中单独放行。升级前请先退出憩眺，再用已校验的新版本替换「应用程序」中的旧版。[本地发行指南](docs/RELEASE.md) · [官方发行页](https://github.com/Dump-hack/expanse/releases)
+
 ## 参与贡献与许可证
 
 开发和测试方法见 [CONTRIBUTING.md](CONTRIBUTING.md)。遇到问题可以提交到 [GitHub Issues](https://github.com/Dump-hack/expanse/issues)。
