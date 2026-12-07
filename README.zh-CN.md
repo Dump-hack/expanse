@@ -6,33 +6,36 @@
   <img src="app/src-tauri/icons/icon.png" width="200" alt="憩眺 App 图标">
 </p>
 
-憩眺是一款 macOS 开源休息提醒工具。你可以独立使用一台 Mac，也可以在同一局域网内配对两台 Mac，让工作和休息倒计时随设备切换继续运行。
+**憩眺（Expanse）是 macOS 上一款免费、开源的 LookAway 平替。** 你可以按 20-20-20 规则安排短休息，也可以设置长休息、坐姿和眨眼提醒。智能暂停可在通话或指定活动期间推迟提醒，菜单栏卡片可以直接查看和调整下一次休息。
+
+你可以在一台 Mac 上独立使用，也可以用短时有效的密钥配对工作 Mac 和个人 Mac，在同一局域网共享工作与休息计时及统计。连接断开后，两台 Mac 各自继续计时，恢复连接后自动回组。[下载憩眺](https://github.com/Dump-hack/expanse/releases)
 
 ## 与 Yonder 和 LookAway 对比
 
-| 功能 | Expanse | [原版 Yonder 1.0.13](https://github.com/RMoura98/yonder/blob/v1.0.13/README.md) | [LookAway](https://lookaway.com/) |
+| 功能 | Expanse | [原版 Yonder 1.0.13](https://github.com/RMoura98/yonder/blob/v1.0.13/README.md) | [LookAway 2.5.2](https://lookaway.com/changelog/) |
 | --- | --- | --- | --- |
-| 价格 | **免费** | 免费 | 官网独立版一次性购买，[19 美元起](https://lookaway.com/pricing/) |
+| 价格 | **免费**，含双 Mac 局域网协同 | 免费 | 官网独立版一次性购买，[单台 19 美元，双台 29 美元](https://lookaway.com/pricing/) |
 | 源码 | **开源（MIT）** | 开源（MIT） | 闭源 |
-| Windows | 暂无发布版本 | Windows 10 和 11 | 已公告 |
+| Windows | 暂无发布版本 | Windows 10 和 11 | [即将推出](https://lookaway.com/pricing/) |
 | Linux | 暂无发布版本 | AppImage、DEB、RPM | — |
-| macOS | 构建目标 10.15+，已在 Apple 芯片 Mac（macOS 15.7.3）上验证 | 10.15 Catalina 及以上 | 13 Ventura 及以上 |
-| 分屏休息 | 支持 macOS，截取桌面需要录屏权限 | Windows、macOS 10.15+、Linux | macOS 26 Tahoe 及以上 |
+| macOS | 构建目标为 Apple 芯片 11.0+、Intel 10.15+，已在 Apple 芯片 Mac（macOS 15.7.3）实测 | 10.15 Catalina 及以上 | [13 Ventura 及以上](https://lookaway.com/) |
+| 休息计时与排程 | 短休息、周期性长休息、固定时间休息、办公时间、提前提醒 | 短休息、周期性长休息、固定时间休息、办公时间、提前提醒 | 短休息、周期性长休息、固定时间休息、办公时间、提前提醒。[设置指南](https://lookaway.com/docs/setting-up/) · [固定时间休息](https://lookaway.com/docs/planned-breaks/) |
+| 分屏休息 | 支持 macOS，截取桌面需要录屏权限 | Windows、macOS 10.15+、Linux | [macOS 26 Tahoe 及以上](https://lookaway.com/blog/2026/11/18/lookaway-25-custom-reminders-and-a-break-that-splits-your-screen/) |
 | 自定义声音、图片、渐变和文案 | 自定义声音、图片和文案，另有渐变预设和自定义 CSS | 支持 | 支持 |
-| 自定义提醒 | 最多 5 个 | 最多 5 个 | 最多 5 个 |
-| 自动化 | 深度链接、命令行、休息事件脚本和全局快捷键 | `yonder://` 链接、命令行、休息事件脚本和全局快捷键 | 快捷指令、AppleScript、Siri 和专注模式过滤条件 |
-| macOS 智能暂停 | 检测麦克风和摄像头、全屏、屏幕镜像、录屏及指定 App | 检测麦克风和摄像头、全屏、屏幕镜像、录屏及指定 App | 会议、视频播放、全屏、录屏 |
-| 统计 | 屏幕时间、休息记录、每周对比、连续达标天数、年度热力图，支持 CSV / Markdown / JSON 导出 | 屏幕时间、休息记录、每周对比、连续达标天数、年度热力图，支持 CSV / Markdown / JSON 导出 | 屏幕时间、休息记录、屏幕评分、App 与网站用量 |
-| iPhone / iPad 配套应用 | — | — | LookAway Mirror |
-| 签名与公证 | dev 构建使用临时签名 | macOS 公证待完成（[#6](https://github.com/RMoura98/yonder/issues/6)） | 支持 |
-| **双 Mac 局域网共享协同** | **两台 Mac 通过局域网共享工作与休息计时及统计**。断网时各自接续计时，恢复连接后自动回组。 | 每台设备独立计时，统计保存在本机。 | [LookAway Mirror](https://lookaway.com/docs/mobile-sync/) 通过互联网把 Mac 的休息同步到 iPhone 或 iPad。 |
+| 健康提醒 | 坐姿、眨眼和最多 5 个自定义提醒 | 坐姿、眨眼和最多 5 个自定义提醒 | 坐姿、眨眼和最多 5 个自定义提醒。[LookAway 2.5](https://lookaway.com/blog/2026/11/18/lookaway-25-custom-reminders-and-a-break-that-splits-your-screen/) |
+| 自动化 | 深度链接、命令行、休息事件脚本和全局快捷键 | `yonder://` 链接、命令行、休息事件脚本和全局快捷键 | Siri、专注模式过滤条件和全局快捷键。[快捷指令与 AppleScript](https://lookaway.com/docs/automations/) |
+| macOS 智能暂停 | 检测麦克风和摄像头、全屏、屏幕镜像、录屏及指定 App | 检测麦克风和摄像头、全屏、屏幕镜像、录屏及指定 App | 会议、视频播放、全屏、录屏及指定 App。[智能暂停](https://lookaway.com/docs/high-engagement/) |
+| 统计 | 每日屏幕评分、屏幕时间、休息记录、每周对比、连续达标天数、年度热力图，支持 CSV / Markdown / JSON 导出 | 每日屏幕评分、屏幕时间、休息记录、每周对比、连续达标天数、年度热力图，支持 CSV / Markdown / JSON 导出 | 屏幕评分、屏幕时间、休息记录，以及按 App 和网站统计的用量。[统计说明](https://lookaway.com/docs/stats/) |
+| iPhone / iPad 配套应用 | — | — | [LookAway Mirror](https://lookaway.com/docs/mobile-sync/) |
+| macOS 分发 | 自签名 DMG。[首次打开说明](#首次打开憩眺) | macOS 公证待完成（[#6](https://github.com/RMoura98/yonder/issues/6)） | 官网 DMG、Homebrew、Mac App Store 和 Setapp。[安装指南](https://lookaway.com/docs/installation/) |
+| **双 Mac 局域网共享协同** | **两台 Mac 共享工作与休息计时及统计**，断开连接时各自续计，恢复后自动回组 | 每台设备独立计时，统计保存在本机。 | 通过互联网把 Mac 的休息同步到 iPhone 或 iPad。[LookAway Mirror](https://lookaway.com/docs/mobile-sync/) |
 | **完整托盘卡片** | 一张菜单栏卡片内有**「当前」、详细统计和月历**，并可用 **+1、+5、+15 分钟**延长下一次休息的倒计时。 | 基础托盘弹窗显示倒计时、今日概览和快捷操作。 | [Quick Look](https://lookaway.com/blog/2026/04/07/lookaway-20-screen-score-liquid-glass-and-more/) 显示当前时段、屏幕评分和快捷操作。 |
 
 ## 主要功能
 
-- 提醒你休息屏幕、调整姿势、眨眼，也支持自定义提醒。可选全屏休息、轻柔遮罩或通知提醒。
-- 可以暂停或推迟休息、开启专注会话，并从菜单栏查看当天活动。
-- 用短时有效的配对密钥连接两台 Mac。断网后各自继续计时，重新连通后自动回组。
+- 可选全屏休息、轻柔遮罩或通知提醒。也可以设置休息的跳过难度，或在休息开始时锁定 Mac。
+- 专注会话可以与护眼休息同时运行。两次休息时间接近时，憩眺可以合并提醒，只打断一次。
+- 添加喝水、伸展等自定义提醒，并可把提醒留在屏幕上，直到标记为已完成。
 - 支持简体中文和英文界面。英文名为 **Expanse**。
 
 ## 从源码构建

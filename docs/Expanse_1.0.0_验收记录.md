@@ -12,6 +12,8 @@
 
 同日在 macOS 15.7.3 核对双语 README 的图标标记。两份文档均在语言链接和简介之间居中引用[应用图标](../app/src-tauri/icons/icon.png)，显示宽度为 200 像素。源文件为 512 × 512 的透明 PNG。
 
+同日在 macOS 15.7.3 核对双语 README 的 LookAway 对比。按官网的 2.5.2 更新日志、定价及功能文档核对对比项，并与 Expanse 的设置、统计和设备同步入口对照。两份文档的 16 项对比、章节锚点和仓库内链接检查通过。JavaScript 测试 23 项通过。[LookAway 更新日志](https://lookaway.com/changelog/) · [官网定价](https://lookaway.com/pricing/)
+
 ## 应用图标
 
 2026-12-07 在 Apple Silicon Mac（macOS 15.7.3）验证。运行 `npm run icons` 从应用内的 SVG 生成并核对 17 个已有图标资源。正常 dev 包 `Expanse.app` 通过签名校验，其 `Info.plist` 指向的 `icon.icns` 与生成资源一致。启动独立资料的签名 dev，在欢迎页、设置侧栏和关于页确认新图标实际显示。JavaScript 20 项通过。
