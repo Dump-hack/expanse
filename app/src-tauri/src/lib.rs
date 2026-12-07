@@ -1527,6 +1527,21 @@ fn refresh_local_settings(app: &AppHandle) {
     let _ = app.emit_to("popover", "tray-settings-changed", ());
 }
 
+/// The LaunchAgent's executable determines the name macOS shows in Login Items.
+#[cfg(target_os = "macos")]
+fn has_old_login_executable(app: &AppHandle) -> Option<()> {
+    let current = std::env::current_exe().ok()?.canonicalize().ok()?;
+    if current.file_name()? != "Expanse" {
+        return None;
+    }
+    let path = app.path().home_dir().ok()?.join("Library/LaunchAgents")
+        .join(format!("{}.plist", app.package_info().name));
+    let agent = plist::Value::from_file(path).ok()?;
+    let fields = agent.as_dictionary()?;
+    let program = fields.get("ProgramArguments")?.as_array()?.first()?.as_string()?;
+    (std::path::Path::new(program) == current.with_file_name("yonder")).then_some(())
+}
+
 #[tauri::command]
 async fn get_state(app: AppHandle) -> Snapshot {
     state(&app).lan.get_snapshot(&app)
@@ -2597,11 +2612,12 @@ pub fn run() {
             tray_backdrop::watch_transparency(&handle);
             evening_startup(&handle);
             register_shortcuts(&handle);
-            if first_run && state(&handle).core.lock().unwrap().settings.launch_at_login {
-                let _result = handle.autolaunch().enable();
-                #[cfg(debug_assertions)]
-                if let Err(e) = _result {
-                    log_warn!("couldn't enable launch at login: {e}");
+            let refresh_login_item = first_run;
+            #[cfg(target_os = "macos")]
+            let refresh_login_item = refresh_login_item || has_old_login_executable(&handle).is_some();
+            if refresh_login_item && state(&handle).core.lock().unwrap().settings.launch_at_login {
+                if let Err(_error) = handle.autolaunch().enable() {
+                    log_warn!("couldn't register launch at login: {_error}");
                 }
             }
             // Launched with a command (or `--background`): stay quiet unless it's the first run.
