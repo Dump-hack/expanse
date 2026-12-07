@@ -72,6 +72,7 @@ macOS 和 Windows 上，鼠标左键单击托盘图标打开或收起卡片。�
 | 状态与图表细节 | 保留现有冷暖状态区分 | 调整成功及错误提示、日期箭头、回到今天、评分点阵、前周柱、热力图各档及今日／所选日描边。与深色共用 `--` 和真实零分规则 |
 
 - **macOS 深色窗后材质。** 在透明托盘窗口的 WebView 下方使用 AppKit `NSVisualEffectView`，材质为 `Popover`，混合方式为 `BehindWindow`，外观为 `Dark Aqua`。系统负责窗后桌面和应用的模糊合成。原生层随窗体调整大小，左右和底部内缩 16 点，顶部在菜单栏锚点处贴齐，按 32 点圆角遮罩裁切。WebView 保留渐变、描边、内容及透明窗外缘。 [窗后模糊实机记录](Yonder_Tray_UI_Acceptance_Record.md#2026-12-06-同一-dev-构建的双机复验)
+- **Windows 深色窗后材质。** 打开卡片时，在窗口仍隐藏的情况下采集卡片可覆盖的桌面区域。缩小并模糊后将图片作为圆角内的背景，叠加深色渐变。图片以卡片靠近托盘的一侧为基准，切换页面时沿用同一张图，重新打开时更新。处理只在内存中进行。系统禁用透明效果或未能获取模糊背景时，使用不透明渐变。
 - **CSS 降级与降低透明度。** 原生层不可用时，深色使用标准及 WebKit 前缀的 `backdrop-filter: blur(44px) saturate(1.7)`，实际效果取决于 WebView 的合成能力。浅色使用专属渐变和阴影。CSS 不支持背板滤镜或 WebView 报告 `prefers-reduced-transparency: reduce` 时，使用当前主题的不透明渐变。macOS 直接读取 AppKit 的「降低透明度」偏好，首帧和运行时均据此切换不透明背板和原生材质。
 - **对比度。** 普通正文、可操作按钮文字及关键状态文案目标至少 `4.5:1`。识别控件、焦点或必要图形所依赖的视觉线索目标至少 `3:1`。在固定浅底 `#EDF2F0` 上，上表两个浅色评分弧的最浅端分别约 `4.01:1`、`4.47:1`。验收用实际相邻底色，在亮、暗及高纹理背景上复核半透明卡片。 [W3C 文字对比度](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html) · [W3C 非文字对比度](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html)
 
@@ -234,7 +235,7 @@ macOS 和 Windows 上，鼠标左键单击托盘图标打开或收起卡片。�
 3. macOS 和 Windows 由托盘图标的左键单击打开或收起卡片，右键打开绑定的原生菜单。左键双击沿用现有的设置入口，Linux 保留原生菜单中的「显示状态」入口。保留跨屏定位和原生焦点恢复语义。Escape 优先交给打开的原生菜单，当前页有暂停时长卡片时收起选项，月历打开时返回统计详情，其余情况收起弹窗。原生动作经 `api.js` 统一请求与反馈。 [卡片开合](../app/src-tauri/src/lib.rs#L410) · [动作桥接](../app/src/js/api.js#L33)
 4. 主题继续使用 Tauri WebView 和现有 HTML、原生 JavaScript、CSS、SVG。`popover.html` 的根节点由 `applyTheme()` 设置显式 `data-theme`，跟随系统时移除该属性，按 CSS 的 `prefers-color-scheme` 选择配色。同步设置对应的 `color-scheme`，覆盖滚动条等 WebView 控件。将两套浅色／深色变量放在托盘作用域，`tray-current.css` 和 `tray-stats.css` 共用。SVG 的 `stop-color`、`stroke` 和 `fill` 采用这些变量，保留双弧绘制函数、几何、统计值和转场标识。 [外观方法](../app/src/js/api.js#L56) · [基础样式](../app/src/css/base.css#L25) · [原型托盘样式](../design-yonder-tray-ui/src/index.css) · [原型评分图](../design-yonder-tray-ui/src/ScoreArcs.tsx)
 5. 在 `tray-popover.js` 中先注册 `tray-settings-changed`，再读取 `get_settings`。主题应用在隐藏窗口内完成，随后测量并首次调用 `fit_window` 显示及执行入场动画。首帧主题初始化独立于翻译资源加载。首次读取失败时以系统外观显示，后续读取失败保留最后成功应用的主题。显式偏好变更或系统外观变化在打开的视图原地生效，统计和月历过渡按 §4.3 处理。继续复用现有设置事件、Rust 设置持久化与 LAN 合并规则。 [托盘窗口入口](../app/src/popover.html) · [设置变更通知](../app/src-tauri/src/lib.rs#L1331)
-6. `tray-popover.js` 在窗口显示前应用 AppKit 返回的透明度偏好，并按有效配色准备原生或 CSS 背景。打开的卡片在原位换底，保持当前视图。`set_tray_backdrop` 只接受托盘弹窗，macOS 在 AppKit 主线程更新材质，其他平台返回不可用。只有原生安装成功后才设置原生叠色并停用 CSS 滤镜。切到浅色或开启「降低透明度」时移除原生层。 [首帧与材质复测](Yonder_Tray_UI_Acceptance_Record.md#t1t3-左键打开与首帧复测)
+6. `tray-popover.js` 在窗口显示前应用平台返回的透明度偏好，并按有效配色准备背景。macOS 通过 `set_tray_backdrop` 在 AppKit 主线程更新材质。Windows 通过 `get_tray_backdrop` 获取经过模糊的图片，该命令只接受尚未显示的托盘弹窗。切到浅色时卡片在原位换底并保留当前视图。 [首帧与材质复测](Yonder_Tray_UI_Acceptance_Record.md#t1t3-左键打开与首帧复测)
 
 ### 5.2 验收测试项
 

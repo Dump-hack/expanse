@@ -1489,8 +1489,7 @@ pub fn request_screen_access(_asked_before: bool) {}
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub type MonitorRect = crate::monitors::Rect;
 
-#[cfg(any(target_os = "linux", test))]
-fn rgb_to_data_url(rgb: &image::RgbImage) -> Option<String> {
+pub(crate) fn rgb_to_data_url(rgb: &image::RgbImage) -> Option<String> {
     use base64::Engine;
     use image::codecs::jpeg::JpegEncoder;
     let mut buf = Vec::new();
@@ -1543,8 +1542,7 @@ fn crop_to_monitors(img: &image::DynamicImage, rects: &[MonitorRect]) -> Vec<Opt
 /// monitor left of / above the primary or at another scale gets its own picture.
 #[cfg(not(target_os = "linux"))]
 pub fn screenshots_for(wanted: &[(crate::monitors::Rect, f64)]) -> Vec<Option<String>> {
-    use base64::Engine;
-    use image::{codecs::jpeg::JpegEncoder, DynamicImage};
+    use image::DynamicImage;
 
     // On macOS an attempted capture can itself show a permission prompt. Leave the
     // break windows on their built-in backdrop until permission is granted.
@@ -1577,12 +1575,7 @@ pub fn screenshots_for(wanted: &[(crate::monitors::Rect, f64)]) -> Vec<Option<St
             let idx = crate::monitors::best_match(&rects, want)?;
             let img = displays[idx].capture_image().ok()?;
             let rgb = DynamicImage::ImageRgba8(img).to_rgb8();
-            let mut buf = Vec::new();
-            JpegEncoder::new_with_quality(&mut buf, 82).encode_image(&rgb).ok()?;
-            Some(format!(
-                "data:image/jpeg;base64,{}",
-                base64::engine::general_purpose::STANDARD.encode(buf)
-            ))
+            rgb_to_data_url(&rgb)
         })
         .collect()
 }

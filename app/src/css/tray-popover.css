@@ -122,14 +122,29 @@ html, body {
   backdrop-filter: none;
 }
 
-#card[data-reduce-transparency="true"] {
+#card[data-captured-backdrop="true"] {
+  background-image: linear-gradient(rgba(62,68,82,.74), rgba(74,74,76,.79)),
+    linear-gradient(#0008, #0008), var(--tray-backdrop-image);
+  background-size: 100% 100%, 100% 100%, 100% var(--tray-backdrop-height);
+  background-position: center, center, center top;
+  background-repeat: no-repeat;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+#card[data-captured-backdrop="true"][data-anchor="above"] {
+  background-position: center, center, center bottom;
+}
+
+#card[data-reduce-transparency="true"],
+#card[data-capture-backdrop]:not([data-captured-backdrop]) {
   background: var(--card-background);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  #card, #card[data-native-backdrop="true"] {
+  #card, #card[data-native-backdrop="true"], #card[data-captured-backdrop="true"] {
     background: var(--card-background);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;

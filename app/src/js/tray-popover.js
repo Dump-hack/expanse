@@ -39,6 +39,7 @@ let dismissed = false;
 let backdropReady = false;
 let backdropWanted = false;
 let backdropTask = Promise.resolve();
+let capturedBackdrop;
 let noticeTimer = 0;
 let noticeOwner;
 
@@ -195,12 +196,25 @@ function updateBackdrop() {
     getComputedStyle(card).colorScheme === "dark";
   if (enabled === backdropWanted) return backdropTask;
   backdropWanted = enabled;
-  if (!enabled) delete card.dataset.nativeBackdrop;
+  if (!enabled) {
+    delete card.dataset.nativeBackdrop;
+    delete card.dataset.capturedBackdrop;
+  }
   backdropTask = backdropTask.then(async () => {
     if (enabled !== backdropWanted) return;
+    if (layout.capture_backdrop) {
+      if (!enabled) return;
+      capturedBackdrop ??= await invoke("get_tray_backdrop");
+      if (capturedBackdrop && backdropWanted) {
+        card.style.setProperty("--tray-backdrop-image", `url("${capturedBackdrop.image}")`);
+        card.style.setProperty("--tray-backdrop-height", `${capturedBackdrop.height}px`);
+        card.dataset.capturedBackdrop = "true";
+      }
+      return;
+    }
     const applied = await invoke("set_tray_backdrop", { enabled });
     if (enabled && applied && backdropWanted) card.dataset.nativeBackdrop = "true";
-  }).catch((error) => console.warn("Could not set native tray backdrop", error));
+  }).catch((error) => console.warn("Could not prepare tray backdrop", error));
   return backdropTask;
 }
 
@@ -437,6 +451,7 @@ async function start() {
   ]).catch((error) => console.warn("Could not subscribe to tray events", error));
   const [initialLayout] = await Promise.all([layoutRequest, refreshSettings(), refreshState()]);
   layout = initialLayout ?? layout;
+  card.toggleAttribute("data-capture-backdrop", layout.capture_backdrop === true);
   if (card.dataset.reduceTransparency === undefined) {
     setNativeTransparency(layout.reduce_transparency === true);
   }

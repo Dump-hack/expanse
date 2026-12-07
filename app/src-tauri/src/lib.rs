@@ -18,6 +18,9 @@ mod settings;
 mod stats;
 #[cfg(target_os = "macos")]
 mod tray_backdrop;
+#[cfg(windows)]
+#[path = "tray_backdrop_windows.rs"]
+mod tray_backdrop;
 mod wayland_idle;
 
 use engine::{Core, Effect, Snapshot};
@@ -535,6 +538,7 @@ struct PopoverLayout {
     flush_top: bool,
     anchor_x: f64,
     reduce_transparency: bool,
+    capture_backdrop: bool,
 }
 
 struct PopoverPosition {
@@ -769,6 +773,7 @@ fn place_tray_card(
             flush_top,
             anchor_x,
             reduce_transparency: false,
+            capture_backdrop: cfg!(windows),
         },
         scale,
         left: window_left,
@@ -784,7 +789,7 @@ async fn popover_layout(window: WebviewWindow) -> Result<PopoverLayout, String> 
     let layout = popover_position(window.app_handle())
         .map(|placement| placement.layout)
         .ok_or_else(|| "Could not read the tray display".to_owned())?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let layout = PopoverLayout { reduce_transparency: tray_backdrop::reduce_transparency(), ..layout };
     Ok(layout)
 }
@@ -804,6 +809,16 @@ async fn set_tray_backdrop(window: WebviewWindow, enabled: bool) -> bool {
         let _ = enabled;
         false
     }
+}
+
+#[cfg(windows)]
+#[tauri::command]
+async fn get_tray_backdrop(window: WebviewWindow) -> Option<tray_backdrop::Snapshot> {
+    if window.label() != "popover" || window.is_visible().ok()? || tray_backdrop::reduce_transparency() {
+        return None;
+    }
+    let placement = popover_position(window.app_handle())?;
+    tauri::async_runtime::spawn_blocking(move || tray_backdrop::capture(&placement)).await.ok()?
 }
 
 fn close_window(app: &AppHandle, label: &str) {
@@ -2659,6 +2674,8 @@ pub fn run() {
             fit_window,
             popover_layout,
             set_tray_backdrop,
+            #[cfg(windows)]
+            get_tray_backdrop,
             open_tray_menu,
             open_url,
             platform_name,

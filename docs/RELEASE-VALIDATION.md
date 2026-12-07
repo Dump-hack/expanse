@@ -117,3 +117,7 @@ JavaScript 测试 23 项通过。macOS Rust 测试 266 项通过，4 项默认�
 ### 托盘三页等高和月历留白的 ARM64 开发版
 
 从当前工作区交叉编译 `aarch64-pc-windows-msvc`，安装包保存在 `dist/expanse-1.0.0-windows-arm64-tray-layout/`。Parallels Windows 11 ARM64 虚拟机覆盖安装退出码为 0。已安装主程序与安装包内主程序的 SHA-256 一致，PE Machine 为 `0xAA64`。在 Windows 交互会话打开了可响应的「憩眺」窗口。此轮验证覆盖构建、安装和启动，Windows 托盘三页的视觉检查留待手动实测。
+
+### Windows 托盘磨砂背景
+
+从当前工作区交叉编译并覆盖安装 ARM64 开发版。已安装主程序的 SHA-256 与 NSIS 包内主程序一致。Parallels Windows 11 ARM64 在 96 DPI 下打开深色卡片，以同一黑白条纹背景对比前后截图。卡片内采样行的亮度峰谷差从 63.7 降至 13.7（8 位），卡片外缘采样行保持 251.8。点击统计页签和月历入口，三页均保留同一模糊背景和窗口高度。JavaScript 23 项通过，macOS Rust 266 项通过、4 项既有忽略。安装包位于 `dist/expanse-1.0.0-windows-arm64-tray-glass/`。
