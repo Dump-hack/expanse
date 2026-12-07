@@ -1,3 +1,6 @@
+; Let users change the language on upgrades even if an older installer saved one.
+!define MUI_LANGDLL_ALWAYSSHOW
+
 !macro NSIS_HOOK_PREINSTALL
   ReadRegStr $R0 SHCTX "${UNINSTKEY}" "MainBinaryName"
   ${If} $R0 == "yonder.exe"

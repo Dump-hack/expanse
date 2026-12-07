@@ -127,3 +127,7 @@ JavaScript 测试 23 项通过。macOS Rust 测试 266 项通过，4 项默认�
 Parallels Windows 11 ARM64 上从旧版覆盖安装新版，确认安装目录改用 `Expanse.exe`，旧版 `yonder.exe` 已移除。启动项 `Expanse` 的命令改为带引号的新路径，并保留 `--background`。在覆盖安装前临时禁用该启动项，安装后核对 `StartupApproved` 字节保持一致，再恢复虚拟机原来的启用状态。任务管理器「启动应用」已显示 `Expanse.exe`，状态为「已启用」。安装前后设置文件 SHA-256 一致。
 
 ARM64 原生与 x64 仿真安装均通过，已安装主程序与对应 NSIS 包内 SHA-256 一致，PE Machine 分别为 `0xAA64` 和 `0x8664`。虚拟机最终恢复 ARM64 版并打开「憩眺」主窗口。JavaScript 23 项通过。安装包位于 `dist/expanse-1.0.0-windows-arm64-startup-name/` 和 `dist/expanse-1.0.0-windows-x64-startup-name/`。同时更新了工作流及仓库中的 SignPath 文件名，未执行远端签名或发布。
+
+### Windows 安装包图标与语言
+
+ARM64、x64 安装包的 PE 资源均包含 `icons/icon.ico` 的六个图标尺寸。两份安装包各含英语、葡萄牙语、西班牙语、法语、德语、简体中文和日语，Tauri 自定义安装文案对应条目齐全。已装旧版的 Windows 11 ARM64 虚拟机中，两份安装包均弹出七语言选择。ARM64 选择简体中文后显示中文欢迎页，x64 选择日语后显示日文欢迎页。Windows Shell 提取的 ARM64 安装包图标与已安装的憩眺图标逐像素一致，资源管理器在新下载目录显示新版图标。产物位于 `dist/expanse-1.0.0-windows-arm64-localized/` 和 `dist/expanse-1.0.0-windows-x64-localized/`。

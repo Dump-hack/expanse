@@ -3,8 +3,10 @@
   "bundle": {
     "windows": {
       "nsis": {
+        "displayLanguageSelector": true,
         "installerIcon": "icons/icon.ico",
-        "installerHooks": "windows/installer-hooks.nsh"
+        "installerHooks": "windows/installer-hooks.nsh",
+        "languages": ["English", "Portuguese", "Spanish", "French", "German", "SimpChinese", "Japanese"]
       }
     }
   }
