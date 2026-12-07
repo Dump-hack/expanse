@@ -50,6 +50,19 @@
 - 2026-12-07 在 Apple Silicon Mac（macOS 15.7.3）从 `d5e5bc3` 交叉编译 Intel 正式 App。宿主机 JavaScript 23 项和 Rust 266 项通过，另有 3 项 Rust 测试为既有忽略。使用系统钥匙串中的 `Expanse_sign` 签名，镜像完整性、只读挂载后的固定证书与 DR 校验均通过。
 - 产物为 `dist/expanse-1.0.0-x86_64-20261207-184000/Expanse_1.0.0_x86_64_release.dmg`，3,878,197 字节，SHA-256 为 `a5c633f063a79ed75496c1cb2e0a36ca2dafded53d794c805386017d635fbe55`。包内 Mach-O 为 `x86_64`，声明的最低 macOS 为 10.15。Intel 实机安装和启动待验。
 
+## 1.0.0 com.expanse 双架构正式打包
+
+- 2026-12-07 在 Apple Silicon Mac（macOS 15.7.3，SDK 26.2）从 `88c3cc9` 构建两种架构。JavaScript 23 项、Rust 266 项通过，另有 3 项既有 Rust 测试按配置忽略。系统钥匙串中的 `Expanse_sign` 证书与旧标识的公开基准一致，新指定要求绑定 `com.expanse`。
+- 两份产物位于 `dist/expanse-1.0.0-com.expanse/`，镜像完整性与 `SHA256SUMS.txt` 校验均通过。只读挂载后，两个 App 的标识为 `com.expanse`，显示版本与构建版本均为 `1.0.0`。分别核对 Mach-O 架构、固定证书、指定要求及 Hardened Runtime 后卸载。
+- 本轮验收覆盖包体和签名。产物留在本机，Intel 实机安装和启动待验。
+
+| DMG | Mach-O 架构 | Mach-O 最低 macOS | 字节数 | SHA-256 |
+| --- | --- | --- | ---: | --- |
+| `Expanse_1.0.0_arm64_release.dmg` | arm64 | 11.0 | 3,521,686 | `2b0b40d94d7584572ddfb9a9c88887e3fa1622489bb858abdf6fc2992b49df54` |
+| `Expanse_1.0.0_x86_64_release.dmg` | x86_64 | 10.15 | 3,878,232 | `842a9b9ba0a688ca548f3f810f57dd0f0f635687319e9ba04e8b9f5824545aca` |
+
+同日从上述 arm64 DMG 在本机安装到 `/Applications/Expanse.app`。安装开始时该位置为空。安装前后验签通过，已安装可执行文件与镜像一致。实机从「应用程序」启动，Launch Services 报告运行中的 Bundle ID 为 `com.expanse`，显示名为「憩眺」，应用已在新资料目录写入运行状态。
+
 ## 验收状态
 
 状态按 v1.4 指南记录。夹具的测试范围在证据中单独注明。
