@@ -113,3 +113,7 @@
 | macOS 登录项 | `build-app.sh dev` 生成的主程序和 `CFBundleExecutable` 均为 `Expanse`。保留已有登录启动偏好的隔离 App 在原位置升级后，LaunchAgent 的 `ProgramArguments[0]` 从 `yonder` 更新为 `Expanse`，`--background` 保留。系统设置的历史条目和正式版安装后的显示仍待验证。 |
 
 JavaScript 测试 23 项通过。macOS Rust 测试 266 项通过，4 项默认忽略，其中跨设备测试另行执行通过。原生 ARM64 和仿真 x64 两份 EXE 与安装包的 SHA-256 校验均通过。Windows 产物为未签名开发版，保存在 `dist/expanse-1.0.0-windows-arm64/` 和 `dist/expanse-1.0.0-windows-x64/`。
+
+### 托盘三页等高和月历留白的 ARM64 开发版
+
+从当前工作区交叉编译 `aarch64-pc-windows-msvc`，安装包保存在 `dist/expanse-1.0.0-windows-arm64-tray-layout/`。Parallels Windows 11 ARM64 虚拟机覆盖安装退出码为 0。已安装主程序与安装包内主程序的 SHA-256 一致，PE Machine 为 `0xAA64`。在 Windows 交互会话打开了可响应的「憩眺」窗口。此轮验证覆盖构建、安装和启动，Windows 托盘三页的视觉检查留待手动实测。

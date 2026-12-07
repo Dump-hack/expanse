@@ -383,24 +383,33 @@
   --month-scored-fill: var(--tray-light, rgba(61,94,84,.13)) var(--tray-dark, rgba(255,255,255,.14));
   --month-adjacent-scored-fill: var(--tray-light, rgba(61,94,84,.095)) var(--tray-dark, rgba(255,255,255,.10));
   --month-placeholder: var(--tray-light, #586e65) var(--tray-dark, rgba(255,255,255,.65));
-  flex: 0 1 auto;
+  flex: 1 1 auto;
 }
-.tray-month__scroll { padding: 13px 14px 16px; }
+.tray-month__scroll {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  padding: 13px 14px;
+}
 
 .tray-month__week,
 .tray-month__grid {
   display: grid;
+  flex: none;
   grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 7px;
 }
 
 .tray-month__week {
+  margin-block-start: auto;
   margin-block-end: 10px;
   text-align: center;
   font-size: .73rem;
   color: var(--stats-muted);
   font-weight: 650;
 }
+
+.tray-month__grid { margin-block-end: auto; }
 
 .tray-stats .tray-month__day {
   display: flex;
