@@ -98,3 +98,18 @@
 | T27 | PASS | 编排负例保留失败状态，拒绝异常 staging 输出并清理 |
 
 首次公开发行需完成上述 P0 剩余项。该流程的操作与恢复入口见 [本地发行文档](RELEASE.md)。
+
+## 2026-12-07 · Windows ARM64、x64 与 macOS 登录项
+
+在 Apple Silicon Mac（macOS 15.7.3）用 Tauri、LLVM/LLD、cargo-xwin 0.24.2 和 NSIS 3.13 交叉编译。运行环境为 Parallels Desktop 上的 Windows 11 Enterprise ARM64，系统构建 26300，WebView2 158.0.4370.33。
+
+| 场景 | 结果与证据 |
+| --- | --- |
+| ARM64 EXE | NSIS 安装退出码为 0。包内和已安装主程序的 SHA-256 一致，PE Machine 为 `0xAA64`。从桌面快捷方式启动后可进入中文主界面，从「今天」暂停、恢复，启动全屏休息并提前结束。 |
+| x64 EXE | 在 Windows 11 ARM 的 x64 仿真环境安装，退出码为 0。已安装主程序与包内 SHA-256 一致，PE Machine 为 `0x8664`，进程打开可响应的憩眺窗口。Intel/AMD x64 实机待验。虚拟机随后恢复 ARM64 版。 |
+| Windows 托盘左键 | 修复前 20:57:45 收到左键并创建卡片，窗口同一毫秒内先聚焦、短暂失焦、再聚焦，尚未布局便被关闭。修复后 21:01:54 单击触发布局、显示与聚焦，直到 21:02:06 才记录到失焦。本次依据原生运行日志核对开合，卡片内统计、月历及多屏、高 DPI 尚待逐项目视验收。 |
+| 跨系统设备同步 | Windows 主界面显示「设备同步」及 Parallels 网络接口。单独运行双设备测试，Mac 主机与 Windows ARM64 客户端通过真实 WSS 完成一次性凭据配对、双向消息交换及客户端重新加载凭据后的认证重连。双端测试通过。用户界面上的跨系统设置变更和附件同步仍待逐项验收。 |
+| 设置备份与凭据 | Windows 两个架构的 Rust 套件均有 255 项通过，包含设置备份及 Windows DPAPI 凭据测试。当前用户加密的凭据可重新读取，明文替换会被拒绝。设置文件选择器、导入和导出交互待用一份实际备份复验。 |
+| macOS 登录项 | `build-app.sh dev` 生成的主程序和 `CFBundleExecutable` 均为 `Expanse`。保留已有登录启动偏好的隔离 App 在原位置升级后，LaunchAgent 的 `ProgramArguments[0]` 从 `yonder` 更新为 `Expanse`，`--background` 保留。系统设置的历史条目和正式版安装后的显示仍待验证。 |
+
+JavaScript 测试 23 项通过。macOS Rust 测试 266 项通过，4 项默认忽略，其中跨设备测试另行执行通过。原生 ARM64 和仿真 x64 两份 EXE 与安装包的 SHA-256 校验均通过。Windows 产物为未签名开发版，保存在 `dist/expanse-1.0.0-windows-arm64/` 和 `dist/expanse-1.0.0-windows-x64/`。
