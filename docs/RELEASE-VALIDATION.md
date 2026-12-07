@@ -45,6 +45,11 @@
 - 本次产物为 `dist/expanse-1.0.0-arm64-local-20261207-181758/Expanse_1.0.0_arm64_release.dmg`，3,521,760 字节，SHA-256 为 `6f9d0b10ae0c838fc3cded662adec8f3cdf7ed8c0ccf76d3f98c972099da0852`。
 - 从「关于 → 退出憩眺」正常退出旧版，将 DMG 内的已验签 App 原位替换到 `/Applications/Expanse.app`，并在用户目录的 `Expanse Backups` 保留旧版。安装后核对固定证书、DR、实际运行路径和新包可执行文件的 SHA-256。更新前后设置文件逐字节一致，新实例继续原有倒计时并显示今日统计。
 
+## 1.0.0 Intel 单架构正式打包
+
+- 2026-12-07 在 Apple Silicon Mac（macOS 15.7.3）从 `d5e5bc3` 交叉编译 Intel 正式 App。宿主机 JavaScript 23 项和 Rust 266 项通过，另有 3 项 Rust 测试为既有忽略。使用系统钥匙串中的 `Expanse_sign` 签名，镜像完整性、只读挂载后的固定证书与 DR 校验均通过。
+- 产物为 `dist/expanse-1.0.0-x86_64-20261207-184000/Expanse_1.0.0_x86_64_release.dmg`，3,878,197 字节，SHA-256 为 `a5c633f063a79ed75496c1cb2e0a36ca2dafded53d794c805386017d635fbe55`。包内 Mach-O 为 `x86_64`，声明的最低 macOS 为 10.15。Intel 实机安装和启动待验。
+
 ## 验收状态
 
 状态按 v1.4 指南记录。夹具的测试范围在证据中单独注明。
