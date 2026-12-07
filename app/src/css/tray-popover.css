@@ -71,7 +71,9 @@ html, body {
   --card-border: var(--tray-light, rgba(58,91,78,.26)) var(--tray-dark, rgba(255,255,255,.16));
   --card-shadow: var(--tray-light, inset 0 1px rgba(255,255,255,.7), 0 20px 54px -12px rgba(20,47,37,.33)) var(--tray-dark, inset 0 1px rgba(255,255,255,.14), 0 28px 70px -12px rgba(0,0,0,.55));
   --icon-color: var(--tray-light, #344b44) var(--tray-dark, rgba(255,255,255,.9));
-  --tabs-bg: var(--tray-light, rgba(56,88,77,.06)) var(--tray-dark, rgba(0,0,0,.08));
+  --tabs-bg: var(--tray-light, #e1e9e6) var(--tray-dark, #353e4b);
+  --tab-selected-bg: var(--tray-light, #17666a) var(--tray-dark, #8ee2ce);
+  --tab-selected-fg: var(--tray-light, #fff) var(--tray-dark, #102d29);
   --tab-shadow: var(--tray-light, inset 0 1px rgba(255,255,255,.54), 0 1px 4px rgba(20,47,37,.13)) var(--tray-dark, inset 0 1px rgba(255,255,255,.1), 0 1px 4px rgba(0,0,0,.20));
   --floating-bg: var(--tray-light, #edf2f0) var(--tray-dark, #3d4751);
   --floating-hover: var(--tray-light, #d9e5df) var(--tray-dark, #4b5660);
@@ -188,7 +190,6 @@ html, body {
 .tray-icon-button:disabled { opacity: .5; }
 
 .tray-tabs {
-  position: relative;
   grid-column: 2;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -199,20 +200,7 @@ html, body {
   border-radius: 14px;
   background: var(--tabs-bg);
 }
-.tray-tab-marker {
-  position: absolute;
-  top: 3px;
-  bottom: 3px;
-  left: 3px;
-  width: calc(50% - 3px);
-  border-radius: 11px;
-  background: var(--btn);
-  box-shadow: var(--tab-shadow);
-  transition: transform .32s var(--tray-ease);
-}
-[data-view="stats"] .tray-tab-marker { transform: translateX(100%); }
 .tray-tabs button {
-  z-index: 1;
   min-width: 0;
   padding: 0 4px;
   overflow: hidden;
@@ -225,7 +213,12 @@ html, body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.tray-tabs button[aria-selected="true"] { color: var(--fg); }
+.tray-tabs button[aria-selected="true"] {
+  background: var(--tab-selected-bg);
+  color: var(--tab-selected-fg);
+  box-shadow: var(--tab-shadow);
+  font-weight: 700;
+}
 
 .tray-panel { min-width: 0; }
 #tray-stats { max-height: min(var(--tray-panel-max, 608px), 608px); }
