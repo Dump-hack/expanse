@@ -6,3 +6,20 @@ app/src-tauri/gen/
 Thumbs.db
 tools/teasers/out/
 .claude/
+
+# Local macOS release assets and private signing material
+/dist/
+*.p12
+release.p12.previous
+*.pfx
+*.key
+*.key.pem
+*-private.pem
+release-key.pem
+*.password
+*.password.txt
+*.keychain
+*.keychain-db
+.env
+.env.*
+!.env.example
