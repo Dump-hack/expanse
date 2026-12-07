@@ -24,12 +24,6 @@ cd expanse
 
 打开构建完成后输出的 `Expanse.app`。需要双机同步时，在设置中进入「设备同步」完成配对。配对时请让两台 Mac 处于同一局域网。
 
-## 从 Yonder LAN Sync 升级
-
-先退出 Yonder LAN Sync，再用 `Expanse.app` 替换旧版。如果启用了「登录时启动」，请先在旧版关闭，移动旧应用后再在憩眺中重新开启。
-
-憩眺沿用应用标识 `io.github.dump-hack.yonder-lan-sync` 和数据目录 `~/Library/Application Support/io.github.dump-hack.yonder-lan-sync/`，可继续使用已有数据。原有的自动化链接仍可用，例如 `yonder-lan-sync://settings`。
-
 ## 参与贡献与许可证
 
 开发和测试方法见 [CONTRIBUTING.md](CONTRIBUTING.md)。遇到问题可以提交到 [GitHub Issues](https://github.com/Dump-hack/expanse/issues)。

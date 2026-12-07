@@ -24,12 +24,6 @@ cd expanse
 
 Open the `Expanse.app` path printed by the build. In Settings, open **Device sync** to pair two Macs. Keep both devices on the same local network during pairing.
 
-## Upgrading from Yonder LAN Sync
-
-Quit Yonder LAN Sync before replacing it with `Expanse.app`. If you enabled Launch at Login, turn it off in the old app before moving its bundle, then enable it again in Expanse.
-
-Expanse uses the existing `io.github.dump-hack.yonder-lan-sync` app identifier and data directory at `~/Library/Application Support/io.github.dump-hack.yonder-lan-sync/`. Existing automation links such as `yonder-lan-sync://settings` still work.
-
 ## Contributing and license
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development and testing. Report problems in [GitHub Issues](https://github.com/Dump-hack/expanse/issues).
