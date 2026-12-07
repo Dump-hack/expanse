@@ -38,8 +38,8 @@
 ```sh
 git clone https://github.com/Dump-hack/expanse.git
 cd expanse
-./install-dev-deps.sh
-./build-macos.sh dev
+./scripts/install-dev-deps.sh
+./scripts/build-macos.sh dev
 ```
 
 打开构建完成后输出的 `Expanse.app`。需要双机同步时，在设置中进入「设备同步」完成配对。配对时请让两台 Mac 处于同一局域网。

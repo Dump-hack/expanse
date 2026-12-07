@@ -13,3 +13,7 @@
 ## 应用图标
 
 2026-12-07 在 Apple Silicon Mac（macOS 15.7.3）验证。运行 `npm run icons` 从应用内的 SVG 生成并核对 17 个已有图标资源。正常 dev 包 `Expanse.app` 通过签名校验，其 `Info.plist` 指向的 `icon.icns` 与生成资源一致。启动独立资料的签名 dev，在欢迎页、设置侧栏和关于页确认新图标实际显示。JavaScript 20 项通过。
+
+## 脚本目录迁移
+
+2026-12-07 在 Apple Silicon Mac（macOS 15.7.3）运行 `./scripts/install-dev-deps.sh`，并从仓库外用绝对路径执行 `scripts/build-macos.sh dev`。工具链正确定位仓库，dev 包通过签名校验，隔离 dev 实例成功启动。按 CI 的 `ditto` 命令归档后，ZIP 完整性与包标识校验通过。Rust 261 项通过、3 项既有忽略，JavaScript 20 项通过。三个脚本通过 Bash 语法检查，两个工作流的 YAML 和调用路径通过核对。APT 脚本在缺少 GPG 密钥时按预期跳过。

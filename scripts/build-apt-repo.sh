@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Build a signed APT repository for Yonder under <out>/apt.
-# Usage: build-apt-repo.sh <output-dir>
+# Usage: bash scripts/build-apt-repo.sh <output-dir>
 # Env:   APT_GPG_PRIVATE_KEY  armored private key; if empty the apt repo is skipped.
 #        GH_TOKEN             token used by `gh` to download the release asset.
 set -euo pipefail
 
-OUT="${1:?usage: build-apt-repo.sh <output-dir>}"
+OUT="${1:?usage: bash scripts/build-apt-repo.sh <output-dir>}"
 REPO="RMoura98/yonder"
 
 if [ -z "${APT_GPG_PRIVATE_KEY:-}" ]; then

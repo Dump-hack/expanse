@@ -3,7 +3,7 @@ set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/install-dev-deps.sh"
 
-usage='Usage: ./build-macos.sh [dev|release|dev-dmg|release-dmg]'
+usage='Usage: ./scripts/build-macos.sh [dev|release|dev-dmg|release-dmg]'
 
 case $# in
   0)
@@ -46,7 +46,7 @@ esac
 
 yonder_configure_toolchain check
 cd "$YONDER_REPO_ROOT/app"
-[[ -x node_modules/.bin/tauri ]] || yonder_die 'Run ./install-dev-deps.sh before building.'
+[[ -x node_modules/.bin/tauri ]] || yonder_die 'Run ./scripts/install-dev-deps.sh before building.'
 
 # Reuse one Cargo target directory. Cargo separates build profiles and architectures.
 export CARGO_TARGET_DIR="$PWD/src-tauri/target/macos-local/build"

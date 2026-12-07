@@ -9,15 +9,15 @@ Install the Xcode Command Line Tools. Then clone and build the app:
 ```sh
 git clone https://github.com/Dump-hack/expanse.git
 cd expanse
-./install-dev-deps.sh
-./build-macos.sh dev
+./scripts/install-dev-deps.sh
+./scripts/build-macos.sh dev
 ```
 
 From the repository root, run the Rust and JavaScript test suites:
 
 ```sh
 bash -c '
-  source ./install-dev-deps.sh
+  source ./scripts/install-dev-deps.sh
   yonder_configure_toolchain check
   cargo test --locked --manifest-path app/src-tauri/Cargo.toml
   node --test app/src/js/*.test.mjs

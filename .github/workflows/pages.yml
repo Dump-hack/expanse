@@ -6,7 +6,7 @@ on:
     paths:
       - "website/**"
       - ".github/workflows/pages.yml"
-      - ".github/scripts/build-apt-repo.sh"
+      - "scripts/build-apt-repo.sh"
   release:
     types: [published]
   workflow_dispatch:
@@ -58,7 +58,7 @@ jobs:
         env:
           APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash .github/scripts/build-apt-repo.sh _site
+        run: bash scripts/build-apt-repo.sh _site
 
       - name: Upload website artifact
         uses: actions/upload-pages-artifact@v5

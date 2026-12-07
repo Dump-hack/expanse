@@ -3,7 +3,7 @@ set -euo pipefail
 
 YONDER_NODE_VERSION=24.22.3
 YONDER_RUST_VERSION=1.97.1
-YONDER_REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+YONDER_REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 YONDER_TOOL_ROOT="$YONDER_REPO_ROOT/app/src-tauri/target/macos-local/toolchains"
 
 yonder_die() {
@@ -62,7 +62,7 @@ yonder_configure_toolchain() {
     if [[ ! -x "$node_bin/node" || ! -x "$node_bin/npm" ]]; then
       node_bin="$YONDER_TOOL_ROOT/$YONDER_NODE_DIST/bin"
       if [[ ! -x "$node_bin/node" || ! -x "$node_bin/npm" ]]; then
-        [[ $mode == install ]] || yonder_die 'Run ./install-dev-deps.sh to install the pinned Node.js version.'
+        [[ $mode == install ]] || yonder_die 'Run ./scripts/install-dev-deps.sh to install the pinned Node.js version.'
         yonder_install_node
       fi
     fi
@@ -81,7 +81,7 @@ yonder_configure_toolchain() {
     export RUSTUP_HOME="$YONDER_TOOL_ROOT/rustup"
     rustup_path="$CARGO_HOME/bin/rustup"
     if [[ ! -x $rustup_path ]]; then
-      [[ $mode == install ]] || yonder_die 'Run ./install-dev-deps.sh to install the project Rust toolchain.'
+      [[ $mode == install ]] || yonder_die 'Run ./scripts/install-dev-deps.sh to install the project Rust toolchain.'
       yonder_install_local_rustup
     fi
   fi
@@ -94,20 +94,20 @@ yonder_configure_toolchain() {
     if [[ $stable_version == "rustc $YONDER_RUST_VERSION "* ]]; then
       toolchain=stable
     else
-      [[ $mode == install ]] || yonder_die 'Run ./install-dev-deps.sh to install the pinned Rust version.'
+      [[ $mode == install ]] || yonder_die 'Run ./scripts/install-dev-deps.sh to install the pinned Rust version.'
       rustup toolchain install "$toolchain" --profile minimal --no-self-update
     fi
   fi
   export RUSTUP_TOOLCHAIN="$toolchain"
   [[ $(rustc --version) == "rustc $YONDER_RUST_VERSION "* ]] || yonder_die 'Unexpected Rust version.'
   if ! rustup target list --installed | grep -Fxq "$YONDER_TARGET"; then
-    [[ $mode == install ]] || yonder_die "Install the $YONDER_TARGET target with ./install-dev-deps.sh."
+    [[ $mode == install ]] || yonder_die "Install the $YONDER_TARGET target with ./scripts/install-dev-deps.sh."
     rustup target add "$YONDER_TARGET"
   fi
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-  [[ $# == 0 ]] || yonder_die 'Usage: ./install-dev-deps.sh'
+  [[ $# == 0 ]] || yonder_die 'Usage: ./scripts/install-dev-deps.sh'
   yonder_configure_toolchain install
   cd "$YONDER_REPO_ROOT/app"
   npm ci --no-audit --no-fund
