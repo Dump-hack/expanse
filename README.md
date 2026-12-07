@@ -2,6 +2,10 @@
 
 [简体中文](README.zh-CN.md)
 
+<p align="center">
+  <img src="app/src-tauri/icons/icon.png" width="200" alt="Expanse app icon">
+</p>
+
 Expanse is an open-source break reminder for macOS. Pair two Macs on the same local network to carry work and break timers between them, or use the app on a single Mac.
 
 ## Comparison with Yonder and LookAway

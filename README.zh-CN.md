@@ -2,6 +2,10 @@
 
 [English](README.md)
 
+<p align="center">
+  <img src="app/src-tauri/icons/icon.png" width="200" alt="憩眺 App 图标">
+</p>
+
 憩眺是一款 macOS 开源休息提醒工具。你可以独立使用一台 Mac，也可以在同一局域网内配对两台 Mac，让工作和休息倒计时随设备切换继续运行。
 
 ## 与 Yonder 和 LookAway 对比
