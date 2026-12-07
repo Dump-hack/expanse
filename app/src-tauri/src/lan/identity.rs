@@ -157,16 +157,17 @@ pub(super) fn client_config(pin: &str) -> Result<Arc<ClientConfig>> {
 pub(super) const MISSING_CREDENTIAL: &str =
     "Saved LAN credentials are missing. Pair the devices again.";
 const MAX_CREDENTIAL_BYTES: u64 = 64 * 1024;
+#[cfg(windows)]
+const MAX_STORED_BYTES: u64 = MAX_CREDENTIAL_BYTES * 2;
+#[cfg(not(windows))]
+const MAX_STORED_BYTES: u64 = MAX_CREDENTIAL_BYTES;
 
 // The profile stores a random identifier. The associated secret stays in a private directory.
 fn credential_directory(dir: &Path, create: bool) -> io::Result<PathBuf> {
     check_directory(dir, 0o022)?;
     let path = dir.join("credentials");
     if create {
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        builder.mode(0o700);
-        match builder.create(&path) {
+        match create_credential_directory(&path) {
             Ok(()) => sync_directory(dir)?,
             Err(err) if err.kind() == ErrorKind::AlreadyExists => (),
             Err(err) => return Err(err),
@@ -174,6 +175,17 @@ fn credential_directory(dir: &Path, create: bool) -> io::Result<PathBuf> {
     }
     check_directory(&path, 0o077)?;
     Ok(path)
+}
+
+fn create_credential_directory(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        fs::DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir(path)
+    }
 }
 
 fn check_directory(path: &Path, forbidden_mode: u32) -> io::Result<()> {
@@ -210,15 +222,60 @@ fn check_owner_and_mode(metadata: &fs::Metadata, forbidden_mode: u32) -> io::Res
     Ok(())
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn check_owner_and_mode(metadata: &fs::Metadata, _forbidden_mode: u32) -> io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    // DPAPI restricts access to the credential contents. Reject junctions and
+    // other reparse points in addition to the ordinary symlink checks.
+    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::new(ErrorKind::PermissionDenied, "invalid LAN credential path"));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
 fn check_owner_and_mode(_metadata: &fs::Metadata, _forbidden_mode: u32) -> io::Result<()> {
     if cfg!(test) {
         return Ok(());
     }
     Err(io::Error::new(
         ErrorKind::Unsupported,
-        "LAN credentials require macOS",
+        "LAN credentials are unavailable on this platform",
     ))
+}
+
+#[cfg(windows)]
+fn windows_credential(bytes: &[u8], protect: bool) -> io::Result<Vec<u8>> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::Cryptography::{
+            CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+        },
+    };
+
+    let input = CRYPT_INTEGER_BLOB { cbData: bytes.len() as u32, pbData: bytes.as_ptr().cast_mut() };
+    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: null_mut() };
+    // SAFETY: DPAPI reads input for the duration of the call. It allocates the
+    // output on success, and LocalFree releases it after the copy.
+    unsafe {
+        let ok = if protect {
+            CryptProtectData(&input, null(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output)
+        } else {
+            CryptUnprotectData(&input, null_mut(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output)
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if output.pbData.is_null() {
+            return Err(io::Error::new(ErrorKind::InvalidData, "missing LAN credential data"));
+        }
+        let data = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+        LocalFree(output.pbData.cast());
+        Ok(data)
+    }
 }
 
 fn sync_directory(_dir: &Path) -> io::Result<()> {
@@ -244,6 +301,10 @@ pub(super) fn store_secret(dir: &Path, account: &str, bytes: &[u8]) -> Result<()
         let path = directory.join(account);
         // The temporary file defaults to mode 0600 on Unix and is removed on error.
         let mut temporary = tempfile::NamedTempFile::new_in(&directory)?;
+        #[cfg(windows)]
+        let protected = windows_credential(bytes, true)?;
+        #[cfg(windows)]
+        let bytes = protected.as_slice();
         temporary.write_all(bytes)?;
         temporary.as_file().sync_all()?;
         temporary
@@ -267,11 +328,22 @@ pub(super) fn load_secret(dir: &Path, account: &str, _interactive: bool) -> Resu
         options.read(true);
         #[cfg(unix)]
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+            options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        }
         let file = options.open(path)?;
         check_secret_file(&file.metadata()?)?;
         let mut bytes = Vec::new();
-        file.take(MAX_CREDENTIAL_BYTES + 1)
+        file.take(MAX_STORED_BYTES + 1)
             .read_to_end(&mut bytes)?;
+        if bytes.is_empty() || bytes.len() as u64 > MAX_STORED_BYTES {
+            return Err(io::Error::new(ErrorKind::InvalidData, "invalid stored LAN credential size"));
+        }
+        #[cfg(windows)]
+        let bytes = windows_credential(&bytes, false)?;
         if bytes.is_empty() || bytes.len() as u64 > MAX_CREDENTIAL_BYTES {
             return Err(io::Error::new(
                 ErrorKind::InvalidData,
@@ -349,6 +421,21 @@ mod tests {
         assert!(load_secret(dir, "../profile.json", true).is_err());
         assert!(delete_secret(dir, "../profile.json").is_err());
         assert!(!dir.join("credentials").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_credentials_require_valid_dpapi_ciphertext() {
+        let dir = tempfile::tempdir().unwrap();
+        let account = Uuid::new_v4().to_string();
+        let plain = b"private LAN credential";
+        store_secret(dir.path(), &account, plain).unwrap();
+
+        let path = dir.path().join("credentials").join(&account);
+        let stored = fs::read(&path).unwrap();
+        assert!(!stored.windows(plain.len()).any(|window| window == plain));
+        fs::write(&path, plain).unwrap();
+        assert!(load_secret(dir.path(), &account, false).is_err());
     }
 
     #[cfg(unix)]

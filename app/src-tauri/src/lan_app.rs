@@ -1490,8 +1490,8 @@ impl LanApp {
     }
 
     pub fn control(&self, app: &AppHandle, request: Control) -> Result<Value, String> {
-        if !cfg!(target_os = "macos") {
-            return Err("LAN sync is available on macOS".into());
+        if !cfg!(any(target_os = "macos", windows)) {
+            return Err("LAN sync is available on macOS and Windows".into());
         }
         let had_saved_group = self.has_saved_group();
         if had_saved_group

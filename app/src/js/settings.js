@@ -105,7 +105,7 @@ async function writeSettings() {
   $("#syncReloadRow").hidden = true;
   // Rebase edits made during this write on the effective local settings
   // before the next queued save. A sync update may have changed those values.
-  if (platform === "macos") await refreshSharedSettings().catch(e => toast(tr(String(e))));
+  if (supportsDeviceSync()) await refreshSharedSettings().catch(e => toast(tr(String(e))));
 }
 
 function persistSettings() {
@@ -1492,6 +1492,10 @@ async function relocalize() {
 }
 
 /** Everything that builds or wires up the window's DOM (safe to run again on fresh markup). */
+function supportsDeviceSync() {
+  return platform === "macos" || platform === "windows";
+}
+
 function renderAll() {
   const logging = $("#runtimeLogging");
   if (runtimeLoggingAvailable) {
@@ -1509,8 +1513,8 @@ function renderAll() {
   paintTiles();
   hydrateIcons();
   initNav();
-  $('#nav [data-page="sync"]').hidden = platform !== "macos";
-  if (platform === "macos") bindDeviceSync();
+  $('#nav [data-page="sync"]').hidden = !supportsDeviceSync();
+  if (supportsDeviceSync()) bindDeviceSync();
   $("#syncReloadRow").hidden = !saveFailed;
   $("#syncReloadSettings").onclick = () => persistSettings().catch(e => toast(t("Couldn't save: {e}", { e })));
   initFocus();
@@ -1546,7 +1550,7 @@ async function init() {
   applyTheme(S.theme);
   await initI18n(S.language);
   renderAll();
-  if (platform === "macos") {
+  if (supportsDeviceSync()) {
     await listen("sync-config", checkSharedSettings);
     await listen("sync-assets", () => {
       checkSharedSettings();

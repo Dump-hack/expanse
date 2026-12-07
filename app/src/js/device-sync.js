@@ -72,8 +72,8 @@ function display(s) {
   $("syncGroup").hidden = standalone;
   $("syncRepairHelp").hidden = !s.needs_repair;
   $("syncRepairHelp").textContent = s.needs_repair ? t(host
-    ? "Generate a new connection key and use it to pair the other Mac once after upgrading."
-    : "Use a new connection key from the host to pair this Mac once after upgrading.") : "";
+    ? "Generate a new connection key and use it to pair the other device once after upgrading."
+    : "Use a new connection key from the host to pair this device once after upgrading.") : "";
   let connection = standalone ? t("Standalone") : t(ROLE[s.role]) + " · " + connectionText(s);
   if (temporary) {
     const recovery = host ? (s.online ? "Restoring shared timer" : "Waiting for a client")

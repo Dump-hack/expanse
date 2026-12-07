@@ -45,6 +45,62 @@ fn host_and_port(f: &Fixture) -> (Lan, u16) {
 }
 
 #[test]
+#[ignore = "requires a shared test directory and a second device on the LAN"]
+fn pair_across_operating_systems_and_resume() {
+    let handoff = PathBuf::from(std::env::var_os("EXPANSE_LAN_TEST_DIR").unwrap());
+    let invitation = handoff.join("invitation.json");
+    let fixture = Fixture::new();
+
+    if let Ok(ip) = std::env::var("EXPANSE_LAN_TEST_HOST_IP") {
+        let port = TcpListener::bind((ip.as_str(), 0)).unwrap().local_addr().unwrap().port();
+        let host = fixture.lan("host");
+        host.host("LAN test host".into(), ip.clone(), port).unwrap();
+        let key = host.status().connection_key.unwrap();
+        let pending = handoff.join("invitation.tmp");
+        fs::write(&pending, serde_json::to_vec(&(ip, key)).unwrap()).unwrap();
+        fs::rename(pending, &invitation).unwrap();
+        for phase in ["paired", "resumed"] {
+            until_across_devices(|| {
+                host.drain().iter().any(|event| matches!(event, LanEvent::Message { kind, payload, .. }
+                    if kind == "ACTION_REQUEST" && payload["phase"] == phase))
+            });
+            host.send("STATE_SNAPSHOT", json!({"phase": phase})).unwrap();
+        }
+        until_across_devices(|| handoff.join("finished").is_file());
+    } else {
+        until_across_devices(|| invitation.is_file());
+        let (ip, key): (String, String) = serde_json::from_slice(&fs::read(&invitation).unwrap()).unwrap();
+        let client = fixture.lan("client");
+        client.pair(ip, key).unwrap();
+        confirm_exchange(&client, "paired");
+        let group = client.status().group_id;
+        client.0.lock().unwrap().stop_worker();
+        let resumed = fixture.lan("client");
+        resumed.resume().unwrap();
+        confirm_exchange(&resumed, "resumed");
+        assert_eq!(resumed.status().group_id, group);
+        fs::write(handoff.join("finished"), []).unwrap();
+    }
+}
+
+fn until_across_devices(mut check: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while !check() {
+        assert!(Instant::now() < deadline, "timed out waiting for the other LAN test device");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn confirm_exchange(client: &Lan, phase: &str) {
+    until_across_devices(|| client.status().online);
+    client.send("ACTION_REQUEST", json!({"phase": phase})).unwrap();
+    until_across_devices(|| {
+        client.drain().iter().any(|event| matches!(event, LanEvent::Message { kind, payload, .. }
+            if kind == "STATE_SNAPSHOT" && payload["phase"] == phase))
+    });
+}
+
+#[test]
 fn short_lived_single_use_invitation_and_lockout() {
     let mut invite = Invitation::new().unwrap();
     let valid = invite.code.clone();

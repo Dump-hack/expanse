@@ -184,7 +184,7 @@ test("device sync pairing and recovery use the intended controls", async t => {
     assert.equal(node("syncMode").hidden, true);
     assert.equal(node("syncReconnectForm").hidden, true);
     assert.equal(node("syncAddress").value, host_ip);
-    assert.match(node("syncRepairHelp").textContent, /pair this Mac once after upgrading/);
+    assert.match(node("syncRepairHelp").textContent, /pair this device once after upgrading/);
     assert.equal(node("syncGroupId").textContent, "saved-group");
     node("syncKey").value = "v1.repair-key";
     await node("syncPairForm").onsubmit(event);

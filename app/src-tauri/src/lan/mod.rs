@@ -433,7 +433,7 @@ impl Lan {
         };
         p.role = "client".into();
         if p.name.is_empty() {
-            p.name = "Mac".into();
+            p.name = if cfg!(windows) { "Windows PC" } else { "Mac" }.into();
         }
         p.ip = addr.ip().to_string();
         p.port = key.port;
@@ -762,7 +762,7 @@ impl Lan {
 
 fn bind(addr: SocketAddr) -> Result<TcpListener> {
     if !interfaces()?.contains(&addr.ip().to_string()) {
-        return Err("The selected LAN address does not belong to this Mac.".into());
+        return Err("The selected LAN address does not belong to this computer.".into());
     }
     let listener = TcpListener::bind(addr).map_err(|e| format!("Cannot listen on {addr}: {e}"))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;

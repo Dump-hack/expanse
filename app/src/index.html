@@ -129,7 +129,7 @@
       <div class="list">
         <div class="row"><label>Connection</label><span id="syncConnection">—</span></div>
         <div class="row" id="syncGroupIdRow" hidden><label>Group ID</label><code id="syncGroupId"></code></div>
-        <div class="row" id="syncLocalRow" hidden><label>This Mac</label><span id="syncLocal"></span></div>
+        <div class="row" id="syncLocalRow" hidden><label>This device</label><span id="syncLocal"></span></div>
         <div class="row" id="syncMemberRow" hidden><label>Paired device</label><span id="syncPeer"></span></div>
         <div class="row" id="syncLastRow" hidden><label>Last sync</label><span id="syncLast"></span></div>
         <div class="row" id="syncCoverageRow" hidden><label>Data coverage</label><span id="syncCoverage"></span></div>
@@ -139,11 +139,11 @@
       <p id="syncError" class="foot" role="alert" hidden></p>
       <p id="syncRepairHelp" class="foot" hidden></p>
       <div id="syncSetup" hidden>
-        <p id="syncSetupHint" class="foot top">Connect two Macs on the same local network. Choose which Mac will keep the shared timer.</p>
-        <div class="seg" id="syncMode"><button data-mode="host">Create a group</button><button data-mode="join">Connect to another Mac</button></div>
+        <p id="syncSetupHint" class="foot top">Connect two computers on the same local network. Choose which computer will keep the shared timer.</p>
+        <div class="seg" id="syncMode"><button data-mode="host">Create a group</button><button data-mode="join">Connect to another computer</button></div>
         <form id="syncPairForm">
           <div class="list">
-            <div class="row" id="syncNameRow"><label for="syncName">This Mac's name</label><input id="syncName" type="text" required maxlength="48" autocomplete="off"></div>
+            <div class="row" id="syncNameRow"><label for="syncName">This device's name</label><input id="syncName" type="text" required maxlength="48" autocomplete="off"></div>
             <div class="row" id="syncInterfaceRow"><label for="syncInterface">Listen on interface</label><select id="syncInterface"></select></div>
             <div class="row" id="syncAddressRow" hidden><label for="syncAddress">Host IP address</label><input id="syncAddress" type="text" autocomplete="off" spellcheck="false"></div>
             <div class="row" id="syncPortRow"><label for="syncPort">Port</label><input id="syncPort" type="number" min="1" max="65535" required></div>
@@ -164,7 +164,7 @@
               <button class="btn" id="syncNewKey">Generate connection key</button>
             </div>
           </div>
-          <div class="row"><label for="syncParticipating">Include this Mac in shared activity</label><input id="syncParticipating" type="checkbox" class="switch"></div>
+          <div class="row"><label for="syncParticipating">Include this device in shared activity</label><input id="syncParticipating" type="checkbox" class="switch"></div>
         </div>
         <form id="syncReconnectForm" hidden>
           <h3 id="syncNetworkHeading">Reconnect to host</h3>
@@ -477,7 +477,7 @@
         <div>
           <div class="wordmark" data-i18n>Expanse</div>
           <p class="muted" id="aboutVersion" data-no-i18n></p>
-          <p>Based on Yonder, with LAN sync for Macs. Released under the MIT license.</p>
+          <p>Based on Yonder, with LAN sync for macOS and Windows. Released under the MIT license.</p>
           <div class="btn-row">
             <a class="btn" href="https://github.com/Dump-hack/expanse">GitHub</a>
             <a class="btn" href="https://github.com/Dump-hack/expanse/issues/new">Report an issue</a>
