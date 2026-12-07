@@ -4,8 +4,8 @@
   SignPath doesn't read this file from the repository: paste it into the SignPath project
   (Artifact configurations > exe) and keep the two in sync.
 
-  Input: the GitHub artifact "yonder-exe-unsigned", a ZIP with yonder.exe at its root.
-  The metadata restrictions make SignPath refuse anything that isn't Yonder at the version
+  Input: the GitHub artifact "yonder-exe-unsigned", a ZIP with Expanse.exe at its root.
+  The metadata restrictions make SignPath refuse anything that isn't Expanse at the version
   the workflow passes in (SignPath Foundation requires product name and version restrictions).
 -->
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
@@ -13,7 +13,7 @@
     <parameter name="version" required="true" />
   </parameters>
   <zip-file>
-    <pe-file path="yonder.exe" product-name="Yonder" product-version="${version}" file-version="${version}">
+    <pe-file path="Expanse.exe" product-name="Expanse" product-version="${version}" file-version="${version}">
       <authenticode-sign />
     </pe-file>
   </zip-file>

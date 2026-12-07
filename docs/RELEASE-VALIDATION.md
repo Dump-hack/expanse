@@ -121,3 +121,9 @@ JavaScript 测试 23 项通过。macOS Rust 测试 266 项通过，4 项默认�
 ### Windows 托盘磨砂背景
 
 从当前工作区交叉编译并覆盖安装 ARM64 开发版。已安装主程序的 SHA-256 与 NSIS 包内主程序一致。Parallels Windows 11 ARM64 在 96 DPI 下打开深色卡片，以同一黑白条纹背景对比前后截图。卡片内采样行的亮度峰谷差从 63.7 降至 13.7（8 位），卡片外缘采样行保持 251.8。点击统计页签和月历入口，三页均保留同一模糊背景和窗口高度。JavaScript 23 项通过，macOS Rust 266 项通过、4 项既有忽略。安装包位于 `dist/expanse-1.0.0-windows-arm64-tray-glass/`。
+
+### Windows 主程序与启动项名称
+
+Parallels Windows 11 ARM64 上从旧版覆盖安装新版，确认安装目录改用 `Expanse.exe`，旧版 `yonder.exe` 已移除。启动项 `Expanse` 的命令改为带引号的新路径，并保留 `--background`。在覆盖安装前临时禁用该启动项，安装后核对 `StartupApproved` 字节保持一致，再恢复虚拟机原来的启用状态。任务管理器「启动应用」已显示 `Expanse.exe`，状态为「已启用」。安装前后设置文件 SHA-256 一致。
+
+ARM64 原生与 x64 仿真安装均通过，已安装主程序与对应 NSIS 包内 SHA-256 一致，PE Machine 分别为 `0xAA64` 和 `0x8664`。虚拟机最终恢复 ARM64 版并打开「憩眺」主窗口。JavaScript 23 项通过。安装包位于 `dist/expanse-1.0.0-windows-arm64-startup-name/` 和 `dist/expanse-1.0.0-windows-x64-startup-name/`。同时更新了工作流及仓库中的 SignPath 文件名，未执行远端签名或发布。

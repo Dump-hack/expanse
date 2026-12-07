@@ -126,13 +126,13 @@ jobs:
 
       # ---- Windows code signing through SignPath (only when SIGN_WINDOWS is true) -----------------
       # tauri-action has just put unsigned Windows installers on the draft release. Here:
-      #   1. sign yonder.exe (SignPath request 1),
+      #   1. sign Expanse.exe (SignPath request 1),
       #   2. rebuild the NSIS and MSI installers around the signed exe with `tauri bundle`,
       #   3. sign both installers (SignPath request 2),
       #   4. replace the draft-release assets with the signed files.
-      # The portable zip step below then packs the signed yonder.exe, and the checksums job runs after
+      # The portable zip step below then packs the signed Expanse.exe, and the checksums job runs after
       # this whole job, so SHA256SUMS.txt describes the signed files.
-      - name: Prepare yonder.exe for signing
+      - name: Prepare Expanse.exe for signing
         id: winsign
         if: env.SIGN_WINDOWS == 'true'
         shell: pwsh
@@ -143,18 +143,18 @@ jobs:
           $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           "version=$version" >> $env:GITHUB_OUTPUT
           New-Item -ItemType Directory -Force ../signing/exe | Out-Null
-          Copy-Item src-tauri/target/release/yonder.exe ../signing/exe/
+          Copy-Item src-tauri/target/release/Expanse.exe ../signing/exe/
 
-      - name: Upload unsigned yonder.exe
+      - name: Upload unsigned Expanse.exe
         id: unsigned-exe
         if: env.SIGN_WINDOWS == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: yonder-exe-unsigned
-          path: signing/exe/yonder.exe
+          path: signing/exe/Expanse.exe
           if-no-files-found: error
 
-      - name: Sign yonder.exe (SignPath)
+      - name: Sign Expanse.exe (SignPath)
         if: env.SIGN_WINDOWS == 'true'
         uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
         with:
@@ -171,7 +171,7 @@ jobs:
           wait-for-completion-timeout-in-seconds: 3600
           output-artifact-directory: signing/exe-signed
 
-      - name: Rebuild the installers around the signed yonder.exe
+      - name: Rebuild the installers around the signed Expanse.exe
         if: env.SIGN_WINDOWS == 'true'
         shell: pwsh
         env:
@@ -180,21 +180,21 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           $version = '${{ steps.winsign.outputs.version }}'
-          $signed = '../signing/exe-signed/yonder.exe'
+          $signed = '../signing/exe-signed/Expanse.exe'
           $sig = Get-AuthenticodeSignature $signed
-          if ($sig.Status -ne 'Valid') { throw "yonder.exe from SignPath isn't validly signed: $($sig.Status) $($sig.StatusMessage)" }
-          Copy-Item $signed src-tauri/target/release/yonder.exe -Force
+          if ($sig.Status -ne 'Valid') { throw "Expanse.exe from SignPath isn't validly signed: $($sig.Status) $($sig.StatusMessage)" }
+          Copy-Item $signed src-tauri/target/release/Expanse.exe -Force
           # `tauri bundle` reuses the compiled binary. --no-binary-patching keeps it byte-for-byte
           # (patching would break the signature). The patch only tells the updater plugin which
           # bundle it came from; without it the plugin asks latest.json for plain "windows-x86_64",
           # which points at the NSIS installer.
           npx tauri bundle --bundles nsis,msi --no-binary-patching
           if ($LASTEXITCODE -ne 0) { throw "tauri bundle failed" }
-          $sig = Get-AuthenticodeSignature src-tauri/target/release/yonder.exe
-          if ($sig.Status -ne 'Valid') { throw "yonder.exe lost its signature while bundling: $($sig.Status)" }
+          $sig = Get-AuthenticodeSignature src-tauri/target/release/Expanse.exe
+          if ($sig.Status -ne 'Valid') { throw "Expanse.exe lost its signature while bundling: $($sig.Status)" }
           New-Item -ItemType Directory -Force ../signing/installers | Out-Null
-          Copy-Item "src-tauri/target/release/bundle/nsis/Yonder_${version}_x64-setup.exe" ../signing/installers/
-          Copy-Item "src-tauri/target/release/bundle/msi/Yonder_${version}_x64_en-US.msi" ../signing/installers/
+          Copy-Item "src-tauri/target/release/bundle/nsis/Expanse_${version}_x64-setup.exe" ../signing/installers/
+          Copy-Item "src-tauri/target/release/bundle/msi/Expanse_${version}_x64_en-US.msi" ../signing/installers/
 
       - name: Upload unsigned installers
         id: unsigned-installers
@@ -228,8 +228,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $version = '${{ steps.winsign.outputs.version }}'
-          $setup = "../signing/installers-signed/Yonder_${version}_x64-setup.exe"
-          $msi = "../signing/installers-signed/Yonder_${version}_x64_en-US.msi"
+          $setup = "../signing/installers-signed/Expanse_${version}_x64-setup.exe"
+          $msi = "../signing/installers-signed/Expanse_${version}_x64_en-US.msi"
           foreach ($f in $setup, $msi) {
             $sig = Get-AuthenticodeSignature $f
             if ($sig.Status -ne 'Valid') { throw "$f isn't validly signed: $($sig.Status) $($sig.StatusMessage)" }
@@ -249,8 +249,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           $version = '${{ steps.winsign.outputs.version }}'
-          $files = "src-tauri/target/release/bundle/nsis/Yonder_${version}_x64-setup.exe",
-                   "src-tauri/target/release/bundle/msi/Yonder_${version}_x64_en-US.msi"
+          $files = "src-tauri/target/release/bundle/nsis/Expanse_${version}_x64-setup.exe",
+                   "src-tauri/target/release/bundle/msi/Expanse_${version}_x64_en-US.msi"
           foreach ($f in $files) {
             Remove-Item "$f.sig" -ErrorAction SilentlyContinue
             npx tauri signer sign $f
@@ -258,7 +258,7 @@ jobs:
           }
           gh release upload $env:GITHUB_REF_NAME ($files | ForEach-Object { "$_.sig" }) --clobber
 
-      # Runs after signing, so on signed releases the zip holds the signed yonder.exe.
+      # Runs after signing, so on signed releases the zip holds the signed Expanse.exe.
       - name: Portable Windows zip
         if: matrix.platform == 'windows-latest'
         shell: pwsh
@@ -266,9 +266,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          $zip = "Yonder_${version}_x64-portable.zip"
+          $zip = "Expanse_${version}_x64-portable.zip"
           New-Item -ItemType Directory -Force src-tauri/target/release/bundle/portable | Out-Null
-          Compress-Archive -Path src-tauri/target/release/yonder.exe -DestinationPath "src-tauri/target/release/bundle/portable/$zip" -Force
+          Compress-Archive -Path src-tauri/target/release/Expanse.exe -DestinationPath "src-tauri/target/release/bundle/portable/$zip" -Force
           if ($env:GITHUB_REF -like 'refs/tags/*') {
             gh release upload $env:GITHUB_REF_NAME "src-tauri/target/release/bundle/portable/$zip" --clobber
           }

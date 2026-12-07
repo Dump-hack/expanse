@@ -5,7 +5,7 @@
   (Artifact configurations > installers) and keep the two in sync.
 
   Input: the GitHub artifact "yonder-installers-unsigned", a ZIP with both installers at its root.
-  The yonder.exe inside them was already signed by the "exe" configuration before `tauri bundle`
+  The Expanse.exe inside them was already signed by the "exe" configuration before `tauri bundle`
   packed it, so this configuration only signs the outer files. SignPath can't open NSIS
   installers, which is why the exe is signed in a separate request first.
 -->
@@ -15,11 +15,11 @@
   </parameters>
   <zip-file>
     <!-- NSIS installer -->
-    <pe-file path="Yonder_${version}_x64-setup.exe" product-name="Yonder" product-version="${version}" file-version="${version}">
+    <pe-file path="Expanse_${version}_x64-setup.exe" product-name="Expanse" product-version="${version}" file-version="${version}">
       <authenticode-sign />
     </pe-file>
     <!-- WiX installer -->
-    <msi-file path="Yonder_${version}_x64_en-US.msi" subject="Yonder">
+    <msi-file path="Expanse_${version}_x64_en-US.msi" subject="Expanse">
       <authenticode-sign />
     </msi-file>
   </zip-file>
