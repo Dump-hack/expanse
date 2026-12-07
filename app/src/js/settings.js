@@ -88,26 +88,28 @@ function checkSharedSettings() {
   }).catch(e => toast(tr(String(e))));
 }
 
-function persistSettings() {
-  return enqueueSettings(async () => {
-    const desired = JSON.parse(JSON.stringify(S));
-    if (!sameSettings(savedSettings, desired)) {
-      try {
-        const revision = await invoke("save_settings", { settings: desired, baseSettings: savedSettings, configRevision });
-        configRevision = revision ?? null;
-        savedSettings = desired;
-      } catch (e) {
-        saveFailed = true;
-        $("#syncReloadRow").hidden = false;
-        throw e;
-      }
+async function writeSettings() {
+  const desired = JSON.parse(JSON.stringify(S));
+  if (!sameSettings(savedSettings, desired)) {
+    try {
+      const revision = await invoke("save_settings", { settings: desired, baseSettings: savedSettings, configRevision });
+      configRevision = revision ?? null;
+      savedSettings = desired;
+    } catch (e) {
+      saveFailed = true;
+      $("#syncReloadRow").hidden = false;
+      throw e;
     }
-    saveFailed = false;
-    $("#syncReloadRow").hidden = true;
-    // Rebase edits made during this write on the effective local settings
-    // before the next queued save. A sync update may have changed those values.
-    if (platform === "macos") await refreshSharedSettings().catch(e => toast(tr(String(e))));
-  });
+  }
+  saveFailed = false;
+  $("#syncReloadRow").hidden = true;
+  // Rebase edits made during this write on the effective local settings
+  // before the next queued save. A sync update may have changed those values.
+  if (platform === "macos") await refreshSharedSettings().catch(e => toast(tr(String(e))));
+}
+
+function persistSettings() {
+  return enqueueSettings(writeSettings);
 }
 
 // ------------------------------------------------------------------ helpers
@@ -1179,10 +1181,13 @@ function initBackup() {
   if (pendingImport) $("#importSettings").textContent = t("Click again to replace your settings");
   $("#exportSettings").onclick = async () => {
     try {
-      const text = await invoke("export_settings");
-      const blob = new Blob([text], { type: "application/json" });
+      clearTimeout(saveTimer);
+      const text = await enqueueSettings(async () => {
+        await writeSettings();
+        return invoke("export_settings");
+      });
       const name = `yonder-settings-${dayKey(new Date())}.yonder.json`;
-      Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: name }).click();
+      download(name, text, "application/json");
       toast(t("Settings exported"));
     } catch (e) {
       toast(tr(String(e)));
@@ -1195,10 +1200,14 @@ function initBackup() {
     const text = pendingImport;
     resetImportButton();
     try {
-      clearTimeout(saveTimer);
       await enqueueSettings(async () => {
-        await invoke("import_settings", { text, configRevision });
-        await loadSettings();
+        const before = JSON.parse(JSON.stringify(S));
+        const restored = await invoke("import_settings", { text });
+        // Keep only edits made while the restore was applying. A pending save
+        // remains queued, so a failed restore leaves existing edits intact.
+        S = mergeSettingsDraft(before, S, restored);
+        savedSettings = restored;
+        configRevision = null;
         saveFailed = false;
         await relocalize();
       });

@@ -7,6 +7,7 @@ use crate::lan_state::{
 };
 use crate::setting_assets::{self, Assembly, AssetKey, AssetRef, WireChunk};
 use crate::setting_entries::{self, LocalSettingVersions, SettingEntries};
+use crate::settings::{Backup, BackupSound, BACKUP_VERSION};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1283,6 +1284,79 @@ impl LanApp {
         let runtime = self.runtime.lock().unwrap();
         let settings = state(app).core.lock().unwrap().settings.clone();
         json!({"settings": settings, "config_revision": if runtime.temporary.is_some() { None } else { runtime.config_revision() }})
+    }
+
+    pub fn export_backup(&self, app: &AppHandle) -> Result<String, String> {
+        let runtime = self.runtime.lock().unwrap();
+        let settings = state(app).core.lock().unwrap().settings.clone();
+        let backup = self.backup_snapshot(&runtime, settings)?;
+        drop(runtime);
+        backup.to_json()
+    }
+
+    fn backup_snapshot(&self, runtime: &Runtime, settings: Settings) -> Result<Backup, String> {
+        AssetKey::from_settings(&settings)?;
+        let read = |key| self.read_backup_asset(runtime, &key);
+        let background = settings.has_image.then(|| read(AssetKey::Background)).transpose()?;
+        let css = (!settings.break_css.is_empty()).then(|| read(AssetKey::Css)).transpose()?;
+        let sounds = settings
+            .custom_sounds
+            .iter()
+            .map(|sound| {
+                Ok(BackupSound {
+                    id: sound.id.clone(),
+                    name: sound.name.clone(),
+                    data_url: read(AssetKey::Sound(sound.id.clone()))?,
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Backup {
+            yonder_backup: BACKUP_VERSION,
+            app_version: env!("CARGO_PKG_VERSION").into(),
+            settings,
+            background,
+            sounds,
+            css,
+        })
+    }
+
+    fn read_backup_asset(&self, runtime: &Runtime, key: &AssetKey) -> Result<String, String> {
+        const INVALID: &str =
+            "A settings attachment is missing or invalid. The backup could not be exported.";
+        let data = if runtime.role == "standalone" {
+            setting_assets::read_asset(&self.dir, key).map_err(|_| INVALID)?.1
+        } else {
+            let expected = &runtime.config_assets().iter()
+                .find(|entry| &entry.asset.key == key).ok_or(INVALID)?.asset;
+            let dir = expected.cache_dir(&self.asset_root(&runtime.group_id)).map_err(|_| INVALID)?;
+            let (actual, data) = setting_assets::read_asset(&dir, key).map_err(|_| INVALID)?;
+            if &actual != expected {
+                return Err(INVALID.into());
+            }
+            data
+        };
+        String::from_utf8(data).map_err(|_| INVALID.into())
+    }
+
+    pub fn restore_backup(&self, app: &AppHandle, backup: Backup) -> Result<Settings, String> {
+        let mut runtime = self.runtime.lock().unwrap();
+        if runtime.role != "standalone" {
+            return Err("Switch to standalone mode to restore a local backup".into());
+        }
+        let st = state(app);
+        let mut core = st.core.lock().unwrap();
+        let desired = backup.settings.clone();
+        let changes = setting_entries::changes(&core.settings, &desired);
+        setting_assets::restore_backup_assets(&self.dir, &backup, || {
+            self.save_edit(app, &mut runtime, &mut core, desired, changes, None)
+        })?;
+        let settings = core.settings.clone();
+        drop(core);
+        drop(runtime);
+        self.publish(app, true);
+        let _ = app.emit("sync-assets", ());
+        super::refresh_local_settings(app);
+        Ok(settings)
     }
 
     pub fn get_stats(&self, app: &AppHandle, scope: Option<&str>, tray: bool) -> StatsReport {
@@ -3568,6 +3642,46 @@ fn validate_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backup_uses_the_effective_settings_and_matching_lan_assets() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = LanApp::new(dir.path().into(), &dir.path().join("settings.json"));
+        let mut runtime = Runtime::new();
+        let mut settings = Settings::default();
+        settings.work_mins = 41;
+        settings.tray_countdown = false;
+        settings.sound = "file:bell".into();
+        settings.custom_sounds.push(crate::settings::CustomSound {
+            id: "bell".into(),
+            name: "Bell".into(),
+        });
+        let key = AssetKey::Sound("bell".into());
+        let local = "data:audio/mpeg;base64,bG9jYWw=";
+        let synced = "data:audio/mpeg;base64,Z3JvdXA=";
+        AssetRef::from_content(key.clone(), local.as_bytes()).unwrap()
+            .write_content(dir.path(), local.as_bytes()).unwrap();
+        assert_eq!(app.backup_snapshot(&runtime, settings.clone()).unwrap().sounds[0].data_url, local);
+
+        let asset = AssetRef::from_content(key.clone(), synced.as_bytes()).unwrap();
+        runtime.role = "client".into();
+        runtime.group_id = Uuid::new_v4().to_string();
+        runtime.local_config.group = Some(GroupSettings {
+            id: runtime.group_id.clone(),
+            assets: vec![VersionedAsset { asset: asset.clone(), revision: 2, modified_at_ms: 50 }],
+            ..Default::default()
+        });
+        assert!(app.backup_snapshot(&runtime, settings.clone()).is_err());
+
+        let cache = asset.cache_dir(&app.asset_root(&runtime.group_id)).unwrap();
+        asset.write_content(&cache, synced.as_bytes()).unwrap();
+        let backup = app.backup_snapshot(&runtime, settings.clone()).unwrap();
+        assert_eq!(backup.sounds[0].data_url, synced);
+        assert_eq!(serde_json::to_value(&backup.settings).unwrap(), serde_json::to_value(&settings).unwrap());
+
+        std::fs::write(key.path(&cache).unwrap(), local).unwrap();
+        assert!(app.backup_snapshot(&runtime, settings).is_err());
+    }
 
     #[cfg(debug_assertions)]
     #[test]

@@ -121,6 +121,8 @@ struct AppState {
     core: Mutex<Core>,
     lan: lan_app::LanApp,
     paths: Paths,
+    /// Serializes local attachment edits with settings backup and restore.
+    settings_assets: Mutex<()>,
     evening: Mutex<evening::Controller>,
     snapshots: Mutex<HashMap<String, String>>,
     /// The break windows currently open, one per monitor.
@@ -1479,11 +1481,6 @@ async fn save_settings(app: AppHandle, settings: Settings, base_settings: Option
     }).await.map_err(|e| e.to_string())?
 }
 
-/// Stores new settings and refreshes everything that depends on them.
-fn apply_settings(app: &AppHandle, settings: Settings) -> Result<(), String> {
-    state(app).lan.save_settings(app, settings, None, None).map(|_| ())
-}
-
 fn refresh_local_settings(app: &AppHandle) {
     let launch = {
         let st = state(app);
@@ -1598,6 +1595,7 @@ async fn save_background(app: AppHandle, data_url: String) -> Result<(), String>
 
 fn save_background_inner(app: &AppHandle, data_url: String) -> Result<(), String> {
     let st = state(app);
+    let _assets = st.settings_assets.lock().unwrap();
     if let Some(result) = st.lan.edit_asset(app, AssetKey::Background, Some(&data_url), |s| {
         s.has_image = true;
         s.background = "image".into();
@@ -1615,7 +1613,9 @@ fn save_background_inner(app: &AppHandle, data_url: String) -> Result<(), String
 
 #[tauri::command]
 async fn get_background(app: AppHandle) -> Option<String> {
-    std::fs::read_to_string(state(&app).lan.asset_path(&AssetKey::Background)?).ok()
+    let st = state(&app);
+    let _assets = st.settings_assets.lock().unwrap();
+    std::fs::read_to_string(st.lan.asset_path(&AssetKey::Background)?).ok()
 }
 
 // --------------------------------------------------------- break screen theme
@@ -1628,6 +1628,7 @@ async fn save_break_css(app: AppHandle, name: String, css: String) -> Result<Str
 
 fn save_break_css_inner(app: &AppHandle, name: String, css: String) -> Result<String, String> {
     let st = state(app);
+    let _assets = st.settings_assets.lock().unwrap();
     let name = settings::css_display_name(&name);
     let css = settings::validate_css(&css)?;
     if let Some(result) = st.lan.edit_asset(app, AssetKey::Css, Some(&css), |s| s.break_css.clone_from(&name)) {
@@ -1646,6 +1647,7 @@ fn save_break_css_inner(app: &AppHandle, name: String, css: String) -> Result<St
 #[tauri::command]
 async fn get_break_css(app: AppHandle) -> Option<String> {
     let st = state(&app);
+    let _assets = st.settings_assets.lock().unwrap();
     if st.core.lock().unwrap().settings.break_css.is_empty() {
         return None;
     }
@@ -1660,6 +1662,7 @@ async fn clear_break_css(app: AppHandle) -> Result<(), String> {
 
 fn clear_break_css_inner(app: &AppHandle) -> Result<(), String> {
     let st = state(app);
+    let _assets = st.settings_assets.lock().unwrap();
     if let Some(result) = st.lan.edit_asset(app, AssetKey::Css, None, |s| s.break_css.clear()) {
         return result;
     }
@@ -1677,28 +1680,11 @@ fn clear_break_css_inner(app: &AppHandle) -> Result<(), String> {
 /// Settings plus the user's own sounds and background, as one JSON document.
 #[tauri::command]
 async fn export_settings(app: AppHandle) -> Result<String, String> {
-    let st = state(&app);
-    let settings = st.core.lock().unwrap().settings.clone();
-    let read = |key| st.lan.asset_path(&key).and_then(|path| std::fs::read_to_string(path).ok());
-    let background = settings.has_image.then(|| read(AssetKey::Background)).flatten();
-    let css = (!settings.break_css.is_empty()).then(|| read(AssetKey::Css)).flatten();
-    let sounds = settings
-        .custom_sounds
-        .iter()
-        .filter_map(|c| {
-            let data_url = read(AssetKey::Sound(c.id.clone()))?;
-            Some(settings::BackupSound { id: c.id.clone(), name: c.name.clone(), data_url })
-        })
-        .collect();
-    let backup = settings::Backup {
-        yonder_backup: settings::BACKUP_VERSION,
-        app_version: env!("CARGO_PKG_VERSION").into(),
-        settings,
-        background,
-        sounds,
-        css,
-    };
-    serde_json::to_string_pretty(&backup).map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = state(&app);
+        let _assets = st.settings_assets.lock().unwrap();
+        st.lan.export_backup(&app)
+    }).await.map_err(|error| error.to_string())?
 }
 
 /// Validates a backup file and says what it contains, without applying anything.
@@ -1716,47 +1702,12 @@ async fn check_backup(text: String) -> Result<serde_json::Value, String> {
 /// Replaces the current settings, custom sounds and background with a backup's.
 #[tauri::command]
 async fn import_settings(app: AppHandle, text: String) -> Result<Settings, String> {
-    if !state(&app).lan.is_standalone() { return Err("Switch to standalone mode to restore a local backup".into()); }
-    let b = settings::parse_backup(&text)?;
-    let st = state(&app);
-    if let Some(dir) = st.paths.background.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    match &b.background {
-        Some(data) => std::fs::write(&st.paths.background, data).map_err(|e| e.to_string())?,
-        None => {
-            let _ = std::fs::remove_file(&st.paths.background);
-        }
-    }
-    // The theme is optional: if it can't be written, carry on without it rather than
-    // leave a half-applied import behind.
-    let mut b = b;
-    match &b.css {
-        Some(css) => {
-            if let Err(_error) = settings::write_break_css(&st.paths.break_css, css) {
-                log_warn!("couldn't restore the break screen stylesheet ({_error}); importing without it");
-                settings::remove_break_css(&st.paths.break_css);
-                b.settings.break_css.clear();
-            }
-        }
-        None => settings::remove_break_css(&st.paths.break_css),
-    }
-    // The backup's sound library replaces ours.
-    if let Ok(dir) = std::fs::read_dir(&st.paths.sounds) {
-        for f in dir.flatten() {
-            if f.path().extension().map(|e| e == "txt").unwrap_or(false) {
-                let _ = std::fs::remove_file(f.path());
-            }
-        }
-    }
-    if !b.sounds.is_empty() {
-        std::fs::create_dir_all(&st.paths.sounds).map_err(|e| e.to_string())?;
-    }
-    for c in &b.sounds {
-        std::fs::write(st.paths.sounds.join(format!("{}.txt", c.id)), &c.data_url).map_err(|e| e.to_string())?;
-    }
-    apply_settings(&app, b.settings)?;
-    Ok(state(&app).core.lock().unwrap().settings.clone())
+    tauri::async_runtime::spawn_blocking(move || {
+        let backup = settings::parse_backup(&text)?;
+        let st = state(&app);
+        let _assets = st.settings_assets.lock().unwrap();
+        st.lan.restore_backup(&app, backup)
+    }).await.map_err(|error| error.to_string())?
 }
 
 // ------------------------------------------------------------ custom sounds
@@ -1777,6 +1728,7 @@ fn add_custom_sound_inner(app: &AppHandle, name: String, data_url: String) -> Re
         return Err("That file is too large (max 8 MB).".into());
     }
     let st = state(app);
+    let _assets = st.settings_assets.lock().unwrap();
     let id = format!("s{}", uuid::Uuid::new_v4().simple());
     let name = name.trim().chars().take(60).collect::<String>();
     let sound = settings::CustomSound { id, name: if name.is_empty() { "Sound".into() } else { name } };
@@ -1799,7 +1751,9 @@ async fn get_custom_sound(app: AppHandle, id: String) -> Option<String> {
     if !valid_sound_id(&id) {
         return None;
     }
-    std::fs::read_to_string(state(&app).lan.asset_path(&AssetKey::Sound(id))?).ok()
+    let st = state(&app);
+    let _assets = st.settings_assets.lock().unwrap();
+    std::fs::read_to_string(st.lan.asset_path(&AssetKey::Sound(id))?).ok()
 }
 
 /// Deletes a sound; anything that used it falls back to a built-in sound.
@@ -1813,6 +1767,7 @@ fn remove_custom_sound_inner(app: &AppHandle, id: String) -> Result<(), String> 
         return Err("Unknown sound.".into());
     }
     let st = state(app);
+    let _assets = st.settings_assets.lock().unwrap();
     if let Some(result) = st.lan.edit_asset(app, AssetKey::Sound(id.clone()), None, |s| remove_custom_sound_settings(s, &id)) {
         return result;
     }
@@ -2565,6 +2520,7 @@ pub fn run() {
                 core: Mutex::new(core),
                 lan,
                 paths,
+                settings_assets: Mutex::new(()),
                 evening: Mutex::new(evening::Controller::default()),
                 snapshots: Mutex::new(HashMap::new()),
                 break_wins: Mutex::new(BreakWins::default()),

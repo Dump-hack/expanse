@@ -528,6 +528,7 @@
   "Click again to replace your settings": "再次点击以替换当前设置",
   "Backup file looks good. Click Import again within 10 seconds to replace your current settings.": "备份文件有效。请在 10 秒内再次点击“导入”以替换当前设置。",
   "Settings exported": "设置已导出",
+  "A settings attachment is missing or invalid. The backup could not be exported.": "设置附件缺失或无效，无法导出备份。",
   "Settings imported": "设置已导入",
   "That isn't an Expanse settings file.": "这不是憩眺的设置文件。",
   "That backup is too large.": "该备份文件太大。",

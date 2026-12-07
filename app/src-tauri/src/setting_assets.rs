@@ -1,5 +1,5 @@
 //! Transports the files referenced by settings without accepting a path from a peer.
-use crate::settings::{valid_sound_id, validate_css, Settings, CSS_MAX_BYTES};
+use crate::settings::{valid_sound_id, validate_css, Backup, Settings, CSS_MAX_BYTES};
 use base64::{engine::general_purpose::STANDARD, read::DecoderReader, Engine};
 use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
@@ -339,6 +339,99 @@ pub fn read_asset(data_dir: &Path, key: &AssetKey) -> Result<(AssetRef, Vec<u8>)
     Ok((AssetRef::from_content(key.clone(), &data)?, data))
 }
 
+/// Installs the backup's attachments and commits the settings as one operation.
+/// Keep originals on the same volume until the settings commit succeeds.
+pub fn restore_backup_assets(
+    data_dir: &Path,
+    backup: &Backup,
+    save: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    AssetKey::from_settings(&backup.settings)?;
+    check_entry(data_dir, true)?;
+    fs::create_dir_all(data_dir).map_err(|error| error.to_string())?;
+    let work = tempfile::Builder::new()
+        .prefix(".restore-settings-")
+        .tempdir_in(data_dir)
+        .map_err(|error| error.to_string())?;
+    let mut incoming = Vec::new();
+    let mut stage = |key: AssetKey, text: &str| -> Result<(), String> {
+        let destination = key.path(data_dir)?;
+        let temporary = key.path(work.path())?;
+        let asset = AssetRef::from_content(key, text.as_bytes())?;
+        asset.write_content(work.path(), text.as_bytes())?;
+        incoming.push((temporary, destination));
+        Ok(())
+    };
+    if let Some(background) = &backup.background {
+        stage(AssetKey::Background, background)?;
+    }
+    if let Some(css) = &backup.css {
+        stage(AssetKey::Css, css)?;
+    }
+    for sound in &backup.sounds {
+        stage(AssetKey::Sound(sound.id.clone()), &sound.data_url)?;
+    }
+
+    let mut existing = Vec::new();
+    for key in [AssetKey::Background, AssetKey::Css] {
+        let path = key.path(data_dir)?;
+        if path.is_file() {
+            existing.push(path);
+        }
+    }
+    let sound_dir = data_dir.join("sounds");
+    check_entry(&sound_dir, true)?;
+    if sound_dir.is_dir() {
+        for entry in fs::read_dir(&sound_dir).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            if entry.path().extension().is_some_and(|ext| ext == "txt")
+                && entry.file_type().map_err(|error| error.to_string())?.is_file()
+            {
+                existing.push(entry.path());
+            }
+        }
+    }
+    if !backup.sounds.is_empty() {
+        fs::create_dir_all(&sound_dir).map_err(|error| error.to_string())?;
+    }
+
+    let mut originals = Vec::new();
+    let mut installed = Vec::new();
+    let result = (|| {
+        for path in existing {
+            let relative = path.strip_prefix(data_dir).map_err(|error| error.to_string())?;
+            let original = work.path().join("originals").join(relative);
+            fs::create_dir_all(original.parent().ok_or("Missing attachment backup directory.")?)
+                .map_err(|error| error.to_string())?;
+            fs::rename(&path, &original).map_err(|error| error.to_string())?;
+            originals.push((original, path));
+        }
+        for (staged, destination) in incoming {
+            fs::rename(staged, &destination).map_err(|error| error.to_string())?;
+            installed.push(destination);
+        }
+        save()
+    })();
+    if let Err(error) = result {
+        let mut rollback_failed = false;
+        for path in installed.into_iter().rev() {
+            rollback_failed |= fs::remove_file(path).is_err();
+        }
+        for (original, destination) in originals.into_iter().rev() {
+            rollback_failed |= fs::rename(original, destination).is_err();
+        }
+        if rollback_failed {
+            let recovery = work.keep();
+            return Err(format!(
+                "{error}. Some original attachments could not be restored. Recovery folder: {}",
+                recovery.display()
+            ));
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WireChunk {
@@ -425,6 +518,40 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn settings_restore_keeps_original_attachments_if_the_settings_write_fails() {
+        let dir = TestDir::new();
+        let background = dir.0.join("background.txt");
+        let css = dir.0.join("break-theme.css");
+        let sounds = dir.0.join("sounds");
+        fs::create_dir(&sounds).unwrap();
+        fs::write(&background, "old background").unwrap();
+        fs::write(&css, "old theme").unwrap();
+        fs::write(sounds.join("old.txt"), "old sound").unwrap();
+        fs::write(sounds.join("notes.md"), "unrelated").unwrap();
+        let backup = crate::settings::parse_backup(
+            r#"{"yonder_backup":1,"settings":{"work_mins":45},"background":"data:image/png;base64,AQIDBA==","css":".title {color:red}","sounds":[{"id":"new","name":"New sound","data_url":"data:audio/wav;base64,AQIDBA=="}]}"#,
+        )
+        .unwrap();
+
+        let result = restore_backup_assets(&dir.0, &backup, || {
+            assert_eq!(fs::read_to_string(&background).unwrap(), "data:image/png;base64,AQIDBA==");
+            assert!(sounds.join("new.txt").is_file());
+            Err("settings write failed".into())
+        });
+        assert_eq!(result.unwrap_err(), "settings write failed");
+        assert_eq!(fs::read_to_string(&background).unwrap(), "old background");
+        assert_eq!(fs::read_to_string(&css).unwrap(), "old theme");
+        assert_eq!(fs::read_to_string(sounds.join("old.txt")).unwrap(), "old sound");
+        assert!(!sounds.join("new.txt").exists());
+        assert_eq!(fs::read_to_string(sounds.join("notes.md")).unwrap(), "unrelated");
+
+        restore_backup_assets(&dir.0, &backup, || Ok(())).unwrap();
+        assert!(!sounds.join("old.txt").exists());
+        assert_eq!(fs::read_to_string(sounds.join("new.txt")).unwrap(), "data:audio/wav;base64,AQIDBA==");
+        assert_eq!(fs::read_to_string(sounds.join("notes.md")).unwrap(), "unrelated");
     }
 
     #[test]

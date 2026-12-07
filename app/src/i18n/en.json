@@ -420,6 +420,7 @@
   "Click again to replace your settings": "Click again to replace your settings",
   "Backup file looks good. Click Import again within 10 seconds to replace your current settings.": "Backup file looks good. Click Import again within 10 seconds to replace your current settings.",
   "Settings exported": "Settings exported",
+  "A settings attachment is missing or invalid. The backup could not be exported.": "A settings attachment is missing or invalid. The backup could not be exported.",
   "Settings imported": "Settings imported",
   "That isn't an Expanse settings file.": "That isn't an Expanse settings file.",
   "That backup is too large.": "That backup is too large.",

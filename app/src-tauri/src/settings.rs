@@ -576,8 +576,25 @@ pub fn remove_break_css(path: &Path) {
 
 /// Format version of an exported `.yonder.json` file.
 pub const BACKUP_VERSION: u32 = 1;
-/// Largest backup file we are willing to parse (it embeds audio and an image).
+/// Largest backup file we write or parse (it embeds audio and an image).
 pub const BACKUP_MAX_BYTES: usize = 80_000_000;
+const BACKUP_TOO_LARGE: &str = "That backup is too large.";
+
+struct BackupJsonWriter(Vec<u8>);
+
+impl std::io::Write for BackupJsonWriter {
+    fn write(&mut self, chunk: &[u8]) -> std::io::Result<usize> {
+        if chunk.len() > BACKUP_MAX_BYTES - self.0.len() {
+            return Err(std::io::Error::other(BACKUP_TOO_LARGE));
+        }
+        self.0.extend_from_slice(chunk);
+        Ok(chunk.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 pub fn valid_sound_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 40 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -610,7 +627,7 @@ pub struct Backup {
 pub fn parse_backup(text: &str) -> Result<Backup, String> {
     const NOT_BACKUP: &str = "That isn't an Expanse settings file.";
     if text.len() > BACKUP_MAX_BYTES {
-        return Err("That backup is too large.".into());
+        return Err(BACKUP_TOO_LARGE.into());
     }
     let value: serde_json::Value = serde_json::from_str(text).map_err(|_| NOT_BACKUP.to_string())?;
     let version = value.get("yonder_backup").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -626,6 +643,19 @@ pub fn parse_backup(text: &str) -> Result<Backup, String> {
 }
 
 impl Backup {
+    /// Encodes a backup without writing past the size limit accepted on restore.
+    pub fn to_json(&self) -> Result<String, String> {
+        let mut output = BackupJsonWriter(Vec::new());
+        serde_json::to_writer_pretty(&mut output, self).map_err(|error| {
+            if error.is_io() {
+                BACKUP_TOO_LARGE.into()
+            } else {
+                error.to_string()
+            }
+        })?;
+        String::from_utf8(output.0).map_err(|error| error.to_string())
+    }
+
     /// Drops what can't be used and keeps every reference consistent.
     fn sanitize(&mut self) {
         let s = &mut self.settings;
@@ -675,6 +705,88 @@ mod tests {
 
     fn backup_json(settings_extra: &str, top_extra: &str) -> String {
         format!(r#"{{"yonder_backup":1,"settings":{{"work_mins":33{settings_extra}}}{top_extra}}}"#)
+    }
+
+    #[test]
+    fn new_backup_round_trips_current_settings_and_asset_references() {
+        let settings = Settings {
+            mode: "custom".into(),
+            work_mins: 43,
+            break_secs: 38,
+            haptics: true,
+            exercises: true,
+            exercises_short: true,
+            prebreak_style: "card".into(),
+            background: "image".into(),
+            has_image: true,
+            break_css: "my-theme.css".into(),
+            sound: "file:my_sound".into(),
+            custom_sounds: vec![CustomSound {
+                id: "my_sound".into(),
+                name: "Chime".into(),
+            }],
+            smart: SmartPause {
+                fullscreen_action: "notify".into(),
+                screen_share: false,
+                ..SmartPause::default()
+            },
+            office_hours: OfficeHours { enabled: true, ..OfficeHours::default() },
+            planned: vec![PlannedBreak { duration_mins: 17, ..PlannedBreak::default() }],
+            wellness: Wellness {
+                reset_after_break: true,
+                custom: vec![Reminder { sound: "file:my_sound".into(), sticky: true, ..Reminder::default() }],
+                ..Wellness::default()
+            },
+            focus: Focus { merge_window_mins: 7, ..Focus::default() },
+            shortcuts: Shortcuts { take_break: "CmdOrCtrl+Alt+B".into(), ..Shortcuts::default() },
+            evening: Evening { enabled: true, dim: 0, ..Evening::default() },
+            tray_countdown: false,
+            tray_icon_countdown: true,
+            launch_at_login: false,
+            theme: "dark".into(),
+            language: "zh".into(),
+            verbose_logging: true,
+            onboarded: true,
+            ..Settings::default()
+        };
+        let original = Backup {
+            yonder_backup: BACKUP_VERSION,
+            app_version: env!("CARGO_PKG_VERSION").into(),
+            settings,
+            background: Some("data:image/png;base64,AAAA".into()),
+            sounds: vec![BackupSound {
+                id: "my_sound".into(),
+                name: "Chime".into(),
+                data_url: "data:audio/mpeg;base64,AAAA".into(),
+            }],
+            css: Some(".title{color:red}".into()),
+        };
+        let text = original.to_json().unwrap();
+        let imported = parse_backup(&text).unwrap();
+        assert_eq!(
+            serde_json::to_value(imported).unwrap(),
+            serde_json::to_value(original).unwrap(),
+        );
+    }
+
+    #[test]
+    fn export_cannot_create_a_backup_larger_than_the_import_limit() {
+        let sounds: Vec<_> = (0..7)
+            .map(|i| BackupSound {
+                id: format!("sound{i}"),
+                name: format!("Sound {i}"),
+                data_url: format!("data:audio/mpeg;base64,{}", "AAAA".repeat(2_874_990)),
+            })
+            .collect();
+        let settings = Settings {
+            custom_sounds: sounds
+                .iter()
+                .map(|sound| CustomSound { id: sound.id.clone(), name: sound.name.clone() })
+                .collect(),
+            ..Settings::default()
+        };
+        let backup = Backup { yonder_backup: BACKUP_VERSION, settings, sounds, ..Backup::default() };
+        assert_eq!(backup.to_json().unwrap_err(), BACKUP_TOO_LARGE);
     }
 
     #[test]
