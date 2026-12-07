@@ -7,12 +7,12 @@ mode=${2:-build}
 case "$architecture" in
   arm64) rust_arch=aarch64; sdk_cache=sdk ;;
   x64) rust_arch=x86_64; sdk_cache=sdk-x64 ;;
-  *) printf 'Usage: %s [arm64|x64] [build|test]\n' "$0" >&2; exit 2 ;;
+  *) printf 'Usage: %s [arm64|x64] [build|release|test]\n' "$0" >&2; exit 2 ;;
 esac
 target=$rust_arch-pc-windows-msvc
 case "$mode" in
-  build|test) ;;
-  *) printf 'Usage: %s [arm64|x64] [build|test]\n' "$0" >&2; exit 2 ;;
+  build|release|test) ;;
+  *) printf 'Usage: %s [arm64|x64] [build|release|test]\n' "$0" >&2; exit 2 ;;
 esac
 
 export XWIN_ARCH=$rust_arch
@@ -45,5 +45,6 @@ cd "$repo_root/app"
 node ../scripts/sync-app-version.mjs --check
 case "$mode" in
   build) npm run tauri -- build --debug --runner cargo-xwin --target "$target" --bundles nsis -- --locked ;;
+  release) npm run tauri -- build --runner cargo-xwin --target "$target" --bundles nsis -- --locked ;;
   test) cargo xwin test --locked --no-run --target "$target" --manifest-path src-tauri/Cargo.toml ;;
 esac

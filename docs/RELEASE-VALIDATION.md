@@ -131,3 +131,10 @@ ARM64 原生与 x64 仿真安装均通过，已安装主程序与对应 NSIS 包
 ### Windows 安装包图标与语言
 
 ARM64、x64 安装包的 PE 资源均包含 `icons/icon.ico` 的六个图标尺寸。两份安装包各含英语、葡萄牙语、西班牙语、法语、德语、简体中文和日语，Tauri 自定义安装文案对应条目齐全。已装旧版的 Windows 11 ARM64 虚拟机中，两份安装包均弹出七语言选择。ARM64 选择简体中文后显示中文欢迎页，x64 选择日语后显示日文欢迎页。Windows Shell 提取的 ARM64 安装包图标与已安装的憩眺图标逐像素一致，资源管理器在新下载目录显示新版图标。产物位于 `dist/expanse-1.0.0-windows-arm64-localized/` 和 `dist/expanse-1.0.0-windows-x64-localized/`。
+
+## 1.0.1 正式构建验证
+
+- `app/package.json` 提供发行版本，Tauri 直接引用。用隔离副本验证同步命令从 1.0.1 升到 1.0.2 后四处清单一致，故意改回单个 Cargo 字段时预检能报错。
+- Apple Silicon 和 Intel 两份 DMG 均核对为 `com.expanse` 1.0.1，挂载后通过镜像、二进制架构和 `Expanse_sign` 签名验证。Intel Mac 实机启动未验证。
+- Windows 11 ARM64 虚拟机依次安装并启动 x64 仿真版和 ARM64 原生版，安装包与主程序均为 1.0.1，可响应的主窗口显示「憩眺」。升级前后设置文件与启动命令一致，最后保留 ARM64 版。两份 Windows 安装包均为未签名的 Release 构建。
+- JavaScript 23 项通过，macOS Rust 266 项通过、4 项既有忽略。四个安装包及通过复核的 `SHA256SUMS.txt` 位于 `dist/expanse-1.0.1/`。
