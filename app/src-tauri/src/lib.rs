@@ -437,6 +437,7 @@ fn toggle_popover(app: &AppHandle, anchor: Option<(f64, f64, f64, f64)>) {
 }
 
 fn show_popover(app: &AppHandle, anchor: Option<(f64, f64, f64, f64)>) {
+    log_debug!("tray card requested");
     if let Some(w) = app.get_webview_window("popover") {
         let _ = w.set_focus();
         return;
@@ -444,7 +445,7 @@ fn show_popover(app: &AppHandle, anchor: Option<(f64, f64, f64, f64)>) {
     remember_before_focus(app);
     let anchor = anchor.or_else(|| popover_cursor_position(app).map(|(x, y)| (x, y, 0.0, 0.0)));
     *state(app).popover_anchor.lock().unwrap() = anchor;
-    let Ok(w) = WebviewWindowBuilder::new(app, "popover", WebviewUrl::App("popover.html".into()))
+    let result = WebviewWindowBuilder::new(app, "popover", WebviewUrl::App("popover.html".into()))
         .title(&app.package_info().name)
         .inner_size(POPOVER_W, 420.0)
         .decorations(false)
@@ -454,10 +455,15 @@ fn show_popover(app: &AppHandle, anchor: Option<(f64, f64, f64, f64)>) {
         .skip_taskbar(true)
         .resizable(false)
         .visible(false)
-        .build()
-    else {
-        restore_after_focus(app);
-        return;
+        .focused(!cfg!(windows))
+        .build();
+    let w = match result {
+        Ok(window) => window,
+        Err(_error) => {
+            log_warn!("couldn't create the tray card: {_error}");
+            restore_after_focus(app);
+            return;
+        }
     };
     // Close when it loses focus (a click anywhere else). Ignore a blur that arrives
     // before it ever had focus.
@@ -465,13 +471,31 @@ fn show_popover(app: &AppHandle, anchor: Option<(f64, f64, f64, f64)>) {
     let popover = w.clone();
     let handle = app.clone();
     w.on_window_event(move |ev| match ev {
-        tauri::WindowEvent::Focused(true) => had_focus.store(true, Ordering::SeqCst),
+        tauri::WindowEvent::Focused(true) => {
+            log_debug!("tray card focused");
+            had_focus.store(true, Ordering::SeqCst);
+        }
         tauri::WindowEvent::Focused(false) if had_focus.load(Ordering::SeqCst)
             && !state(&handle).popover_menu_open.load(Ordering::SeqCst) => {
+            log_debug!("tray card lost focus");
             #[cfg(target_os = "macos")]
             remember_tray_blur(&handle);
             let closing = popover.clone();
-            std::thread::spawn(move || { let _ = closing.destroy(); });
+            std::thread::spawn(move || {
+                #[cfg(windows)]
+                {
+                    // WebView2 can briefly give focus back to the host window while
+                    // attaching its controller. Close only after a sustained blur.
+                    std::thread::sleep(Duration::from_millis(80));
+                    if !closing.is_visible().unwrap_or(false)
+                        || closing.is_focused().unwrap_or(false)
+                        || state(closing.app_handle()).popover_menu_open.load(Ordering::SeqCst)
+                    {
+                        return;
+                    }
+                }
+                let _ = closing.destroy();
+            });
         }
         tauri::WindowEvent::Destroyed => {
             #[cfg(not(target_os = "macos"))]
@@ -1829,8 +1853,13 @@ async fn fit_window(window: WebviewWindow, width: f64, height: f64, align: Optio
         }
         // Subsequent content resizes must not take focus from a native menu or another app.
         if !window.is_visible().unwrap_or(true) {
-            let _ = window.show();
-            let _ = window.set_focus();
+            if let Err(_error) = window.show() {
+                log_warn!("couldn't show the tray card: {_error}");
+            }
+            if let Err(_error) = window.set_focus() {
+                log_warn!("couldn't focus the tray card: {_error}");
+            }
+            log_debug!("tray card laid out and shown");
         }
         return;
     }
@@ -1879,22 +1908,26 @@ fn platform_name() -> &'static str {
 
 // ======================================================================= tray
 
-/// The supplied menu bar artwork, rendered as a Retina template image.
-#[cfg(target_os = "macos")]
-fn tray_icon(_light_taskbar: bool, paused: bool) -> tauri::image::Image<'static> {
+/// Expanse's eye glyph, drawn as a template on macOS and tinted on Windows.
+#[cfg(any(target_os = "macos", windows))]
+fn tray_icon(light_taskbar: bool, paused: bool) -> tauri::image::Image<'static> {
     let icon = tauri::image::Image::from_bytes(include_bytes!("../macos/menubar@2x.png"))
         .expect("the embedded menu bar PNG must be valid");
     let opacity = if paused { 0.45 } else { 1.0 };
-    let rgba = icon
-        .rgba()
-        .chunks_exact(4)
-        .flat_map(|pixel| [0, 0, 0, (f32::from(pixel[3]) * opacity).round() as u8])
-        .collect();
-    tauri::image::Image::new_owned(rgba, icon.width(), icon.height())
+    let brightness = if cfg!(windows) && !light_taskbar { 255 } else { 0 };
+    let height = if cfg!(windows) { icon.width() } else { icon.height() };
+    let row_bytes = icon.width() as usize * 4;
+    let offset = ((height - icon.height()) / 2) as usize * row_bytes;
+    let mut rgba = vec![0; row_bytes * height as usize];
+    for (source, pixel) in icon.rgba().chunks_exact(4).zip(rgba[offset..].chunks_exact_mut(4)) {
+        let alpha = (f32::from(source[3]) * opacity).round() as u8;
+        pixel.copy_from_slice(&[brightness, brightness, brightness, alpha]);
+    }
+    tauri::image::Image::new_owned(rgba, icon.width(), height)
 }
 
 /// The one-color horizon glyph, tinted for the current taskbar.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn tray_icon(light_taskbar: bool, paused: bool) -> tauri::image::Image<'static> {
     const SIZE: u32 = 32;
     let rgb = if light_taskbar { [0, 0, 0] } else { [255, 255, 255] };
@@ -1944,8 +1977,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let (sep1, sep2) = (PredefinedMenuItem::separator(app)?, PredefinedMenuItem::separator(app)?);
     let linux = cfg!(target_os = "linux");
     let mut items: Vec<&dyn IsMenuItem<Wry>> = vec![&status, &sep1];
-    // Many AppIndicator hosts never report tray clicks, so Linux opens the popover from the menu.
-    if linux {
+    // Linux hosts can omit click events. Windows also offers the card from the keyboard-accessible menu.
+    if !cfg!(target_os = "macos") {
         items.push(&show_status.0);
     }
     items.extend([&take.0 as &dyn IsMenuItem<Wry>, &skip.0, &focus.0, &evening.0, &pause, &resume.0, &sep2, settings, quit_item]);
@@ -1981,6 +2014,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                     return;
                 }
                 if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } = ev {
+                    log_debug!("tray left click released");
                     if cfg!(target_os = "linux") {
                         return;
                     }

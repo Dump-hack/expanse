@@ -980,7 +980,7 @@ impl ProcessScanner {
 
 /// Rasterizes the Yonder tray glyph (low sun on a horizon, one reflection),
 /// drawn on a 16-unit grid, as RGBA at `size` px with 4x4 supersampling.
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(any(not(any(target_os = "macos", windows)), test))]
 pub fn tray_glyph(size: u32, rgb: [u8; 3], alpha: f32) -> Vec<u8> {
     fn rrect(u: f32, v: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> bool {
         if u < x0 || u > x1 || v < y0 || v > y1 {
