@@ -50,7 +50,20 @@ cd expanse
 
 ## macOS 发行签名
 
-憩眺的本地发行流程复用同一自签名身份。这样的安装包未经 Apple 公证，首次打开可能被 Gatekeeper 拦截。请从官方仓库下载并校验安装包，再按系统提供的选项在「系统设置 → 隐私与安全性」中单独放行。升级前请先退出憩眺，再用已校验的新版本替换「应用程序」中的旧版。[本地发行指南](docs/RELEASE.md) · [官方发行页](https://github.com/Dump-hack/expanse/releases)
+憩眺的本地发行流程复用同一自签名身份。安装包未经 Apple 公证，首次打开可能被 Gatekeeper 拦截。[本地发行指南](docs/RELEASE.md)
+
+### 首次打开憩眺
+
+下载对应芯片的 DMG，核对发布说明中的 SHA-256，再把 `Expanse.app` 拖进「应用程序」。升级时请先退出旧版，再用已校验的新版替换。[官方发行页](https://github.com/Dump-hack/expanse/releases)
+
+如果 macOS 因无法验证开发者而拦截已安装的憩眺，可在「终端」运行以下命令，清除这份应用的下载隔离标记并打开它。
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/Expanse.app"
+open "/Applications/Expanse.app"
+```
+
+如果仍收到提示，先尝试打开一次憩眺，再到「系统设置 → 隐私与安全性」选择「仍要打开」。校验值不一致或 macOS 报告恶意软件时，请停止打开。[Apple 支持](https://support.apple.com/zh-cn/102445)
 
 ## 参与贡献与许可证
 

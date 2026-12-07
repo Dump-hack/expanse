@@ -50,7 +50,20 @@ Open the `Expanse.app` path printed by the build. In Settings, open **Device syn
 
 ## macOS release signing
 
-The local release process uses a persistent self-signed identity. These packages are not Apple-notarized, so Gatekeeper may block the first launch. Verify the package from the official repository and use the per-app option in **System Settings → Privacy & Security** if macOS offers it. To upgrade, quit Expanse and replace it in Applications with the verified version. [Release guide](docs/RELEASE.md) · [Official releases](https://github.com/Dump-hack/expanse/releases)
+The local release process uses a persistent self-signed identity. The packages ship without Apple notarization, so Gatekeeper may block the first launch. [Release guide](docs/RELEASE.md)
+
+### Open Expanse for the first time
+
+Download the DMG for your Mac, compare its SHA-256 with the value in the release notes, and drag `Expanse.app` into **Applications**. To upgrade, quit the old copy first and replace it with the verified version. [Official releases](https://github.com/Dump-hack/expanse/releases)
+
+If macOS blocks the installed app because it cannot verify the developer, use the commands below in Terminal to remove the download quarantine attribute from that copy of Expanse and open it.
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/Expanse.app"
+open "/Applications/Expanse.app"
+```
+
+If the warning persists, try opening Expanse once and choose **Open Anyway** in **System Settings → Privacy & Security**. Stop if the checksum differs or macOS reports malware. [Apple Support](https://support.apple.com/en-us/102445)
 
 ## Contributing and license
 
