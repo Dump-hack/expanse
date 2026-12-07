@@ -53,8 +53,13 @@ release_sign_main() (
   # changed config rather than silently discarding new entitlements or runtimes.
   tauri_dir="$repo_dir/app/src-tauri"
   config="$tauri_dir/tauri.conf.json"
-  [[ ! -e "$tauri_dir/tauri.macos.conf.json" && ! -e "$tauri_dir/tauri.macos.conf.json5" &&
-     ! -e "$tauri_dir/Tauri.macos.toml" ]] || release_die 'Review the macOS override before signing.'
+  macos_override="$tauri_dir/tauri.macos.conf.json"
+  [[ ! -e "$tauri_dir/tauri.macos.conf.json5" && ! -e "$tauri_dir/Tauri.macos.toml" ]] ||
+    release_die 'Review the macOS override before signing.'
+  if [[ -e $macos_override || -L $macos_override ]]; then
+    [[ ! -L $macos_override && $(/usr/bin/plutil -convert json -o - -- "$macos_override") == '{"mainBinaryName":"Expanse"}' ]] ||
+      release_die 'Review changes beyond the macOS executable name before signing.'
+  fi
   [[ $(/usr/bin/plutil -type bundle.macOS "$config") == dictionary ]] \
     || release_die 'Unable to read the bundle.macOS configuration.'
   for setting in bundle.macOS.entitlements bundle.externalBin bundle.macOS.frameworks; do
