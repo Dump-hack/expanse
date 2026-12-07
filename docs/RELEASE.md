@@ -49,23 +49,26 @@ mkdir -p "$HOME/.config/expanse"
 
 ## 构建和打包
 
-确认 `app/src-tauri/tauri.conf.json` 的版本与待发版本一致，并选用尚不存在的输出目录。正式发行可以在一台 Mac 上交叉编译两个架构。`--release-targets` 安装两个 macOS Rust 目标，Node.js 和 Rust 工具链仍按构建 Mac 的架构运行。
+应用发行版本由 `app/package.json` 提供。Tauri 直接引用该文件，构建和发行脚本也从这里读取。要升版，在仓库根目录运行 `npm --prefix app run version:sync -- 新版本号`，这会同时更新 Cargo 和 npm 锁文件中必须记录的版本。构建前会检查这些值是否一致。
+
+正式发行可以在一台 Mac 上交叉编译两个架构。`--release-targets` 安装两个 macOS Rust 目标，Node.js 和 Rust 工具链仍按构建 Mac 的架构运行。请选择尚不存在的输出目录。
 
 ```bash
 ./scripts/install-dev-deps.sh --release-targets
 mkdir -p "$PWD/dist"
-./scripts/release-macos.sh --version 1.0.0 \
+version=$(node -p 'require("./app/package.json").version')
+./scripts/release-macos.sh \
   --identity-dir "$HOME/.config/expanse/system-signing-identity-com.expanse" \
   --keychain /Library/Keychains/System.keychain \
-  --output "$PWD/dist/expanse-1.0.0-com.expanse"
+  --output "$PWD/dist/expanse-${version}-macos"
 ```
 
-脚本先校验证书和钥匙串，再运行现有 JS 和 Rust 测试。两个 Rust 目标分别编译，App 分别签名和打包。每个 DMG 都会重新挂载，检查包内 App 的实际 Mach-O 架构、签名和固定 DR。1.0.0 的输出目录包含以下文件和一份 `SHA256SUMS.txt`。
+脚本先校验证书和钥匙串，再运行现有 JS 和 Rust 测试。两个 Rust 目标分别编译，App 分别签名和打包。每个 DMG 都会重新挂载，检查包内 App 的实际 Mach-O 架构、签名和固定 DR。输出目录包含以下文件和一份 `SHA256SUMS.txt`。
 
 | 适用设备 | Rust 目标 | DMG |
 | --- | --- | --- |
-| Apple Silicon Mac | `aarch64-apple-darwin` | `Expanse_1.0.0_arm64_release.dmg` |
-| Intel Mac | `x86_64-apple-darwin` | `Expanse_1.0.0_x86_64_release.dmg` |
+| Apple Silicon Mac | `aarch64-apple-darwin` | `Expanse_<版本>_arm64_release.dmg` |
+| Intel Mac | `x86_64-apple-darwin` | `Expanse_<版本>_x86_64_release.dmg` |
 
 加上 `--zip` 会为每个架构多生成一个 ZIP，解包验签后纳入同一份校验清单。脚本将产物保留在本机，并拒绝覆盖已有输出目录。使用专用测试钥匙串时，操作者事先解锁，由发行脚本在签名后锁定。
 

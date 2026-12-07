@@ -1,6 +1,6 @@
 [package]
 name = "yonder"
-version = "1.0.0"
+version = "1.0.1"
 description = "A tiny, open-source break reminder"
 authors = ["Yonder contributors"]
 license = "MIT"

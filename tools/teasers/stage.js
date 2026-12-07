@@ -9,9 +9,9 @@ const APP_VERSION = (() => {
     const x = new XMLHttpRequest();
     x.open("GET", "/version", false);
     x.send();
-    return x.status === 200 ? x.responseText.trim() : "1.0.0";
+    return x.status === 200 ? x.responseText.trim() : "";
   } catch {
-    return "1.0.0";
+    return "";
   }
 })();
 

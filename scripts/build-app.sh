@@ -117,6 +117,7 @@ esac
 yonder_configure_toolchain check "$target" 3>&-
 cd "$YONDER_REPO_ROOT/app"
 [[ -x node_modules/.bin/tauri ]] || yonder_die 'Run ./scripts/install-dev-deps.sh before building.'
+node ../scripts/sync-app-version.mjs --check
 
 # Reuse one Cargo target directory. Cargo separates build profiles and architectures.
 export CARGO_TARGET_DIR="$PWD/src-tauri/target/macos-local/build"
@@ -144,11 +145,12 @@ bundle_dir="$target_dir/$profile/bundle"
 if [[ -n $stage ]]; then
   config_fields=$(node -e '
     const config = require("./src-tauri/tauri.conf.json");
+    const version = require("./package.json").version;
     const fields = [
       config.productName,
       config.identifier,
-      config.version,
-      config.bundle?.macOS?.bundleVersion ?? config.version,
+      version,
+      config.bundle?.macOS?.bundleVersion ?? version,
     ];
     if (fields.some(field => typeof field !== "string" || !field || /[\/\r\n\0]/.test(field)) ||
         [".", ".."].includes(config.productName)) {

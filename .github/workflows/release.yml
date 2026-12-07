@@ -58,6 +58,7 @@ jobs:
           workspaces: app/src-tauri -> target
 
       - run: npm ci || npm install
+      - run: node ../scripts/sync-app-version.mjs --check
 
       # macOS signing and notarization: inert until the APPLE_* secrets exist. The variables are only
       # exported when they have values, because tauri treats an empty APPLE_SIGNING_IDENTITY or
@@ -140,7 +141,7 @@ jobs:
           ORG_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
         run: |
           if (-not $env:ORG_ID) { throw "SIGNPATH_API_TOKEN is set, but the SIGNPATH_ORGANIZATION_ID repository variable is missing." }
-          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           "version=$version" >> $env:GITHUB_OUTPUT
           New-Item -ItemType Directory -Force ../signing/exe | Out-Null
           Copy-Item src-tauri/target/release/Expanse.exe ../signing/exe/
@@ -265,7 +266,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $zip = "Expanse_${version}_x64-portable.zip"
           New-Item -ItemType Directory -Force src-tauri/target/release/bundle/portable | Out-Null
           Compress-Archive -Path src-tauri/target/release/Expanse.exe -DestinationPath "src-tauri/target/release/bundle/portable/$zip" -Force

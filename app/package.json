@@ -1,7 +1,7 @@
 {
   "name": "expanse",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Expanse — an open-source break reminder with LAN sync for Macs.",
   "license": "MIT",
   "scripts": {
@@ -10,6 +10,7 @@
     "build": "tauri build",
     "build:windows-arm64:cross": "bash ../scripts/build-windows-cross.sh arm64",
     "build:windows-x64:cross": "bash ../scripts/build-windows-cross.sh x64",
+    "version:sync": "node ../scripts/sync-app-version.mjs",
     "icons": "tauri icon src/assets/logo.svg --fit contain"
   },
   "devDependencies": {

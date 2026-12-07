@@ -6,7 +6,7 @@ scripts_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 repo_root=${scripts_dir%/*}
 source "$scripts_dir/sign-macos.sh"
 
-usage='Usage: ./scripts/release-macos.sh --version VERSION --identity-dir ABS_PATH --keychain ABS_PATH --output ABS_NEW_DIR [--zip]'
+usage='Usage: ./scripts/release-macos.sh --identity-dir ABS_PATH --keychain ABS_PATH --output ABS_NEW_DIR [--version VERSION] [--zip]'
 targets=(aarch64-apple-darwin x86_64-apple-darwin)
 version=''
 identity_dir=''
@@ -29,7 +29,7 @@ while [[ $# -gt 0 ]]; do
   esac
   shift 2
 done
-[[ -n $version && $identity_dir == /* && $keychain == /* && $output == /* ]] || release_die "$usage"
+[[ $identity_dir == /* && $keychain == /* && $output == /* ]] || release_die "$usage"
 [[ ! -e $output && ! -L $output && -d ${output%/*}/ ]] ||
   release_die 'The output directory must be new, with an existing parent.'
 
@@ -41,8 +41,9 @@ if [[ -n $source_status ]]; then
   printf '%s\n' 'Building with local changes under app/ or scripts/.' >&2
 fi
 config="$repo_root/app/src-tauri/tauri.conf.json"
-configured_version=$(/usr/bin/plutil -extract version raw -o - -- "$config")
+configured_version=$(/usr/bin/plutil -extract version raw -o - -- "$repo_root/app/package.json")
 configured_id=$(/usr/bin/plutil -extract identifier raw -o - -- "$config")
+version=${version:-$configured_version}
 [[ $version == "$configured_version" ]] || release_die "Requested version differs from the Tauri version: $configured_version"
 release_identity_load "$identity_dir"
 [[ $configured_id == "$RELEASE_BUNDLE_ID" ]] || release_die 'The approved signing identity belongs to a different Bundle ID.'
@@ -75,6 +76,7 @@ fi
     yonder_require_rust_target check "$target"
   done
   cd -- "$repo_root/app"
+  node ../scripts/sync-app-version.mjs --check
   node --test src/js/*.test.mjs
   CARGO_TARGET_DIR="$repo_root/app/src-tauri/target/macos-local/build" \
     cargo test --locked --target "$YONDER_TARGET" --manifest-path src-tauri/Cargo.toml

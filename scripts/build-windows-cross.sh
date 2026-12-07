@@ -42,6 +42,7 @@ SH
 fi
 
 cd "$repo_root/app"
+node ../scripts/sync-app-version.mjs --check
 case "$mode" in
   build) npm run tauri -- build --debug --runner cargo-xwin --target "$target" --bundles nsis -- --locked ;;
   test) cargo xwin test --locked --no-run --target "$target" --manifest-path src-tauri/Cargo.toml ;;

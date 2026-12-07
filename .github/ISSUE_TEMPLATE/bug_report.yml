@@ -30,7 +30,7 @@ body:
     id: version
     attributes:
       label: Expanse version
-      placeholder: "1.0.0 (Settings → About)"
+      placeholder: "As shown in Settings → About"
     validations:
       required: true
   - type: input
