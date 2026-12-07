@@ -1,9 +1,64 @@
 #!/bin/bash
 set -euo pipefail
 
-source "$(dirname "${BASH_SOURCE[0]}")/install-dev-deps.sh"
+usage='Usage: ./scripts/build-app.sh [dev|release|dev-dmg|release-dmg]
+       ./scripts/build-app.sh release --stage-dir ABSOLUTE_PATH [--target aarch64-apple-darwin|x86_64-apple-darwin]'
+stage=''
+target=''
+if [[ $# -gt 1 ]]; then
+  if [[ ( $# -ne 3 && $# -ne 5 ) || $1 != release || $2 != --stage-dir ]]; then
+    printf '%s\n' "$usage" >&2
+    exit 1
+  fi
+  if [[ $# -eq 5 ]]; then
+    if [[ $4 != --target || -z $5 ]]; then
+      printf '%s\n' "$usage" >&2
+      exit 1
+    fi
+    target=$5
+  fi
+  # Only the final, validated path goes to the caller's stdout.
+  exec 3>&1 1>&2
+fi
 
-usage='Usage: ./scripts/build-app.sh [dev|release|dev-dmg|release-dmg]'
+source "$(dirname "${BASH_SOURCE[0]}")/install-dev-deps.sh" 3>&-
+
+check_stage() {
+  local entries
+  [[ -d $stage && ! -L $stage && $(cd -- "$stage" && pwd -P) == "$stage" &&
+     $(/usr/bin/stat -f '%u:%Lp:%d:%i' "$stage") == "$stage_identity" ]] ||
+    yonder_die 'Release staging directory changed.'
+  entries=$(/usr/bin/find "$stage" -mindepth 1 -maxdepth 1 -print -quit)
+  [[ -z $entries ]] || yonder_die 'Release staging directory must be empty.'
+}
+
+check_build_dirs() {
+  local dir
+  for dir; do
+    [[ ! -L $dir && ( ! -e $dir || -d $dir ) ]] ||
+      yonder_die "Invalid build directory: $dir"
+  done
+}
+
+check_release_bundle() {
+  local app=$1 plist executable
+  plist="$app/Contents/Info.plist"
+  [[ -d $app && ! -L $app && ! -L $app/Contents && -f $plist && ! -L $plist &&
+     ! -e $app/Contents/_CodeSignature && ! -L $app/Contents/_CodeSignature ]] ||
+    yonder_die "Invalid unsigned App bundle: $app"
+  [[ $(/usr/bin/plutil -extract CFBundleIdentifier raw "$plist") == "$bundle_identifier" &&
+     $(/usr/bin/plutil -extract CFBundleShortVersionString raw "$plist") == "$bundle_version" &&
+     $(/usr/bin/plutil -extract CFBundleVersion raw "$plist") == "$build_version" ]] ||
+    yonder_die "Unexpected bundle identity or version: $app"
+  executable=$(/usr/bin/plutil -extract CFBundleExecutable raw "$plist")
+  [[ -n $executable && $executable != */* && $executable != . && $executable != .. &&
+     $executable != *$'\n'* && $executable != *$'\r'* ]] ||
+    yonder_die "Invalid CFBundleExecutable: $app"
+  executable="$app/Contents/MacOS/$executable"
+  [[ ! -L $app/Contents/MacOS && -f $executable && ! -L $executable && -x $executable &&
+     $(/usr/bin/lipo -archs "$executable") == "$target_arch" ]] ||
+    yonder_die "Invalid main executable or architecture: $app"
+}
 
 case $# in
   0)
@@ -27,6 +82,21 @@ case $# in
     done
     ;;
   1) mode=$1 ;;
+  3|5)
+    mode=release
+    stage=$3
+    while [[ $stage == */ && $stage != / ]]; do stage=${stage%/}; done
+    [[ $stage == /* && $stage != / && $stage != */. && $stage != */.. &&
+       $stage != *$'\n'* && $stage != *$'\r'* && -d $stage && ! -L $stage ]] ||
+      yonder_die 'Expected an absolute release staging directory without symlinks or line breaks.'
+    stage=$(cd -- "$stage" && pwd -P)
+    [[ $stage != / && $stage != *$'\n'* && $stage != *$'\r'* ]] ||
+      yonder_die 'Invalid release staging path.'
+    stage_identity=$(/usr/bin/stat -f '%u:%Lp:%d:%i' "$stage")
+    [[ $stage_identity == "$EUID:700:"* ]] ||
+      yonder_die 'Release staging requires a directory owned by the caller with mode 0700.'
+    check_stage
+    ;;
   *) yonder_die "$usage" ;;
 esac
 
@@ -44,28 +114,95 @@ case $app_mode in
   *) yonder_die "$usage" ;;
 esac
 
-yonder_configure_toolchain check
+yonder_configure_toolchain check "$target" 3>&-
 cd "$YONDER_REPO_ROOT/app"
 [[ -x node_modules/.bin/tauri ]] || yonder_die 'Run ./scripts/install-dev-deps.sh before building.'
 
 # Reuse one Cargo target directory. Cargo separates build profiles and architectures.
 export CARGO_TARGET_DIR="$PWD/src-tauri/target/macos-local/build"
 export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-1}"
+if [[ -n $stage ]]; then
+  repo_root=$(cd -- "$YONDER_REPO_ROOT" && pwd -P)
+  [[ $(pwd -P) == "$repo_root/app" ]] || yonder_die 'The app directory must not be a symlink.'
+  CARGO_TARGET_DIR="$repo_root/app/src-tauri/target/macos-local/build"
+  build_dirs=("$repo_root/app/src-tauri" "$repo_root/app/src-tauri/target"
+    "$repo_root/app/src-tauri/target/macos-local" "$CARGO_TARGET_DIR")
+  check_build_dirs "${build_dirs[@]}"
+  case "$stage" in "$CARGO_TARGET_DIR"|"$CARGO_TARGET_DIR/"*) yonder_die 'Staging overlaps Cargo output.' ;; esac
+  case "$CARGO_TARGET_DIR" in "$stage/"*) yonder_die 'Staging contains Cargo output.' ;; esac
+fi
 mkdir -p "$CARGO_TARGET_DIR"
 # Serialize Tauri bundling so concurrent invocations cannot overwrite the same app.
-exec 9>>"$CARGO_TARGET_DIR/.yonder-build.lock"
+lock_file="$CARGO_TARGET_DIR/.yonder-build.lock"
+[[ ! -L $lock_file && ( ! -e $lock_file || -f $lock_file ) ]] ||
+  yonder_die "Invalid build lock: $lock_file"
+exec 9>>"$lock_file"
 /usr/bin/lockf 9
-product_name=$(node -p 'require("./src-tauri/tauri.conf.json").productName')
+
+target_dir="$CARGO_TARGET_DIR/$YONDER_TARGET"
+bundle_dir="$target_dir/$profile/bundle"
+if [[ -n $stage ]]; then
+  config_fields=$(node -e '
+    const config = require("./src-tauri/tauri.conf.json");
+    const fields = [
+      config.productName,
+      config.identifier,
+      config.version,
+      config.bundle?.macOS?.bundleVersion ?? config.version,
+    ];
+    if (fields.some(field => typeof field !== "string" || !field || /[\/\r\n\0]/.test(field)) ||
+        [".", ".."].includes(config.productName)) {
+      throw new Error("Invalid product name, bundle identifier, or version in Tauri config.");
+    }
+    process.stdout.write(fields.join("\n"));
+  ')
+  {
+    IFS= read -r product_name
+    IFS= read -r bundle_identifier
+    IFS= read -r bundle_version
+    IFS= read -r build_version
+  } <<< "$config_fields"
+  case $YONDER_TARGET in
+    aarch64-apple-darwin) target_arch=arm64 ;;
+    x86_64-apple-darwin) target_arch=x86_64 ;;
+    *) yonder_die "Unsupported macOS build target: $YONDER_TARGET" ;;
+  esac
+  build_dirs+=("$target_dir" "$target_dir/$profile" "$bundle_dir" "$bundle_dir/macos")
+  check_build_dirs "${build_dirs[@]}"
+  check_stage
+else
+  product_name=$(node -p 'require("./src-tauri/tauri.conf.json").productName')
+fi
+bundle="$bundle_dir/macos/$product_name.app"
+
+if [[ -n $stage && ( -e $bundle || -L $bundle ) ]]; then
+  old_plist="$bundle/Contents/Info.plist"
+  [[ -d $bundle && ! -L $bundle && ! -L $bundle/Contents &&
+     -f $old_plist && ! -L $old_plist &&
+     $(/usr/bin/plutil -extract CFBundleIdentifier raw "$old_plist") == "$bundle_identifier" ]] ||
+    yonder_die "Cannot safely replace the previous bundle: $bundle"
+  # A successful invocation must produce a new bundle, not reuse a stale bundle.
+  rm -rf -- "$bundle"
+fi
 printf 'Building %s for %s into %s\n' "$mode" "$YONDER_TARGET" "$CARGO_TARGET_DIR"
 
 # Use only the repository's ad-hoc identity for dev, even in a signing-enabled shell.
 unset APPLE_SIGNING_IDENTITY APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
 unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH
 unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
-npm run tauri -- build --target "$YONDER_TARGET" --bundles app --ci "${build_options[@]}" -- --locked
+npm run tauri -- build --target "$YONDER_TARGET" --bundles app --ci "${build_options[@]}" -- --locked 3>&-
 
-bundle_dir="$CARGO_TARGET_DIR/$YONDER_TARGET/$profile/bundle"
-bundle="$bundle_dir/macos/$product_name.app"
+if [[ -n $stage ]]; then
+  check_build_dirs "${build_dirs[@]}"
+  check_release_bundle "$bundle"
+  check_stage
+  staged_app="$stage/$product_name.app"
+  /usr/bin/ditto "$bundle" "$staged_app" 3>&-
+  check_release_bundle "$staged_app"
+  printf '%s\n' "$staged_app" >&3
+  exit 0
+fi
+
 [[ -d $bundle ]] || yonder_die 'The macOS bundle is missing.'
 if [[ $app_mode == release && -d "$bundle/Contents/_CodeSignature" ]]; then
   yonder_die 'Release bundle was unexpectedly signed.'
@@ -74,19 +211,17 @@ printf '%s App: %s\n' "$app_mode" "$bundle"
 
 if [[ $mode == *-dmg ]]; then
   (
+    source "$YONDER_REPO_ROOT/scripts/macos-dmg.sh"
+    if [[ $mode == release-dmg ]]; then
+      printf '%s\n' 'This release-dmg build does not have a distribution signature.' >&2
+    fi
     dmg_dir="$bundle_dir/dmg"
     mkdir -p "$dmg_dir"
     staging=$(mktemp -d "$dmg_dir/.yonder-dmg.XXXXXXXX")
     trap 'rm -rf "$staging"' EXIT
-    mkdir "$staging/payload"
-    /usr/bin/ditto "$bundle" "$staging/payload/$product_name.app"
-    ln -s /Applications "$staging/payload/Applications"
-
     version=$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$bundle/Contents/Info.plist")
     dmg="$dmg_dir/${product_name}_${version}_$(uname -m)_${app_mode}.dmg"
-    /usr/bin/hdiutil create -srcfolder "$staging/payload" -fs HFS+ -format UDZO \
-      -volname "$product_name $app_mode" "$staging/image.dmg"
-    /usr/bin/hdiutil verify "$staging/image.dmg"
+    create_macos_dmg "$bundle" "$product_name $app_mode" "$staging/image.dmg"
     mv -f "$staging/image.dmg" "$dmg"
     printf '%s DMG: %s\n' "$app_mode" "$dmg"
   )
