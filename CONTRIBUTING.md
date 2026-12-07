@@ -4,6 +4,8 @@ Use [GitHub Issues](https://github.com/Dump-hack/expanse/issues) to report bugs 
 
 ## Development setup
 
+### macOS
+
 Install the Xcode Command Line Tools. Then clone and build the app:
 
 ```sh
@@ -23,6 +25,27 @@ bash -c '
   node --test app/src/js/*.test.mjs
 '
 ```
+
+### Build Windows ARM64 and x64 installers on macOS
+
+Run these commands from the repository root with Node.js, Rust, and Homebrew available. cargo-xwin fetches the Windows SDK and runtime libraries. [Tauri cross-compilation guide](https://v2.tauri.app/distribute/windows-installer/#build-windows-apps-on-linux-and-macos)
+
+```sh
+brew install llvm lld nsis
+rustup target add aarch64-pc-windows-msvc x86_64-pc-windows-msvc
+cargo install --locked cargo-xwin
+export PATH="$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$PATH"
+cd app
+npm ci
+npm run build:windows-arm64:cross
+npm run build:windows-x64:cross
+```
+
+The development apps are built into `app/src-tauri/target/<target>/debug/` unless `CARGO_TARGET_DIR` is set. Each `bundle/nsis/` directory contains its setup EXE. The ARM64 app runs natively on Windows 11 on Arm. Its NSIS setup process uses Windows' x86 emulation. [Tauri installer architecture](https://v2.tauri.app/distribute/windows-installer/#building-for-32-bit-or-arm)
+
+If the linker reports a missing `dbghelp.lib`, copy `Lib/<version>/um/arm64/DbgHelp.Lib` from the official Windows SDK of the same version into `app/src-tauri/target/windows-cross/sdk/xwin/sdk/lib/um/aarch64/` as `dbghelp.lib`. With a custom `XWIN_CACHE_DIR`, use `xwin/sdk/lib/um/aarch64/` under that cache. [Windows SDK downloads](https://developer.microsoft.com/en-us/windows/downloads/windows-sdk/)
+
+Run `bash scripts/build-windows-cross.sh arm64 test` or `bash scripts/build-windows-cross.sh x64 test` from the repository root to compile Rust test executables. Run the executables printed by Cargo on Windows. Run the JavaScript suite on the build machine with `node --test app/src/js/*.test.mjs`.
 
 ## Where things live
 
