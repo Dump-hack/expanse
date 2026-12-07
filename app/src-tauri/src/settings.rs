@@ -608,7 +608,7 @@ pub struct Backup {
 
 /// Parses and sanitises a backup. Errors are English keys translated by the UI.
 pub fn parse_backup(text: &str) -> Result<Backup, String> {
-    const NOT_BACKUP: &str = "That isn't a Yonder settings file.";
+    const NOT_BACKUP: &str = "That isn't an Expanse settings file.";
     if text.len() > BACKUP_MAX_BYTES {
         return Err("That backup is too large.".into());
     }
@@ -618,7 +618,7 @@ pub fn parse_backup(text: &str) -> Result<Backup, String> {
         return Err(NOT_BACKUP.into());
     }
     if version > BACKUP_VERSION as u64 {
-        return Err("This backup was made by a newer Yonder. Update Yonder and try again.".into());
+        return Err("This backup was made by a newer version of Expanse. Update Expanse and try again.".into());
     }
     let mut b: Backup = serde_json::from_value(value).map_err(|_| NOT_BACKUP.to_string())?;
     b.sanitize();

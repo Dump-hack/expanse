@@ -65,11 +65,13 @@ mod tests {
 
     #[test]
     fn translates_and_falls_back() {
-        assert_eq!(tr("pt", "Quit Yonder", &[]), "Sair do Yonder");
+        assert_eq!(tr("pt", "Quit Expanse", &[]), "Sair do Expanse");
         assert_eq!(tr("de", "Next break in {t}", &[("t", "4:12")]), "Nächste Pause in 4:12");
         assert_eq!(tr("zh", "Next break in {t}", &[("t", "4:12")]), "距下次休息 4:12");
-        assert_eq!(tr("ja", "Quit Yonder", &[]), "Yonder を終了");
-        assert_eq!(tr("en", "Quit Yonder", &[]), "Quit Yonder");
+        assert_eq!(tr("ja", "Quit Expanse", &[]), "Expanse を終了");
+        assert_eq!(tr("en", "Quit Expanse", &[]), "Quit Expanse");
+        assert_eq!(tr("zh", "Expanse", &[]), "憩眺");
+        assert_eq!(tr("en", "Expanse", &[]), "Expanse");
         assert_eq!(tr("fr", "not a key", &[]), "not a key");
         assert_eq!(resolve("es"), "es");
         assert!(["en", "pt", "es", "fr", "de", "zh", "ja"].contains(&resolve("system")));

@@ -29,8 +29,8 @@ body:
   - type: input
     id: version
     attributes:
-      label: Yonder version
-      placeholder: "1.0.13 (Settings → About)"
+      label: Expanse version
+      placeholder: "1.0.0 (Settings → About)"
     validations:
       required: true
   - type: input
@@ -43,12 +43,9 @@ body:
     attributes:
       label: Log file
       description: |
-        Yonder keeps a small log of what it does. Open it from Settings → About → Troubleshooting → Open logs folder, or find `yonder.log` here:
-        - Windows: `%LOCALAPPDATA%\app.yonder.desktop\logs`
-        - macOS: `~/Library/Logs/app.yonder.desktop`
-        - Linux: `~/.local/share/app.yonder.desktop/logs`
-
-        Drag the file into this box, or paste the last lines. For hard-to-find bugs, turn on "Detailed logging" in the same place (or start Yonder with `--verbose`), reproduce the problem, then attach the log. It holds app names and Yonder's own events, nothing you type or see.
+        For a development build, you can open the logs from Settings → About → Troubleshooting.
+        The macOS log is at `~/Library/Logs/io.github.dump-hack.yonder-lan-sync/yonder.log`.
+        Attach the relevant lines after reviewing them for personal information.
       placeholder: Drag yonder.log here, or paste the relevant lines
   - type: textarea
     id: extra

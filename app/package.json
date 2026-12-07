@@ -1,8 +1,8 @@
 {
-  "name": "yonder",
+  "name": "expanse",
   "private": true,
-  "version": "1.0.13",
-  "description": "Yonder — a tiny, open-source break reminder for Windows, macOS and Linux.",
+  "version": "1.0.0",
+  "description": "Expanse — an open-source break reminder with LAN sync for Macs.",
   "license": "MIT",
   "scripts": {
     "tauri": "tauri",

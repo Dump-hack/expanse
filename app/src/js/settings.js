@@ -569,7 +569,7 @@ function initScreen() {
   paintStyle();
   if (platform === "linux") {
     const note = $("#linuxShotNote");
-    note.textContent = t("Blurred desktop and Split screen need a screenshot. On Wayland your system may ask permission the first time; if it can't be taken, Yonder shows the backdrop instead.");
+    note.textContent = t("Blurred desktop and Split screen need a screenshot. On Wayland your system may ask permission the first time; if it can't be taken, Expanse shows the backdrop instead.");
     note.hidden = false;
   }
 
@@ -825,7 +825,7 @@ function initEvening() {
 
 function initSmart() {
   if (platform === "macos") {
-    $("#dndNote").textContent = t("Reads macOS Focus when possible; may need Full Disk Access for Yonder.");
+    $("#dndNote").textContent = t("Reads macOS Focus when possible; may need Full Disk Access for Expanse.");
   } else if (platform === "linux") {
     $("#shareNote").textContent = t("Screen recorders like OBS, and PipeWire screen sharing.");
     $("#meetNote").textContent = t("When any app is recording from your microphone.");
@@ -1090,7 +1090,7 @@ async function exportHistory(kind) {
     const headers = [t("Date"), t("Screen time"), t("Breaks taken"), t("Skipped"), t("Natural breaks"), t("Reminders done"), t("Longest stretch")];
     if (shared) headers.push(t("Rest time"), t("Time with incomplete coverage"));
     const md = toMarkdown(stats.days, {
-      title: t("Yonder break journal"),
+      title: t("Expanse break journal"),
       summary: [t("Exported on {date}. {n} days of history, newest first.", { date: dfmt.format(new Date()), n: keys.length }),
         ...Object.entries(metadata).map(([key, value]) => `${key}: ${value}`)].join("\n\n"),
       headers,
@@ -1493,6 +1493,7 @@ function renderAll() {
   }
   // Translate the static markup before anything dynamic is rendered
   // (dynamic content is built with t() directly).
+  document.title = t("Expanse");
   applyI18n(document);
   initLanguage();
   initWindowControls();
@@ -1519,7 +1520,7 @@ function renderAll() {
   initSetup();
   refreshVisibility();
   refreshSummaries();
-  if (platform === "linux") $("#pauseMediaNote").textContent = t("Needs playerctl. Resumes afterwards, only what Yonder paused.");
+  if (platform === "linux") $("#pauseMediaNote").textContent = t("Needs playerctl. Resumes afterwards, only what Expanse paused.");
   if (platform === "macos") $("#hapticsBox").hidden = false;
   if (platform === "windows") {
     $("#trayTitleRow").hidden = true;

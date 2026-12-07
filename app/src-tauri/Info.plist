@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>Yonder LAN Sync 使用本地网络连接已配对的 Mac，以同步工作和休息计时。</string>
+  <string>Expanse connects paired Macs on the local network to synchronize work and break timers.</string>
 </dict>
 </plist>

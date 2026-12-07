@@ -280,7 +280,7 @@ export function createTrayStats(root, { onLayout, onCalendarChange, onTransition
     if (data.score === null) return;
 
     const rest = chartCard("Break statistics", "spa", "teal");
-    rest.append(metricRow("Yonder breaks", integer(day.breaks_taken || 0)), metricRow("Natural breaks", integer(day.natural_breaks || 0)),
+    rest.append(metricRow("Expanse breaks", integer(day.breaks_taken || 0)), metricRow("Natural breaks", integer(day.natural_breaks || 0)),
       metricRow("Skipped", integer(day.breaks_skipped || 0)));
     if (day.rest_secs > 0) rest.append(metricRow("Rest time", duration(day.rest_secs)));
     const screen = chartCard("Screen time", "desktop_windows", "gold");

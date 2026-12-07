@@ -1,36 +1,27 @@
-# Contributing to Yonder
+# Contributing to Expanse
 
-Thanks for wanting to help! Yonder is a small project and every bug report, idea and pull request makes a
-real difference. This guide gets you from zero to a running dev build.
-
-## Ways to help
-
-- **Report a bug** or **suggest a feature** with the [issue templates](https://github.com/RMoura98/yonder/issues/new/choose).
-- **Pick up an issue** labelled [`good first issue`](https://github.com/RMoura98/yonder/labels/good%20first%20issue)
-  or [`help wanted`](https://github.com/RMoura98/yonder/labels/help%20wanted). Comment on it first so nobody duplicates work.
-- **Test on your platform.** macOS and Linux reports are especially valuable, as are multi-monitor setups.
-- **Ask or share ideas** in [Discussions](https://github.com/RMoura98/yonder/discussions).
+Use [GitHub Issues](https://github.com/Dump-hack/expanse/issues) to report bugs or suggest features. For LAN sync issues, include the macOS versions and whether you reproduced the behavior on one or two Macs.
 
 ## Development setup
 
-You need [Rust](https://rustup.rs) (stable), Node.js 20+ and the
-[Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS (WebView2 on Windows, Xcode command line
-tools on macOS, `libwebkit2gtk-4.1-dev` and friends on Linux).
+Install the Xcode Command Line Tools. Then clone and build the app:
 
 ```sh
-git clone https://github.com/RMoura98/yonder
-cd yonder/app
-npm install
-npm run tauri dev
+git clone https://github.com/Dump-hack/expanse.git
+cd expanse
+./install-dev-deps.sh
+./build-macos.sh dev
 ```
 
-`tauri dev` watches the UI files and reloads them. Rust changes trigger a rebuild automatically.
-
-Run the tests with:
+From the repository root, run the Rust and JavaScript test suites:
 
 ```sh
-cd app/src-tauri
-cargo test
+bash -c '
+  source ./install-dev-deps.sh
+  yonder_configure_toolchain check
+  cargo test --locked --manifest-path app/src-tauri/Cargo.toml
+  node --test app/src/js/*.test.mjs
+'
 ```
 
 ## Where things live
@@ -48,7 +39,7 @@ app/src-tauri/src/
   lib.rs                   Tray, windows, commands, global shortcuts, the tick loop
   platform.rs              OS integrations: idle time, smart pause, lock screen, screenshots, tray glyph
   settings.rs, stats.rs    Persisted settings and daily stats
-website/                   The project website (static, deployed to GitHub Pages)
+website/                   The original Yonder website
 ```
 
 A good mental model: `engine.rs` decides **what** should happen, `lib.rs` makes it happen on screen,
@@ -76,7 +67,7 @@ simply shows in English.
   `app/src/css/base.css` (both light and dark themes).
 - UI changes: please attach a screenshot or short clip, and if the change shows up in a teaser, re-record it with
   `node tools/teasers/teasers.mjs <scene>` (see [tools/teasers](tools/teasers/README.md)) and commit the new media too.
-- Respect privacy: Yonder never sends data anywhere. New features must keep it that way.
+- Respect privacy: Keep single-device use local. Device sync should only send the data required to paired devices on the local network.
 
 ## Code of conduct
 

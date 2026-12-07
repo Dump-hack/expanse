@@ -639,7 +639,7 @@ async fn client_session(
             TlsConnector::from(tls.clone()).connect(ServerName::IpAddress(addr.ip().into()), tcp),
         )
         .await
-        .map_err(|_| "TLS handshake timed out. Confirm that this port belongs to Yonder LAN Sync.")?
+        .map_err(|_| "TLS handshake timed out. Confirm that this port belongs to Expanse.")?
         .map_err(|e| format!("TLS: {e}"))?;
         let (mut ws, _) = timeout(
             HANDSHAKE,

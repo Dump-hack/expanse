@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Yonder LAN Sync</title>
+  <title>Expanse</title>
   <link rel="stylesheet" href="css/base.css" />
   <link rel="stylesheet" href="css/settings.css" />
 </head>
@@ -11,7 +11,7 @@
 <div class="app">
   <!-- ================================================================ SIDEBAR -->
   <aside class="sidebar">
-    <div class="brand" data-tauri-drag-region><img src="assets/logo.svg" alt="" /><span data-no-i18n>Yonder LAN Sync</span></div>
+    <div class="brand" data-tauri-drag-region><img src="assets/logo.svg" alt="" /><span data-i18n>Expanse</span></div>
     <nav id="nav">
       <a data-page="today" data-tile="sun" data-ic="today">Today</a>
       <a data-page="general" data-tile="slate" data-ic="settings">General</a>
@@ -29,13 +29,12 @@
       <a data-page="shortcuts" data-tile="graphite" data-ic="keyboard_command_key">Keyboard Shortcuts</a>
       <h4>Integrations</h4>
       <a data-page="automation" data-tile="green" data-ic="sync_alt">Automation</a>
-      <h4 data-no-i18n>Yonder LAN Sync</h4>
+      <h4 data-i18n>Expanse</h4>
       <a data-page="stats" data-tile="teal" data-ic="bar_chart">Stats</a>
       <a data-page="about" data-tile="gold" data-ic="info">About</a>
     </nav>
     <div class="side-foot">
       <div class="status" id="sideStatus">—</div>
-      <a class="donate" href="https://github.com/sponsors/RMoura98"><i data-icon="favorite_fill" data-size="15"></i>Support upstream Yonder</a>
       <a class="side-version" id="sideVersion" data-go="about"></a>
     </div>
   </aside>
@@ -86,7 +85,7 @@
         <div class="stat"><div class="l">Skipped</div><div class="v" id="tSkipped">—</div></div>
         <div class="stat"><div class="l">Longest stretch</div><div class="v" id="tStretch">—</div></div>
       </div>
-      <div class="tip"><b>Look over yonder.</b> Every 20 minutes, look at something about 20 feet (6 m) away for 20 seconds. It lets the focusing muscles in your eyes relax.</div>
+      <div class="tip"><b>Look into the distance.</b> Every 20 minutes, look at something about 20 feet (6 m) away for 20 seconds. It lets the focusing muscles in your eyes relax.</div>
     </section>
 
     <!-- ============================================================== FOCUS -->
@@ -110,7 +109,7 @@
     <section class="page" id="page-general" data-title="General">
       <h3>Startup</h3>
       <div class="list">
-        <div class="row"><label>Launch Yonder at login</label><input type="checkbox" class="switch" data-bind="launch_at_login" /></div>
+        <div class="row"><label>Launch Expanse at login</label><input type="checkbox" class="switch" data-bind="launch_at_login" /></div>
       </div>
       <h3 id="trayHead">Tray</h3>
       <div class="list" id="trayList">
@@ -235,7 +234,7 @@
         <div class="row"><label>Don't start a break while I'm typing<small>Waits up to 30 seconds for a pause in your input.</small></label><input type="checkbox" class="switch" data-bind="wait_while_typing" /></div>
         <div class="row"><label>Let me “End break” early if nearly done</label><input type="checkbox" class="switch" data-bind="allow_end_early" /></div>
         <div class="row"><label>Lock my computer when a break starts</label><input type="checkbox" class="switch" data-bind="lock_on_break" /></div>
-        <div class="row"><label>Pause music and video during breaks<small id="pauseMediaNote">Resumes afterwards, only what Yonder paused.</small></label><input type="checkbox" class="switch" data-bind="pause_media" /></div>
+        <div class="row"><label>Pause music and video during breaks<small id="pauseMediaNote">Resumes afterwards, only what Expanse paused.</small></label><input type="checkbox" class="switch" data-bind="pause_media" /></div>
         <div class="row"><label>Treat time away as a break after<small>Stepping away from the computer resets the timer.</small></label>
           <span class="stepper"><select data-bind="idle_reset_mins" data-type="number"><option value="2">2 minutes</option><option value="3">3 minutes</option><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="15">15 minutes</option></select></span></div>
       </div>
@@ -260,7 +259,7 @@
         <div class="row" data-show="office_hours.enabled"><label>From</label><input type="time" data-bind="office_hours.start" /></div>
         <div class="row" data-show="office_hours.enabled"><label>To</label><input type="time" data-bind="office_hours.end" /></div>
       </div>
-      <p class="foot">Outside these hours Yonder stays quiet and doesn't count screen time.</p>
+      <p class="foot">Outside these hours Expanse stays quiet and doesn't count screen time.</p>
     </section>
 
     <section class="page" id="page-planned" data-title="Planned breaks" data-parent="breaks">
@@ -271,7 +270,7 @@
 
     <!-- ============================================================== SMART -->
     <section class="page" id="page-smart" data-title="Smart Pause">
-      <p class="foot top">Yonder holds breaks while you're busy and catches up when you're done.</p>
+      <p class="foot top">Expanse holds breaks while you're busy and catches up when you're done.</p>
       <div class="list">
         <div class="row"><label>Smart pause</label><input type="checkbox" class="switch" data-bind="smart.enabled" /></div>
       </div>
@@ -314,7 +313,7 @@
 
     <!-- ============================================================ EVENING -->
     <section class="page" id="page-evening" data-title="Evening filter">
-      <p class="foot top">Warms and dims your screen in the evening so it's easier on your eyes. It's off by default, and your screen is always restored when Yonder quits.</p>
+      <p class="foot top">Warms and dims your screen in the evening so it's easier on your eyes. It's off by default, and your screen is always restored when Expanse quits.</p>
       <div class="list">
         <div class="row"><label>Turn on in the evening<small>Fades in at the start time and out after the end time.</small></label><input type="checkbox" class="switch" data-bind="evening.enabled" /></div>
       </div>
@@ -350,7 +349,7 @@
       </div>
       <div id="screenAccess" hidden>
         <div class="list screen-access"></div>
-        <p class="foot">After you allow it, macOS offers to quit and reopen Yonder. It comes back to this page.</p>
+        <p class="foot">After you allow it, macOS offers to quit and reopen Expanse. It comes back to this page.</p>
       </div>
       <p class="foot" id="linuxShotNote" hidden></p>
       <div data-show="break_style=fullscreen">
@@ -376,7 +375,7 @@
           <div class="row"><label>Break screen theme<small id="cssNote">Restyle the break screen with your own stylesheet.</small></label><div class="inline"><button class="btn ghost" id="cssReset" hidden>Reset</button><button class="btn" id="cssPick">Custom CSS…</button></div></div>
         </div>
         <input type="file" id="cssInput" accept=".css,text/css" hidden />
-        <p class="foot" data-i18n-html>A theme can't hide the Skip and End buttons: if it does, Yonder uses the built-in look for that break. Class names and a sample theme are in the <a href="https://rmoura98.github.io/yonder/docs.html#custom-css">docs</a>.</p>
+        <p class="foot" data-i18n-html>A theme can't hide the Skip and End buttons: if it does, Expanse uses the built-in look for that break. Class names and a sample theme are in the <a href="https://rmoura98.github.io/yonder/docs.html#custom-css">docs</a>.</p>
       </div>
       <h3>Messages <small>One is shown per break, in rotation</small></h3>
       <div class="list" id="msgList"></div>
@@ -395,7 +394,7 @@
             <option value="cursor">Small text next to the cursor</option><option value="card">Card with snooze buttons</option></select></span></div>
           <div class="row" data-show="prebreak_style=card"><label>Keep it expanded for<small>Then it shrinks into a small countdown.</small></label><span class="stepper"><select data-bind="prebreak_visible_secs" data-type="number">
             <option value="5">5 seconds</option><option value="10">10 seconds</option><option value="20">20 seconds</option><option value="60">1 minute</option></select></span></div>
-          <div class="row" data-show="prebreak_style=cursor"><label>Show it for<small>Then it fades away. Snooze or skip from Yonder's icon.</small></label><span class="stepper"><select data-bind="prebreak_visible_secs" data-type="number">
+          <div class="row" data-show="prebreak_style=cursor"><label>Show it for<small>Then it fades away. Snooze or skip from Expanse's icon.</small></label><span class="stepper"><select data-bind="prebreak_visible_secs" data-type="number">
             <option value="5">5 seconds</option><option value="10">10 seconds</option><option value="20">20 seconds</option><option value="60">1 minute</option></select></span></div>
         </div>
       </div>
@@ -476,18 +475,18 @@
       <div class="about list">
         <img src="assets/logo.svg" alt="" />
         <div>
-          <div class="wordmark">Yonder LAN Sync</div>
+          <div class="wordmark" data-i18n>Expanse</div>
           <p class="muted" id="aboutVersion" data-no-i18n></p>
-          <p>A local-network edition of Yonder, released under the MIT license.</p>
+          <p>Based on Yonder, with LAN sync for Macs. Released under the MIT license.</p>
           <div class="btn-row">
-            <a class="btn primary" href="https://github.com/sponsors/RMoura98"><i data-icon="favorite_fill" data-size="16"></i>Donate</a>
-            <a class="btn" href="https://github.com/Dump-hack/yonder">GitHub</a>
-            <a class="btn" href="https://github.com/Dump-hack/yonder/issues/new">Report an issue</a>
+            <a class="btn primary" href="https://github.com/sponsors/RMoura98"><i data-icon="favorite_fill" data-size="16"></i>Support upstream Yonder</a>
+            <a class="btn" href="https://github.com/Dump-hack/expanse">GitHub</a>
+            <a class="btn" href="https://github.com/Dump-hack/expanse/issues/new">Report an issue</a>
           </div>
         </div>
       </div>
       <h3>Updates</h3>
-      <p class="muted">Built-in updates are disabled. To upgrade, replace Yonder LAN Sync with a newer build of this fork.</p>
+      <p class="muted">To upgrade, quit the app and replace it with a newer build. Built-in updates are disabled.</p>
       <h3>Backup</h3>
       <div class="list">
         <div class="row"><label>Export settings<small>Saves your settings, custom sounds and break background to one file. Stats are not included.</small></label><button class="btn" id="exportSettings"><i data-icon="download" data-size="18"></i>Export settings…</button></div>
@@ -497,11 +496,11 @@
       <div id="runtimeLogging" hidden>
         <h3>Troubleshooting</h3>
         <div class="list">
-          <div class="row"><label>Log files<small>Yonder keeps a small log of what it does, about 1 MB at most. It holds app names and Yonder's own events, nothing you type or see. Attach it when you report a bug.</small></label><button class="btn" id="openLogs">Open logs folder</button></div>
+          <div class="row"><label>Log files<small>Expanse keeps a small log of what it does, about 1 MB at most. It holds app names and Expanse's own events, nothing you type or see. Attach it when you report a bug.</small></label><button class="btn" id="openLogs">Open logs folder</button></div>
           <div class="row"><label>Detailed logging<small>Adds extra detail to the log. Turn it on when asked, or when you're chasing a bug.</small></label><input type="checkbox" class="switch" data-bind="verbose_logging" /></div>
         </div>
       </div>
-      <div class="list"><button class="row nav danger-row" data-act="quit"><label>Quit Yonder</label></button></div>
+      <div class="list"><button class="row nav danger-row" data-act="quit"><label>Quit Expanse</label></button></div>
     </section>
 
     </div>
@@ -511,11 +510,11 @@
   <div class="setup" id="setup" hidden>
     <div class="setup-drag" data-tauri-drag-region></div>
     <div class="setup-card">
-      <div class="setup-brand"><img src="assets/logo.svg" alt="" /><span class="wordmark" data-no-i18n>Yonder LAN Sync</span></div>
+      <div class="setup-brand"><img src="assets/logo.svg" alt="" /><span class="wordmark" data-i18n>Expanse</span></div>
 
       <div class="setup-step" data-step="1">
         <h2>Look up. Look far. Get back to it.</h2>
-        <p class="lede">Every 20 minutes, look at something 20 feet (6 m) away for 20 seconds. Your eyes get a rest, and Yonder takes care of the timing.</p>
+        <p class="lede">Every 20 minutes, look at something 20 feet (6 m) away for 20 seconds. Your eyes get a rest, and Expanse takes care of the timing.</p>
         <div class="list setup-list">
           <div class="row"><span class="tile" data-tile="slate" data-ic="settings"></span><label>Language</label><span class="stepper"><select id="setupLang"></select></span></div>
         </div>
@@ -531,7 +530,7 @@
 
       <div class="setup-step" data-step="3" hidden>
         <h2>How should breaks feel?</h2>
-        <p class="lede">Choose a look, and tell Yonder when to stay out of your way.</p>
+        <p class="lede">Choose a look, and tell Expanse when to stay out of your way.</p>
         <div class="styles" id="setupStyles"></div>
         <div class="list setup-list">
           <div class="row"><span class="tile" data-tile="blue" data-ic="pause"></span><label>Smart pause<small>Hold breaks while you are busy with something else.</small></label><input type="checkbox" class="switch" data-bind="smart.enabled" /></div>
@@ -539,7 +538,7 @@
             <div class="row"><span class="tile" data-tile="blue" data-ic="headphones"></span><label>Meetings &amp; calls</label><input type="checkbox" class="switch" data-bind="smart.meetings" /></div>
             <div class="row"><span class="tile" data-tile="violet" data-ic="desktop_windows"></span><label>Fullscreen apps</label><input type="checkbox" class="switch" data-bind="smart.fullscreen" /></div>
           </div>
-          <div class="row"><span class="tile" data-tile="green" data-ic="bolt"></span><label>Launch Yonder at login</label><input type="checkbox" class="switch" data-bind="launch_at_login" /></div>
+          <div class="row"><span class="tile" data-tile="green" data-ic="bolt"></span><label>Launch Expanse at login</label><input type="checkbox" class="switch" data-bind="launch_at_login" /></div>
         </div>
       </div>
 
@@ -547,7 +546,7 @@
         <h2>Let breaks show your desktop</h2>
         <p class="lede">The blurred desktop and split screen looks start from a picture of your screen, so macOS asks for Screen Recording permission. The picture is only used for that break and is never saved or sent anywhere.</p>
         <div class="list setup-list screen-access"></div>
-        <p class="foot">After you allow it, macOS offers to quit and reopen Yonder. Setup picks up right here. Rather not? Go back and pick another look.</p>
+        <p class="foot">After you allow it, macOS offers to quit and reopen Expanse. Setup picks up right here. Rather not? Go back and pick another look.</p>
       </div>
 
       <div class="setup-foot">

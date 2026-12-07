@@ -1,0 +1,3 @@
+CFBundleDisplayName = "憩眺";
+CFBundleName = "憩眺";
+NSLocalNetworkUsageDescription = "憩眺使用本地网络连接已配对的 Mac，以同步工作和休息计时。";

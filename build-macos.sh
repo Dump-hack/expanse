@@ -7,7 +7,7 @@ usage='Usage: ./build-macos.sh [dev|release|dev-dmg|release-dmg]'
 
 case $# in
   0)
-    printf '%s\n' '请选择 Yonder 构建类型' \
+    printf '%s\n' '请选择 Expanse 构建类型' \
       '  1) dev 开发版 App' \
       '  2) release 正式版 App（跳过 App 签名）' \
       '  3) dev 开发版 App + DMG' \

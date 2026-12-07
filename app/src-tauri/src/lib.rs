@@ -219,7 +219,7 @@ fn open_settings(app: &AppHandle) {
     #[cfg(not(target_os = "macos"))]
     let builder = builder.decorations(false).shadow(true);
     let _ = builder
-        .title(&app.package_info().name)
+        .title(i18n::tr(ui_lang(app), "Expanse", &[]))
         .inner_size(960.0, 680.0)
         .min_inner_size(780.0, 540.0)
         .center()
@@ -809,7 +809,7 @@ fn notify_break(app: &AppHandle) {
     };
     if let Some(b) = brk {
         let body = break_notice_body(lang, &b.kind, b.total_secs);
-        let _ = app.notification().builder().title(&app.package_info().name).body(body).show();
+        let _ = app.notification().builder().title(i18n::tr(lang, "Expanse", &[])).body(body).show();
     }
     if sound && state(app).lan.sound_allowed() && app.get_webview_window("break-sound").is_none() {
         // closed with the other "break-" windows when the break ends
@@ -831,7 +831,7 @@ fn notify_break_quiet(app: &AppHandle) {
     };
     if let Some(b) = brk {
         let body = break_notice_body(lang, &b.kind, b.total_secs);
-        let _ = app.notification().builder().title("Yonder LAN Sync").body(body).show();
+        let _ = app.notification().builder().title(i18n::tr(lang, "Expanse", &[])).body(body).show();
     }
 }
 
@@ -1146,7 +1146,7 @@ fn apply(app: &AppHandle, fx: Vec<Effect>) {
             Effect::NotifyDue { kind, secs } => {
                 let lang = i18n::resolve(&state(app).core.lock().unwrap().settings.language);
                 let body = break_notice_body(lang, &kind, secs);
-                let _ = app.notification().builder().title(&app.package_info().name).body(body).show();
+                let _ = app.notification().builder().title(i18n::tr(lang, "Expanse", &[])).body(body).show();
             }
             Effect::Haptic(cue) => haptics::play(app, cue),
             Effect::Lock => platform::lock_screen(),
@@ -1236,7 +1236,8 @@ fn update_tray(app: &AppHandle, snap: &Snapshot) {
             let _ = tray.set_icon_as_template(cfg!(target_os = "macos"));
         }
         drop(last);
-        let _ = tray.set_tooltip(Some(format!("{} — {menu_label}", app.package_info().name)));
+        let name = i18n::tr(lang, "Expanse", &[]);
+        let _ = tray.set_tooltip(Some(format!("{name} — {menu_label}")));
         // Text next to the tray icon (macOS menu bar, some Linux panels; ignored on Windows).
         // Icon-only when the user turned the countdown off (the tooltip still has it).
         let show = st.core.lock().unwrap().settings.tray_countdown;
@@ -1969,7 +1970,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let resume = item("resume", "Resume", false)?;
     let show_status = item("show_status", "Show status", true)?;
     let settings_item = item("open_settings", "Settings…", true)?;
-    let quit = item("quit", "Quit Yonder", true)?;
+    let quit = item("quit", "Quit Expanse", true)?;
     let (settings, quit_item) = (&settings_item.0, &quit.0);
     let (sep1, sep2) = (PredefinedMenuItem::separator(app)?, PredefinedMenuItem::separator(app)?);
     let linux = cfg!(target_os = "linux");
@@ -1984,7 +1985,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     TrayIconBuilder::with_id("main")
         .icon(tray_icon(platform::taskbar_is_light(), false))
         .icon_as_template(cfg!(target_os = "macos"))
-        .tooltip(&app.package_info().name)
+        .tooltip(i18n::tr(lang, "Expanse", &[]))
         .menu(&menu)
         // Left click opens the popover (right click keeps the menu); Linux hosts keep the menu.
         .show_menu_on_left_click(linux)

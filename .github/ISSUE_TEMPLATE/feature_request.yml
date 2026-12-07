@@ -6,7 +6,7 @@ body:
     id: problem
     attributes:
       label: What problem would this solve?
-      description: Describe the situation where Yonder falls short today.
+      description: Describe the situation where Expanse falls short today.
     validations:
       required: true
   - type: textarea

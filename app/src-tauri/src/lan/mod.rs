@@ -556,7 +556,7 @@ impl Lan {
                 return Err(REPAIR_REQUIRED.into());
             }
             if s.profile.credential_version != LOCAL_CREDENTIAL_VERSION {
-                return Err("This LAN credential format requires a newer version of Yonder.".into());
+                return Err("This LAN credential format requires a newer version of Expanse.".into());
             }
             let addr = match endpoint {
                 Some(a) => a,
