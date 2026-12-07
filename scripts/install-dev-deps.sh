@@ -31,7 +31,7 @@ yonder_install_local_rustup() (
   temp_dir=$(mktemp -d "$YONDER_TOOL_ROOT/.rustup.XXXXXXXX")
   trap 'rm -rf "$temp_dir"' EXIT
   cd "$temp_dir"
-  base_url="https://static.rust-lang.org/rustup/dist/$YONDER_TARGET"
+  base_url="https://static.rust-lang.org/rustup/dist/$1"
   curl --fail --silent --show-error --location -O "$base_url/rustup-init"
   curl --fail --silent --show-error --location -O "$base_url/rustup-init.sha256"
   shasum -a 256 -c rustup-init.sha256
@@ -39,14 +39,28 @@ yonder_install_local_rustup() (
   ./rustup-init -y --no-modify-path --default-toolchain none
 )
 
+yonder_require_rust_target() {
+  local mode=$1 target=$2
+  if ! rustup target list --installed | grep -Fxq "$target"; then
+    [[ $mode == install ]] ||
+      yonder_die "Missing Rust target $target. Run ./scripts/install-dev-deps.sh for the host target or add --release-targets for both macOS targets."
+    rustup target add "$target"
+  fi
+}
+
 yonder_configure_toolchain() {
   local mode=$1
   [[ $(uname -s) == Darwin ]] || yonder_die 'These scripts build the macOS app. Run them on a Mac.'
-  local node_arch
+  local node_arch host_target
   case "$(uname -m)" in
-    arm64) YONDER_TARGET=aarch64-apple-darwin; node_arch=arm64 ;;
-    x86_64) YONDER_TARGET=x86_64-apple-darwin; node_arch=x64 ;;
+    arm64) host_target=aarch64-apple-darwin; node_arch=arm64 ;;
+    x86_64) host_target=x86_64-apple-darwin; node_arch=x64 ;;
     *) yonder_die 'Unsupported macOS architecture.' ;;
+  esac
+  YONDER_TARGET=${2:-$host_target}
+  case $YONDER_TARGET in
+    aarch64-apple-darwin|x86_64-apple-darwin) ;;
+    *) yonder_die "Unsupported macOS build target: $YONDER_TARGET" ;;
   esac
   DEVELOPER_DIR=${DEVELOPER_DIR:-$(xcode-select -p 2>/dev/null || true)}
   export DEVELOPER_DIR
@@ -82,7 +96,7 @@ yonder_configure_toolchain() {
     rustup_path="$CARGO_HOME/bin/rustup"
     if [[ ! -x $rustup_path ]]; then
       [[ $mode == install ]] || yonder_die 'Run ./scripts/install-dev-deps.sh to install the project Rust toolchain.'
-      yonder_install_local_rustup
+      yonder_install_local_rustup "$host_target"
     fi
   fi
   export PATH="$(dirname "$rustup_path"):$PATH"
@@ -100,19 +114,28 @@ yonder_configure_toolchain() {
   fi
   export RUSTUP_TOOLCHAIN="$toolchain"
   [[ $(rustc --version) == "rustc $YONDER_RUST_VERSION "* ]] || yonder_die 'Unexpected Rust version.'
-  if ! rustup target list --installed | grep -Fxq "$YONDER_TARGET"; then
-    [[ $mode == install ]] || yonder_die "Install the $YONDER_TARGET target with ./scripts/install-dev-deps.sh."
-    rustup target add "$YONDER_TARGET"
-  fi
+  yonder_require_rust_target "$mode" "$YONDER_TARGET"
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-  [[ $# == 0 ]] || yonder_die 'Usage: ./scripts/install-dev-deps.sh'
+  [[ $# == 0 || ( $# == 1 && $1 == --release-targets ) ]] ||
+    yonder_die 'Usage: ./scripts/install-dev-deps.sh [--release-targets]'
   yonder_configure_toolchain install
+  targets=("$YONDER_TARGET")
+  if [[ $# == 1 ]]; then
+    targets=(aarch64-apple-darwin x86_64-apple-darwin)
+    for target in "${targets[@]}"; do
+      if [[ $target != "$YONDER_TARGET" ]]; then
+        yonder_require_rust_target install "$target"
+      fi
+    done
+  fi
   cd "$YONDER_REPO_ROOT/app"
   npm ci --no-audit --no-fund
-  cargo fetch --locked --target "$YONDER_TARGET" --manifest-path src-tauri/Cargo.toml
-  printf 'Ready on %s with macOS SDK %s\n' "$YONDER_TARGET" "$(xcrun --sdk macosx --show-sdk-version)"
+  for target in "${targets[@]}"; do
+    cargo fetch --locked --target "$target" --manifest-path src-tauri/Cargo.toml
+  done
+  printf 'Ready for %s with macOS SDK %s\n' "${targets[*]}" "$(xcrun --sdk macosx --show-sdk-version)"
   node --version
   npm --version
   rustc --version

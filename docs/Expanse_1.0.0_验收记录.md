@@ -30,6 +30,8 @@
 
 同日从暂存快照验证构建入口改名为 `scripts/build-app.sh`。实际运行菜单退出、`dev` 和 `dev-dmg`，开发包通过严格验签，DMG 通过 `hdiutil verify`。CI 工作流的 YAML 和新入口核对通过，按 CI 命令生成的 ZIP 通过解压检查。
 
+同日在 Apple Silicon Mac（macOS 15.7.3，SDK 26.2）运行 `./scripts/install-dev-deps.sh` 和 `./scripts/install-dev-deps.sh --release-targets`。默认入口准备宿主 ARM 目标，显式选项为 `aarch64-apple-darwin` 和 `x86_64-apple-darwin` 准备并检查 Rust 目标及锁定依赖。两种方式均通过，本轮验证范围为工具链准备。
+
 ## 关于页的项目链接
 
 2026-12-07 在 Apple Silicon Mac（macOS 15.7.3）移除关于页的上游赞助按钮及对应的简体中文文案。检查页面只保留 GitHub 和反馈链接，并验证两者分别将 `Dump-hack/expanse` 仓库和新建 Issue 的地址传给 `open_url`。从本项暂存快照构建的隔离开发包通过严格验签，JavaScript 20 项通过。从中文设置窗口点击版本进入关于页，确认赞助入口已移除，GitHub 和反馈链接均显示正确目标。
