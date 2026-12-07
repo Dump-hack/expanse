@@ -4,6 +4,26 @@
 
 憩眺是一款 macOS 开源休息提醒工具。你可以独立使用一台 Mac，也可以在同一局域网内配对两台 Mac，让工作和休息倒计时随设备切换继续运行。
 
+## 与 Yonder 和 LookAway 对比
+
+| 功能 | Expanse | [原版 Yonder 1.0.13](https://github.com/RMoura98/yonder/blob/v1.0.13/README.md) | [LookAway](https://lookaway.com/) |
+| --- | --- | --- | --- |
+| 价格 | **免费** | 免费 | 官网独立版一次性购买，[19 美元起](https://lookaway.com/pricing/) |
+| 源码 | **开源（MIT）** | 开源（MIT） | 闭源 |
+| Windows | 暂无发布版本 | Windows 10 和 11 | 已公告 |
+| Linux | 暂无发布版本 | AppImage、DEB、RPM | — |
+| macOS | 构建目标 10.15+，已在 Apple 芯片 Mac（macOS 15.7.3）上验证 | 10.15 Catalina 及以上 | 13 Ventura 及以上 |
+| 分屏休息 | 支持 macOS，截取桌面需要录屏权限 | Windows、macOS 10.15+、Linux | macOS 26 Tahoe 及以上 |
+| 自定义声音、图片、渐变和文案 | 自定义声音、图片和文案，另有渐变预设和自定义 CSS | 支持 | 支持 |
+| 自定义提醒 | 最多 5 个 | 最多 5 个 | 最多 5 个 |
+| 自动化 | 深度链接、命令行、休息事件脚本和全局快捷键 | `yonder://` 链接、命令行、休息事件脚本和全局快捷键 | 快捷指令、AppleScript、Siri 和专注模式过滤条件 |
+| macOS 智能暂停 | 检测麦克风和摄像头、全屏、屏幕镜像、录屏及指定 App | 检测麦克风和摄像头、全屏、屏幕镜像、录屏及指定 App | 会议、视频播放、全屏、录屏 |
+| 统计 | 屏幕时间、休息记录、每周对比、连续达标天数、年度热力图，支持 CSV / Markdown / JSON 导出 | 屏幕时间、休息记录、每周对比、连续达标天数、年度热力图，支持 CSV / Markdown / JSON 导出 | 屏幕时间、休息记录、屏幕评分、App 与网站用量 |
+| iPhone / iPad 配套应用 | — | — | LookAway Mirror |
+| 签名与公证 | dev 构建使用临时签名 | macOS 公证待完成（[#6](https://github.com/RMoura98/yonder/issues/6)） | 支持 |
+| **双 Mac 局域网共享协同** | **两台 Mac 通过局域网共享工作与休息计时及统计**。断网时各自接续计时，恢复连接后自动回组。 | 每台设备独立计时，统计保存在本机。 | [LookAway Mirror](https://lookaway.com/docs/mobile-sync/) 通过互联网把 Mac 的休息同步到 iPhone 或 iPad。 |
+| **完整托盘卡片** | 一张菜单栏卡片内有**「当前」、详细统计和月历**，并可用 **+1、+5、+15 分钟**延长下一次休息的倒计时。 | 基础托盘弹窗显示倒计时、今日概览和快捷操作。 | [Quick Look](https://lookaway.com/blog/2026/04/07/lookaway-20-screen-score-liquid-glass-and-more/) 显示当前时段、屏幕评分和快捷操作。 |
+
 ## 主要功能
 
 - 提醒你休息屏幕、调整姿势、眨眼，也支持自定义提醒。可选全屏休息、轻柔遮罩或通知提醒。

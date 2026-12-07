@@ -4,6 +4,26 @@
 
 Expanse is an open-source break reminder for macOS. Pair two Macs on the same local network to carry work and break timers between them, or use the app on a single Mac.
 
+## Comparison with Yonder and LookAway
+
+| Feature | Expanse | [Yonder 1.0.13](https://github.com/RMoura98/yonder/blob/v1.0.13/README.md) | [LookAway](https://lookaway.com/) |
+| --- | --- | --- | --- |
+| Price | **Free** | Free | One-time standalone license from [US$19](https://lookaway.com/pricing/) |
+| Source | **Open source (MIT)** | Open source (MIT) | Closed source |
+| Windows | No published build | Windows 10 and 11 | Announced |
+| Linux | No published build | AppImage, DEB, and RPM | — |
+| macOS | Build target 10.15+. Verified on an Apple silicon Mac running macOS 15.7.3. | 10.15 Catalina and later | 13 Ventura and later |
+| Split-screen break | macOS, with Screen Recording permission to capture the desktop | Windows, macOS 10.15+, and Linux | macOS 26 Tahoe and later |
+| Custom sounds, images, gradients, and messages | Custom sounds, images, and messages, plus gradient presets and custom CSS | Yes | Yes |
+| Custom reminders | Up to 5 | Up to 5 | Up to 5 |
+| Automation | Deep links, CLI, break-event scripts, and global shortcuts | `yonder://` links, CLI, break-event scripts, and global shortcuts | Shortcuts, AppleScript, Siri, and Focus Filters |
+| Smart pause on macOS | Microphone or camera activity, full screen, display mirroring, screen recording, and selected apps | Microphone or camera activity, full screen, display mirroring, screen recording, and selected apps | Meetings, video playback, full screen, and screen recording |
+| Stats | Screen time, breaks, weekly comparisons, streaks, yearly heatmap, and CSV / Markdown / JSON export | Screen time, breaks, weekly comparisons, streaks, yearly heatmap, and CSV / Markdown / JSON export | Screen time, breaks, screen score, and app and website usage |
+| iPhone / iPad companion | — | — | LookAway Mirror |
+| Signed & notarized | Ad hoc signing for dev builds | macOS notarization pending ([#6](https://github.com/RMoura98/yonder/issues/6)) | Yes |
+| **Two-Mac LAN collaboration** | **Two Macs share work and break timers and statistics over the local network.** They keep timing locally if disconnected and rejoin automatically. | Each device keeps its own timers and statistics. | [LookAway Mirror](https://lookaway.com/docs/mobile-sync/) syncs breaks from Mac to iPhone or iPad over the internet. |
+| **Full menu bar card** | **Current, detailed statistics, and a monthly calendar** in one card, with **+1, +5, and +15-minute** controls for the next break countdown. | Basic tray popover with a countdown, daily overview, and quick actions. | [Quick Look](https://lookaway.com/blog/2026/04/07/lookaway-20-screen-score-liquid-glass-and-more/) shows the current session, screen score, and quick actions. |
+
 ## Features
 
 - Get reminders for screen breaks, posture, blinking, and custom activities. Choose a full-screen break, a gentler overlay, or a notification.
