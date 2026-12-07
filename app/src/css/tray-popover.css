@@ -221,7 +221,7 @@ html, body {
 }
 
 .tray-panel { min-width: 0; }
-#tray-stats { max-height: min(var(--tray-panel-max, 608px), 608px); }
+#tray-stats { max-block-size: var(--tray-panel-max); }
 #card[data-switched="true"][data-view="current"] #tray-current { animation: tray-page-in .35s var(--tray-ease); }
 #card[data-switched="true"][data-view="stats"] #tray-stats { animation: tray-page-in .22s var(--tray-ease); }
 @keyframes tray-page-in { from { opacity: 0; transform: translateY(6px); } }

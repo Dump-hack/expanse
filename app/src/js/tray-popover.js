@@ -122,8 +122,13 @@ function refreshLocale() {
 
 function switchTab(view, focus = false) {
   if (view !== activeView) {
-    if (view === "stats") current.closePauseMenu({ restoreFocus: false });
-    else stats.closeCalendar({ animate: false, restore: false });
+    if (view === "stats") {
+      current.closePauseMenu({ restoreFocus: false });
+      // Measure the timer panel while it is visible, after closing its pause picker.
+      statsPanel.style.blockSize = `${currentPanel.offsetHeight}px`;
+    } else {
+      stats.closeCalendar({ animate: false, restore: false });
+    }
     card.dataset.switched = "true";
     card.dataset.view = activeView = view;
     const today = view === "current";
