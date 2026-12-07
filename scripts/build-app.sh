@@ -178,8 +178,13 @@ bundle="$bundle_dir/macos/$product_name.app"
 if [[ -n $stage && ( -e $bundle || -L $bundle ) ]]; then
   old_plist="$bundle/Contents/Info.plist"
   [[ -d $bundle && ! -L $bundle && ! -L $bundle/Contents &&
-     -f $old_plist && ! -L $old_plist &&
-     $(/usr/bin/plutil -extract CFBundleIdentifier raw "$old_plist") == "$bundle_identifier" ]] ||
+     -f $old_plist && ! -L $old_plist ]] ||
+    yonder_die "Cannot safely replace the previous bundle: $bundle"
+  old_bundle_identifier=$(/usr/bin/plutil -extract CFBundleIdentifier raw "$old_plist") ||
+    yonder_die "Cannot safely replace the previous bundle: $bundle"
+  # The first build after the Bundle ID change may still have Expanse's old bundle in the cache.
+  [[ $old_bundle_identifier == "$bundle_identifier" ||
+     ( $bundle_identifier == com.expanse && $old_bundle_identifier == io.github.dump-hack.yonder-lan-sync ) ]] ||
     yonder_die "Cannot safely replace the previous bundle: $bundle"
   # A successful invocation must produce a new bundle, not reuse a stale bundle.
   rm -rf -- "$bundle"

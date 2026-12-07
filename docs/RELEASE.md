@@ -1,15 +1,15 @@
 # Expanse macOS 本地发行
 
-正式发行选择所有者在系统钥匙串中已有的 `Expanse_sign` 长期自签名身份。开发构建继续使用临时签名。工程的 Bundle ID 为 `io.github.dump-hack.yonder-lan-sync`，最低目标为 macOS 10.15。请按产物实际架构分别验收 Apple 芯片和 Intel 版本。
+正式发行选择所有者在系统钥匙串中已有的 `Expanse_sign` 长期自签名身份。开发构建继续使用临时签名。工程的 Bundle ID 为 `com.expanse`，最低目标为 macOS 10.15。请按产物实际架构分别验收 Apple 芯片和 Intel 版本。
 
 ## 正式签名身份
 
-正式签名复用系统钥匙串里的原私钥。发行脚本只读取身份和发起签名，系统钥匙串的信任和锁定状态由所有者管理。当前 Mac 已在仓库外保存公开证书与固定指纹。迁移到另一台发行 Mac 时，需先恢复同一身份，再运行下列命令固定公开基准。
+正式签名复用系统钥匙串里的原私钥。发行脚本只读取身份和发起签名，系统钥匙串的信任和锁定状态由所有者管理。更改 Bundle ID 后，指定要求（DR）改为 `com.expanse` 与原证书指纹。下列命令为新标识建立一份独立公开基准，继续使用原有证书和私钥。保留旧的 `system-signing-identity` 目录以验证已分发的旧标识安装包。迁移到另一台发行 Mac 时，需先恢复同一签名身份。
 
 证书工具需要 OpenSSL 3 或更新版本。脚本优先选择 Homebrew 的 `openssl@3`，也可通过 `OPENSSL` 指定本机可执行文件。
 
 ```bash
-identity_dir="$HOME/.config/expanse/system-signing-identity"
+identity_dir="$HOME/.config/expanse/system-signing-identity-com.expanse"
 keychain=/Library/Keychains/System.keychain
 
 (umask 077; mkdir -p "$HOME/.config/expanse")
@@ -55,9 +55,9 @@ mkdir -p "$HOME/.config/expanse"
 ./scripts/install-dev-deps.sh --release-targets
 mkdir -p "$PWD/dist"
 ./scripts/release-macos.sh --version 1.0.0 \
-  --identity-dir "$HOME/.config/expanse/system-signing-identity" \
+  --identity-dir "$HOME/.config/expanse/system-signing-identity-com.expanse" \
   --keychain /Library/Keychains/System.keychain \
-  --output "$PWD/dist/expanse-1.0.0"
+  --output "$PWD/dist/expanse-1.0.0-com.expanse"
 ```
 
 脚本先校验证书和钥匙串，再运行现有 JS 和 Rust 测试。两个 Rust 目标分别编译，App 分别签名和打包。每个 DMG 都会重新挂载，检查包内 App 的实际 Mach-O 架构、签名和固定 DR。1.0.0 的输出目录包含以下文件和一份 `SHA256SUMS.txt`。
@@ -83,7 +83,9 @@ shasum -a 256 -c SHA256SUMS.txt
 ./scripts/verify-release-identity.sh --identity-dir "$identity_dir" /path/to/Expanse.app
 ```
 
-发行脚本生成本地资产。所有者可人工上传 DMG、可选 ZIP 和 SHA-256 清单，再重新下载核对。保留已公开的历史资产，修复通过新版本发行。未公证的安装包可能被 Gatekeeper 拦截。安装前核对来源和签名，再使用 macOS 提供的单 App 放行选项。升级时退出 Expanse，并在相同的「应用程序」位置替换旧版。
+发行脚本生成本地资产。所有者可人工上传 DMG、可选 ZIP 和 SHA-256 清单，再重新下载核对。保留已公开的历史资产，修复通过新版本发行。未公证的安装包可能被 Gatekeeper 拦截。安装前核对来源和签名，再使用 macOS 提供的单 App 放行选项。
+
+升级时退出 Expanse，并在相同的「应用程序」位置替换旧版。使用 `com.expanse` 的版本会在 `~/Library/Application Support/com.expanse/` 使用独立的本地资料。若要沿用旧设置，可先在旧版导出，再在新版导入。双 Mac 可在新版的「设备同步」中重新配对。首次启动时如果 macOS 提示访问本地网络或录屏，请为新标识授权。在「系统设置 → 通用 → 登录项」核对开机启动状态。
 
 ## 恢复
 

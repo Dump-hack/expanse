@@ -44,7 +44,7 @@ body:
       label: Log file
       description: |
         For a development build, you can open the logs from Settings → About → Troubleshooting.
-        The macOS log is at `~/Library/Logs/io.github.dump-hack.yonder-lan-sync/yonder.log`.
+        The macOS log is at `~/Library/Logs/com.expanse/yonder.log`.
         Attach the relevant lines after reviewing them for personal information.
       placeholder: Drag yonder.log here, or paste the relevant lines
   - type: textarea
