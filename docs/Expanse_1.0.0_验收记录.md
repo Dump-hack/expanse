@@ -28,6 +28,8 @@
 
 2026-12-07 在 Apple Silicon Mac（macOS 15.7.3）运行 `./scripts/install-dev-deps.sh`，并从仓库外用绝对路径执行 `scripts/build-macos.sh dev`。工具链正确定位仓库，dev 包通过签名校验，隔离 dev 实例成功启动。按 CI 的 `ditto` 命令归档后，ZIP 完整性与包标识校验通过。Rust 261 项通过、3 项既有忽略，JavaScript 20 项通过。三个脚本通过 Bash 语法检查，两个工作流的 YAML 和调用路径通过核对。APT 脚本在缺少 GPG 密钥时按预期跳过。
 
+同日从暂存快照验证构建入口改名为 `scripts/build-app.sh`。实际运行菜单退出、`dev` 和 `dev-dmg`，开发包通过严格验签，DMG 通过 `hdiutil verify`。CI 工作流的 YAML 和新入口核对通过，按 CI 命令生成的 ZIP 通过解压检查。
+
 ## 关于页的项目链接
 
 2026-12-07 在 Apple Silicon Mac（macOS 15.7.3）移除关于页的上游赞助按钮及对应的简体中文文案。检查页面只保留 GitHub 和反馈链接，并验证两者分别将 `Dump-hack/expanse` 仓库和新建 Issue 的地址传给 `open_url`。从本项暂存快照构建的隔离开发包通过严格验签，JavaScript 20 项通过。从中文设置窗口点击版本进入关于页，确认赞助入口已移除，GitHub 和反馈链接均显示正确目标。

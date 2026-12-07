@@ -80,6 +80,6 @@ Rust 使用 `serde` 和 `serde_json` 读写本地 JSON 文件，使用 `chrono` 
 | --- | --- | --- |
 | Rust 与 Tauri | Rust edition 2021。Cargo 锁定 Tauri Rust 库 **2.12.7**，npm 锁定构建工具 Tauri CLI **2.12.6**。 | [Cargo 清单](../app/src-tauri/Cargo.toml) · [Cargo 锁文件](../app/src-tauri/Cargo.lock) · [npm 锁文件](../app/package-lock.json) |
 | 本机 macOS 工具链 | 依赖脚本选择 **Rust 1.97.1**、**Node.js 24.22.3** 和系统 macOS SDK/Clang。脚本优先复用已安装的对应版本，缺少时单独安装，再按项目锁文件获取依赖。 | [install-dev-deps.sh](../scripts/install-dev-deps.sh) |
-| 本机 macOS 构建 | 运行 `./scripts/build-macos.sh` 可在菜单选择 dev 或 release。dev 生成 debug 配置的 `.app`，release 跳过 App 包签名。两者都使用 `app/src-tauri/target/macos-local/build/`，Cargo 按架构和配置复用产物，默认启用增量编译。 | [build-macos.sh](../scripts/build-macos.sh) |
+| 本机 macOS 构建 | 运行 `./scripts/build-app.sh` 可在菜单选择 dev 或 release。dev 生成 debug 配置的 `.app`，release 跳过 App 包签名。两者都使用 `app/src-tauri/target/macos-local/build/`，Cargo 按架构和配置复用产物，默认启用增量编译。 | [build-app.sh](../scripts/build-app.sh) |
 | 测试 | Rust 的单元测试覆盖计时状态机、专注周期和平台辅助逻辑等。前端用 Node 内置的 `node:test` 验证统计与导出计算。窗口、托盘和系统权限等行为按项目约定做实机验证。 | [引擎测试](../app/src-tauri/src/engine_tests.rs) · [专注测试](../app/src-tauri/src/engine_focus_tests.rs) · [JS 统计测试](../app/src/js/stats-logic.test.mjs) · [项目验证约定](../AGENTS.md) |
 | 发布与官网 | GitHub Actions 使用 Node.js 20 和 Rust stable 构建 Windows、macOS Universal 和 Linux 安装包。`website/` 是独立的静态 HTML/CSS/JS 官网，由 GitHub Pages 部署。Homebrew、AUR 和 Flatpak 的分发文件另存于仓库中。 | [发布工作流](../.github/workflows/release.yml) · [官网](../website/) · [Pages 工作流](../.github/workflows/pages.yml) · [Homebrew](../Casks/yonder.rb) · [Linux 打包](../packaging/) |

@@ -3,7 +3,7 @@ set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/install-dev-deps.sh"
 
-usage='Usage: ./scripts/build-macos.sh [dev|release|dev-dmg|release-dmg]'
+usage='Usage: ./scripts/build-app.sh [dev|release|dev-dmg|release-dmg]'
 
 case $# in
   0)

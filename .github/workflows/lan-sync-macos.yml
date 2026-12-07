@@ -5,7 +5,7 @@ on:
     paths:
       - "app/**"
       - "scripts/install-dev-deps.sh"
-      - "scripts/build-macos.sh"
+      - "scripts/build-app.sh"
       - ".github/workflows/lan-sync-macos.yml"
   workflow_dispatch:
 
@@ -27,7 +27,7 @@ jobs:
           cargo test --locked --manifest-path app/src-tauri/Cargo.toml
           node --test app/src/js/*.test.mjs
       - name: Build development application
-        run: ./scripts/build-macos.sh dev
+        run: ./scripts/build-app.sh dev
       - name: Archive application
         shell: bash
         run: |

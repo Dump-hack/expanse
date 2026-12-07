@@ -310,7 +310,7 @@ T13–T18 的界面验收在浅色和深色各执行一次，核对暂停选项�
 
 ### 5.3 实机记录要求
 
-先按项目约定运行相关现有测试，再用同一 dev 构建完成实机验收。macOS 使用 `./scripts/install-dev-deps.sh` 和 `./scripts/build-macos.sh dev`。统计纯函数使用 `node --test app/src/js/stats-logic.test.mjs`。双机与自动回退场景用两台真实 Mac，记录构建版本、各端角色、连接和时区、步骤、快照或日志及对应 T 编号。网络边界同时记最后有效状态和实际接续时刻，区分引擎已确认的值与卡片展示值。纯单机使用独立资料验证。隔离时钟和原型证据注明环境。 [项目验证约定](../AGENTS.md) · [LAN 指标](Yonder_LAN_Sync_PRD_v1.2.md#L534)
+先按项目约定运行相关现有测试，再用同一 dev 构建完成实机验收。macOS 使用 `./scripts/install-dev-deps.sh` 和 `./scripts/build-app.sh dev`。统计纯函数使用 `node --test app/src/js/stats-logic.test.mjs`。双机与自动回退场景用两台真实 Mac，记录构建版本、各端角色、连接和时区、步骤、快照或日志及对应 T 编号。网络边界同时记最后有效状态和实际接续时刻，区分引擎已确认的值与卡片展示值。纯单机使用独立资料验证。隔离时钟和原型证据注明环境。 [项目验证约定](../AGENTS.md) · [LAN 指标](Yonder_LAN_Sync_PRD_v1.2.md#L534)
 
 双主题记录每台设备的系统外观、应用偏好和卡片实际配色。材质记录 WebView 所在平台、窗口背后的实际内容、不透明降级和「降低透明度」时的结果，并提供两种主题的首帧和三种视图截图。发布到 Windows 或 Linux 时，在对应原生 WebView 补验 T1–T5 和评分、月历的两种配色。
 

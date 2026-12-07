@@ -10,7 +10,7 @@ Install the Xcode Command Line Tools. Then clone and build the app:
 git clone https://github.com/Dump-hack/expanse.git
 cd expanse
 ./scripts/install-dev-deps.sh
-./scripts/build-macos.sh dev
+./scripts/build-app.sh dev
 ```
 
 From the repository root, run the Rust and JavaScript test suites:

@@ -39,7 +39,7 @@ Install the Xcode Command Line Tools on macOS, then run:
 git clone https://github.com/Dump-hack/expanse.git
 cd expanse
 ./scripts/install-dev-deps.sh
-./scripts/build-macos.sh dev
+./scripts/build-app.sh dev
 ```
 
 Open the `Expanse.app` path printed by the build. In Settings, open **Device sync** to pair two Macs. Keep both devices on the same local network during pairing.
