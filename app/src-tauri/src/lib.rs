@@ -1879,11 +1879,25 @@ fn platform_name() -> &'static str {
 
 // ======================================================================= tray
 
-/// The one-color horizon glyph, tinted for the current taskbar / menu bar.
+/// The supplied menu bar artwork, rendered as a Retina template image.
+#[cfg(target_os = "macos")]
+fn tray_icon(_light_taskbar: bool, paused: bool) -> tauri::image::Image<'static> {
+    let icon = tauri::image::Image::from_bytes(include_bytes!("../macos/menubar@2x.png"))
+        .expect("the embedded menu bar PNG must be valid");
+    let opacity = if paused { 0.45 } else { 1.0 };
+    let rgba = icon
+        .rgba()
+        .chunks_exact(4)
+        .flat_map(|pixel| [0, 0, 0, (f32::from(pixel[3]) * opacity).round() as u8])
+        .collect();
+    tauri::image::Image::new_owned(rgba, icon.width(), icon.height())
+}
+
+/// The one-color horizon glyph, tinted for the current taskbar.
+#[cfg(not(target_os = "macos"))]
 fn tray_icon(light_taskbar: bool, paused: bool) -> tauri::image::Image<'static> {
     const SIZE: u32 = 32;
-    // macOS uses a template image (system tints it); elsewhere pick contrast.
-    let rgb = if cfg!(target_os = "macos") || light_taskbar { [0, 0, 0] } else { [255, 255, 255] };
+    let rgb = if light_taskbar { [0, 0, 0] } else { [255, 255, 255] };
     let alpha = if paused { 0.45 } else { 1.0 };
     tauri::image::Image::new_owned(platform::tray_glyph(SIZE, rgb, alpha), SIZE, SIZE)
 }
@@ -2692,6 +2706,23 @@ mod macos_tray_click_tests {
 #[cfg(test)]
 mod tests {
     use super::{menu_status, place_tray_card, POPOVER_SHADOW_INSET};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_tray_icon_uses_a_transparent_retina_template() {
+        let active = super::tray_icon(false, false);
+        let paused = super::tray_icon(false, true);
+        assert_eq!((active.width(), active.height()), (48, 36));
+        assert_eq!((paused.width(), paused.height()), (48, 36));
+        let active_pixels = active.rgba().chunks_exact(4);
+        assert!(active_pixels.clone().any(|pixel| pixel[3] == 0));
+        assert!(active_pixels.clone().any(|pixel| pixel[3] == 255));
+        for (active, paused) in active_pixels.zip(paused.rgba().chunks_exact(4)) {
+            assert_eq!(active[..3], [0, 0, 0]);
+            assert_eq!(paused[..3], [0, 0, 0]);
+            assert_eq!(paused[3], (f32::from(active[3]) * 0.45).round() as u8);
+        }
+    }
 
     #[test]
     fn non_macos_tray_card_opens_below_a_top_taskbar_with_an_eight_point_gap() {

@@ -75,7 +75,7 @@ macOS 和 Windows 上，鼠标左键单击托盘图标打开或收起卡片。�
 - **CSS 降级与降低透明度。** 原生层不可用时，深色使用标准及 WebKit 前缀的 `backdrop-filter: blur(44px) saturate(1.7)`，实际效果取决于 WebView 的合成能力。浅色使用专属渐变和阴影。CSS 不支持背板滤镜或 WebView 报告 `prefers-reduced-transparency: reduce` 时，使用当前主题的不透明渐变。macOS 直接读取 AppKit 的「降低透明度」偏好，首帧和运行时均据此切换不透明背板和原生材质。
 - **对比度。** 普通正文、可操作按钮文字及关键状态文案目标至少 `4.5:1`。识别控件、焦点或必要图形所依赖的视觉线索目标至少 `3:1`。在固定浅底 `#EDF2F0` 上，上表两个浅色评分弧的最浅端分别约 `4.01:1`、`4.47:1`。验收用实际相邻底色，在亮、暗及高纹理背景上复核半透明卡片。 [W3C 文字对比度](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html) · [W3C 非文字对比度](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html)
 
-字体可沿用原型的 `-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif`。数字使用等宽数字特性 `tabular-nums`。真实托盘图标使用原生单色地平线标志，背景随系统菜单栏。原生名称与倒计时继续遵守 `tray_countdown`、系统语言和同步状态，工作态分钟显示如 `20m`，最后一分钟显示如 `0:59`。 [原型深色色值](../design-yonder-tray-ui/src/index.css#L23) · [单色图标](../brand/logo-mono.svg) · [原生托盘标题](../app/src-tauri/src/lib.rs#L953)
+字体可沿用原型的 `-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif`。数字使用等宽数字特性 `tabular-nums`。macOS 菜单栏显示眼形单色图案，使用 24 × 18 点的 AppKit 模板图像，系统根据外观着色，暂停时降低图标不透明度。原生名称与倒计时继续遵守 `tray_countdown`、系统语言和同步状态，工作态分钟显示如 `20m`，最后一分钟显示如 `0:59`。 [原型深色色值](../design-yonder-tray-ui/src/index.css#L23) · [macOS 菜单栏图案](../app/src-tauri/macos/menubar.svg) · [原生托盘标题](../app/src-tauri/src/lib.rs#L1244)
 
 ### 2.2 圆环与动态高度
 
