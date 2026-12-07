@@ -39,6 +39,12 @@
 | `Expanse_1.0.0_arm64_release.dmg` | arm64 | 11.0 | 3,556,365 | `41b38f7e049c8e752f108650aacb50fa5052442f7dfe5473626a22b60354920e` |
 | `Expanse_1.0.0_x86_64_release.dmg` | x86_64 | 10.15 | 3,912,867 | `8d81ef732e853ed99cf0aa24052bb1290aea16a857f9c5a717f180505303588f` |
 
+## 1.0.0 Apple Silicon 本机更新
+
+- 2026-12-07 在 Apple Silicon Mac（macOS 15.7.3）从 `03686e0` 与工作区的托盘页签改动构建 arm64 正式 App。JavaScript 23 项和 Rust 266 项通过，另有 3 项 Rust 测试为既有忽略。使用系统钥匙串中的 `Expanse_sign` 签名，DMG 完整性和挂载验签通过。
+- 本次产物为 `dist/expanse-1.0.0-arm64-local-20261207-181758/Expanse_1.0.0_arm64_release.dmg`，3,521,760 字节，SHA-256 为 `6f9d0b10ae0c838fc3cded662adec8f3cdf7ed8c0ccf76d3f98c972099da0852`。
+- 从「关于 → 退出憩眺」正常退出旧版，将 DMG 内的已验签 App 原位替换到 `/Applications/Expanse.app`，并在用户目录的 `Expanse Backups` 保留旧版。安装后核对固定证书、DR、实际运行路径和新包可执行文件的 SHA-256。更新前后设置文件逐字节一致，新实例继续原有倒计时并显示今日统计。
+
 ## 验收状态
 
 状态按 v1.4 指南记录。夹具的测试范围在证据中单独注明。
@@ -54,7 +60,7 @@
 | T07 | PASS | 发行验签拒绝 Ad-hoc，打包入口未留下产物 |
 | T08 | NOT APPLICABLE | 当前 App 无嵌套代码，额外 Mach-O 夹具按预期拒绝 |
 | T09 | PASS | 正式 arm64 和 x86_64 DMG 均通过镜像校验和挂载后验签，夹具另验证了双架构 ZIP 解包 |
-| T10 | NOT RUN | 同路径替换后 A/B 夹具可执行，真实 Expanse 版本与用户数据待验 |
+| T10 | PARTIAL | A/B 夹具及本机 1.0.0 同版本替换均通过。实际 Expanse 的设置、倒计时和今日统计延续，跨版本更新待验。 |
 | T11 | PASS | 身份校验、构建或挂载后验签失败停止，不生成发行包 |
 | T12 | PASS | 双架构正式产物包含两个请求的 DMG 和同一份 SHA-256 清单，校验通过 |
 | T13 | PASS | 临时私钥和 P12 在仓库外，工作区与产物白名单核对通过 |
