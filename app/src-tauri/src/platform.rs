@@ -33,7 +33,50 @@ pub fn sync_screen_state() -> Option<(bool, bool)> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+pub fn sync_screen_state() -> Option<(bool, bool)> {
+    use windows_sys::Win32::System::RemoteDesktop::{
+        WTSActive, WTSDisconnected, WTSFreeMemory, WTSQuerySessionInformationW, WTSSessionInfoEx,
+        WTSINFOEXW, WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK,
+        WTS_SESSIONSTATE_UNLOCK,
+    };
+
+    // Query the app user's current session, including an interactive RDP session.
+    // A suspended machine stops sending LAN status and is handled by the heartbeat.
+    unsafe {
+        let mut buffer = std::ptr::null_mut();
+        let mut size = 0;
+        let received = WTSQuerySessionInformationW(
+            WTS_CURRENT_SERVER_HANDLE,
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &mut buffer,
+            &mut size,
+        ) != 0;
+        if buffer.is_null() {
+            return None;
+        }
+        let session = (received && size as usize >= std::mem::size_of::<WTSINFOEXW>())
+            .then(|| buffer.cast::<WTSINFOEXW>().read_unaligned())
+            .filter(|info| info.Level == 1)
+            .map(|info| info.Data.WTSInfoExLevel1);
+        WTSFreeMemory(buffer.cast());
+        let session = session?;
+        if session.SessionState == WTSDisconnected {
+            return Some((true, false));
+        }
+        if session.SessionState != WTSActive {
+            return None;
+        }
+        match session.SessionFlags as u32 {
+            WTS_SESSIONSTATE_LOCK => Some((true, false)),
+            WTS_SESSIONSTATE_UNLOCK => Some((false, false)),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn sync_screen_state() -> Option<(bool, bool)> {
     None
 }
