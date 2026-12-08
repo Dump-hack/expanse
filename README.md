@@ -16,7 +16,7 @@ Use Expanse on one Mac, or pair your work and personal Macs with a short-lived k
 | --- | --- | --- | --- |
 | Price | **Free**, including two-Mac LAN collaboration | Free | Standalone license, [US$19 for one device or US$29 for two](https://lookaway.com/pricing/) |
 | Source | **Open source (MIT)** | Open source (MIT) | Closed source |
-| Windows | No published build | Windows 10 and 11 | [Coming soon](https://lookaway.com/pricing/) |
+| Windows | Windows 11 builds from source for ARM64 and x64. [Build instructions](CONTRIBUTING.md#build-windows-arm64-and-x64-installers-on-macos) | Windows 10 and 11 | [Coming soon](https://lookaway.com/pricing/) |
 | Linux | No published build | AppImage, DEB, and RPM | — |
 | macOS | Build targets: Apple silicon 11.0+, Intel 10.15+. Verified on Apple silicon with macOS 15.7.3. | 10.15 Catalina and later | [13 Ventura and later](https://lookaway.com/) |
 | Break timers and schedules | Short and recurring long breaks, fixed-time breaks, office hours, and advance notifications | Short and recurring long breaks, fixed-time breaks, office hours, and advance notifications | Short and recurring long breaks, fixed-time breaks, office hours, and advance notifications. [Settings](https://lookaway.com/docs/setting-up/) · [Planned breaks](https://lookaway.com/docs/planned-breaks/) |

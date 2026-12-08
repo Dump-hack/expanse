@@ -16,7 +16,7 @@
 | --- | --- | --- | --- |
 | 价格 | **免费**，含双 Mac 局域网协同 | 免费 | 官网独立版一次性购买，[单台 19 美元，双台 29 美元](https://lookaway.com/pricing/) |
 | 源码 | **开源（MIT）** | 开源（MIT） | 闭源 |
-| Windows | 暂无发布版本 | Windows 10 和 11 | [即将推出](https://lookaway.com/pricing/) |
+| Windows | 可从源码构建 Windows 11 ARM64 和 x64 版本。[构建方法](CONTRIBUTING.md#build-windows-arm64-and-x64-installers-on-macos) | Windows 10 和 11 | [即将推出](https://lookaway.com/pricing/) |
 | Linux | 暂无发布版本 | AppImage、DEB、RPM | — |
 | macOS | 构建目标为 Apple 芯片 11.0+、Intel 10.15+，已在 Apple 芯片 Mac（macOS 15.7.3）实测 | 10.15 Catalina 及以上 | [13 Ventura 及以上](https://lookaway.com/) |
 | 休息计时与排程 | 短休息、周期性长休息、固定时间休息、办公时间、提前提醒 | 短休息、周期性长休息、固定时间休息、办公时间、提前提醒 | 短休息、周期性长休息、固定时间休息、办公时间、提前提醒。[设置指南](https://lookaway.com/docs/setting-up/) · [固定时间休息](https://lookaway.com/docs/planned-breaks/) |
