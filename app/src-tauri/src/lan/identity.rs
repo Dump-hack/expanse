@@ -58,7 +58,7 @@ struct HostIdentity {
 
 pub(super) fn new_host_identity() -> Result<(String, Vec<u8>)> {
     let key =
-        generate_simple_self_signed(vec!["yonder.local".into()]).map_err(|e| e.to_string())?;
+        generate_simple_self_signed(vec!["expanse.local".into()]).map_err(|e| e.to_string())?;
     let cert = key.cert.der().to_vec();
     let pin = fingerprint(&cert);
     let identity = HostIdentity {

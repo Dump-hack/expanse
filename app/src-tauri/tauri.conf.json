@@ -17,7 +17,7 @@
   "plugins": {
     "deep-link": {
       "desktop": {
-        "schemes": ["yonder-lan-sync"]
+        "schemes": ["expanse", "yonder-lan-sync"]
       }
     }
   },

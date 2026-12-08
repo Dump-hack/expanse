@@ -906,7 +906,7 @@ mod heartbeat_tests {
     fn client_measures_its_live_session_again_after_automatic_reconnect() {
         #[cfg(debug_assertions)]
         let log = crate::logger::TestLog::new();
-        let dir = std::env::temp_dir().join(format!("yonder-heartbeat-{}", Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("expanse-heartbeat-{}", Uuid::new_v4()));
         let host = Lan::new(dir.join("host"));
         let client = Lan::new(dir.join("client"));
         let ip = "127.0.0.1";
@@ -995,7 +995,7 @@ mod heartbeat_tests {
 
     #[test]
     fn legacy_group_gets_a_new_key_without_reading_an_old_credential() {
-        let dir = std::env::temp_dir().join(format!("yonder-legacy-{}", Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("expanse-legacy-{}", Uuid::new_v4()));
         let host_data = dir.join("host");
         let client_data = dir.join("client");
         let group = Uuid::new_v4().to_string();

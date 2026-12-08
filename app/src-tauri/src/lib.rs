@@ -90,9 +90,9 @@ struct Paths {
     break_css: PathBuf,
     /// Folder holding the user's added sounds as data URLs, one file per sound.
     sounds: PathBuf,
-    /// Settings screen to return to after macOS restarts Yonder for a new permission.
+    /// Settings screen to return to after macOS restarts Expanse for a new permission.
     resume: PathBuf,
-    /// Present once Yonder has asked macOS for Screen Recording permission.
+    /// Present once Expanse has asked macOS for Screen Recording permission.
     screen_asked: PathBuf,
     /// Exists while the evening filter has changed the display, so a crash can be cleaned up.
     evening_marker: PathBuf,
@@ -142,7 +142,7 @@ struct AppState {
     #[cfg(target_os = "macos")]
     tray_clicks: Mutex<MacTrayClicks>,
     popover_menu_open: AtomicBool,
-    /// The last yonder-lan-sync:// link handled, to drop the duplicate some platforms deliver.
+    /// The last expanse:// link handled, to drop the duplicate some platforms deliver.
     last_link: Mutex<Option<(String, Instant)>>,
     /// Folder holding the log files.
     #[cfg(debug_assertions)]
@@ -151,14 +151,14 @@ struct AppState {
     before_focus: Mutex<Option<BeforeFocus>>,
 }
 
-/// A full-screen break and the tray popover make Yonder the active app (they need the
+/// A full-screen break and the tray popover make Expanse the active app (they need the
 /// keyboard), and on macOS activating an app brings all its windows forward, Settings
-/// included. So before taking focus Yonder notes the app you were in and tucks a background
+/// included. So before taking focus Expanse notes the app you were in and tucks a background
 /// Settings window away; afterwards Settings goes back behind your windows and the keyboard
 /// goes back to your app. Opening Settings on purpose cancels all of that.
 #[derive(Default)]
 struct BeforeFocus {
-    /// Process id of the app that was in front (not Yonder itself).
+    /// Process id of the app that was in front (not Expanse itself).
     front_app: Option<i32>,
     /// Settings was open in the background and got hidden for the break.
     settings_hidden: bool,
@@ -194,8 +194,8 @@ fn restore_after_focus(app: &AppHandle) {
                 platform::order_back(&w);
             }
         }
-        // only if Yonder still has the keyboard: don't yank you out of an app you just picked
-        if let (Some(pid), true) = (before.front_app, platform::yonder_is_active()) {
+        // only if Expanse still has the keyboard: don't yank you out of an app you just picked
+        if let (Some(pid), true) = (before.front_app, platform::expanse_is_active()) {
             platform::activate_app(pid);
         }
     });
@@ -316,7 +316,7 @@ fn show_quietly(window: &WebviewWindow) {
 ///
 /// Undecorated windows keep WS_CAPTION and only hide it by drawing over the frame;
 /// while a borderless game holds the foreground, Windows can paint that caption anyway
-/// (a grey strip with "Yonder break" across the top). A plain popup has no caption to
+/// (a grey strip with "Expanse break" across the top). A plain popup has no caption to
 /// paint, so make the window one and re-apply its monitor rectangle.
 #[allow(unused_variables)]
 fn strip_title_bar(window: &WebviewWindow, pos: PhysicalPosition<i32>, size: PhysicalSize<u32>) {
@@ -1470,7 +1470,7 @@ mod native_callback_tests {
     }
 }
 
-/// Runs what a command line or a yonder-lan-sync:// link asked for; unknown input is only logged.
+/// Runs what a command line or a expanse:// link asked for; unknown input is only logged.
 fn run_commands(app: &AppHandle, _source: &str, parsed: &cli::Parsed) {
     #[cfg(debug_assertions)]
     if parsed.ignored_count != 0 {
@@ -1482,7 +1482,7 @@ fn run_commands(app: &AppHandle, _source: &str, parsed: &cli::Parsed) {
     }
 }
 
-/// Handles `yonder-lan-sync://` links. The same link can arrive twice (arguments and an OS event).
+/// Handles `expanse://` links. The same link can arrive twice (arguments and an OS event).
 fn run_links(app: &AppHandle, urls: Vec<String>) {
     let key = urls.join(" ");
     {
@@ -2113,8 +2113,8 @@ fn relabel_tray(app: &AppHandle) {
 
 // ------------------------------------------------------ screen recording permission
 
-/// Where the settings window was when Yonder asked for Screen Recording permission.
-/// macOS then offers to "Quit & Reopen" Yonder, and the window comes back here.
+/// Where the settings window was when Expanse asked for Screen Recording permission.
+/// macOS then offers to "Quit & Reopen" Expanse, and the window comes back here.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Resume {
     page: String,
@@ -2151,10 +2151,10 @@ async fn request_screen_access(app: AppHandle, page: String, step: u8) {
     platform::request_screen_access(asked_before);
 }
 
-/// When this Yonder process started (epoch seconds).
+/// When this Expanse process started (epoch seconds).
 static STARTED_AT: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
 
-/// The screen saved by `request_screen_access`, once, and only when Yonder has restarted
+/// The screen saved by `request_screen_access`, once, and only when Expanse has restarted
 /// since (closing and reopening the settings window alone doesn't count) within 30 minutes.
 #[tauri::command]
 async fn take_resume(app: AppHandle) -> Option<Resume> {
@@ -2391,7 +2391,7 @@ fn evening_tick(app: &AppHandle) {
     match step {
         evening::Step::Apply(m) => match gamma::apply(m) {
             Ok(()) => {
-                // Leave a marker first: if Yonder dies while the filter is on, the next start cleans up.
+                // Leave a marker first: if Expanse dies while the filter is on, the next start cleans up.
                 let _ = std::fs::write(&st.paths.evening_marker, b"1");
                 log_debug!("evening filter {:.0}%", c.strength() * 100.0);
             }
@@ -2478,7 +2478,7 @@ fn evening_restore(app: &AppHandle) {
 fn log_startup(app: &AppHandle, s: &Settings, parsed: &cli::Parsed) {
     let os = sysinfo::System::long_os_version().unwrap_or_else(|| std::env::consts::OS.into());
     log_info!(
-        "Yonder {} starting on {os} ({}) pid={}, language {}",
+        "Expanse {} starting on {os} ({}) pid={}, language {}",
         app.package_info().version,
         std::env::consts::ARCH,
         std::process::id(),
@@ -2507,15 +2507,15 @@ fn log_startup(app: &AppHandle, s: &Settings, parsed: &cli::Parsed) {
     }
 }
 
-/// Registers the yonder-lan-sync:// scheme where the installer can't, and listens for OS link events.
+/// Registers the expanse:// scheme where the installer can't, and listens for OS link events.
 fn setup_deep_links(app: &AppHandle) {
     let links = app.deep_link();
     // AppImages aren't installed, so there is no package to register the scheme.
     #[cfg(target_os = "linux")]
     if std::env::var_os("APPIMAGE").is_some() {
-        match links.register(cli::LINK_SCHEME) {
-            Ok(()) => log_debug!("registered the yonder-lan-sync:// scheme for this AppImage"),
-            Err(_error) => log_warn!("couldn't register the yonder-lan-sync:// scheme: {_error}"),
+        match links.register_all() {
+            Ok(()) => log_debug!("registered Expanse's deep links for this AppImage"),
+            Err(_error) => log_warn!("couldn't register Expanse's deep links: {_error}"),
         }
     }
     let handle = app.clone();
@@ -2643,7 +2643,7 @@ pub fn run() {
             lan_app::LanApp::spawn(handle.clone());
             spawn_ticker(handle.clone());
             dispatch_native(&handle, move |app| run_commands(app, "command-line", &parsed));
-            std::thread::Builder::new().name("yonder-native-actions".into()).spawn(process_native_callbacks)?;
+            std::thread::Builder::new().name("expanse-native-actions".into()).spawn(process_native_callbacks)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -2688,14 +2688,14 @@ pub fn run() {
             take_resume
         ])
         .build(tauri::generate_context!())
-        .expect("error while building Yonder")
+        .expect("error while building Expanse")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 evening_restore(app);
                 save_state(app);
             }
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
-                // Closing the last window keeps Yonder running in the tray.
+                // Closing the last window keeps Expanse running in the tray.
                 if code.is_none() {
                     api.prevent_exit();
                 }

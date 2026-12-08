@@ -27,16 +27,16 @@ check_stage() {
   local entries
   [[ -d $stage && ! -L $stage && $(cd -- "$stage" && pwd -P) == "$stage" &&
      $(/usr/bin/stat -f '%u:%Lp:%d:%i' "$stage") == "$stage_identity" ]] ||
-    yonder_die 'Release staging directory changed.'
+    expanse_die 'Release staging directory changed.'
   entries=$(/usr/bin/find "$stage" -mindepth 1 -maxdepth 1 -print -quit)
-  [[ -z $entries ]] || yonder_die 'Release staging directory must be empty.'
+  [[ -z $entries ]] || expanse_die 'Release staging directory must be empty.'
 }
 
 check_build_dirs() {
   local dir
   for dir; do
     [[ ! -L $dir && ( ! -e $dir || -d $dir ) ]] ||
-      yonder_die "Invalid build directory: $dir"
+      expanse_die "Invalid build directory: $dir"
   done
 }
 
@@ -45,19 +45,19 @@ check_release_bundle() {
   plist="$app/Contents/Info.plist"
   [[ -d $app && ! -L $app && ! -L $app/Contents && -f $plist && ! -L $plist &&
      ! -e $app/Contents/_CodeSignature && ! -L $app/Contents/_CodeSignature ]] ||
-    yonder_die "Invalid unsigned App bundle: $app"
+    expanse_die "Invalid unsigned App bundle: $app"
   [[ $(/usr/bin/plutil -extract CFBundleIdentifier raw "$plist") == "$bundle_identifier" &&
      $(/usr/bin/plutil -extract CFBundleShortVersionString raw "$plist") == "$bundle_version" &&
      $(/usr/bin/plutil -extract CFBundleVersion raw "$plist") == "$build_version" ]] ||
-    yonder_die "Unexpected bundle identity or version: $app"
+    expanse_die "Unexpected bundle identity or version: $app"
   executable=$(/usr/bin/plutil -extract CFBundleExecutable raw "$plist")
   [[ -n $executable && $executable != */* && $executable != . && $executable != .. &&
      $executable != *$'\n'* && $executable != *$'\r'* ]] ||
-    yonder_die "Invalid CFBundleExecutable: $app"
+    expanse_die "Invalid CFBundleExecutable: $app"
   executable="$app/Contents/MacOS/$executable"
   [[ ! -L $app/Contents/MacOS && -f $executable && ! -L $executable && -x $executable &&
      $(/usr/bin/lipo -archs "$executable") == "$target_arch" ]] ||
-    yonder_die "Invalid main executable or architecture: $app"
+    expanse_die "Invalid main executable or architecture: $app"
 }
 
 case $# in
@@ -88,16 +88,16 @@ case $# in
     while [[ $stage == */ && $stage != / ]]; do stage=${stage%/}; done
     [[ $stage == /* && $stage != / && $stage != */. && $stage != */.. &&
        $stage != *$'\n'* && $stage != *$'\r'* && -d $stage && ! -L $stage ]] ||
-      yonder_die 'Expected an absolute release staging directory without symlinks or line breaks.'
+      expanse_die 'Expected an absolute release staging directory without symlinks or line breaks.'
     stage=$(cd -- "$stage" && pwd -P)
     [[ $stage != / && $stage != *$'\n'* && $stage != *$'\r'* ]] ||
-      yonder_die 'Invalid release staging path.'
+      expanse_die 'Invalid release staging path.'
     stage_identity=$(/usr/bin/stat -f '%u:%Lp:%d:%i' "$stage")
     [[ $stage_identity == "$EUID:700:"* ]] ||
-      yonder_die 'Release staging requires a directory owned by the caller with mode 0700.'
+      expanse_die 'Release staging requires a directory owned by the caller with mode 0700.'
     check_stage
     ;;
-  *) yonder_die "$usage" ;;
+  *) expanse_die "$usage" ;;
 esac
 
 app_mode=${mode%-dmg}
@@ -111,36 +111,36 @@ case $app_mode in
     # Preserve the Mach-O linker's signature while omitting bundle signing.
     build_options=(--no-sign --no-binary-patching)
     ;;
-  *) yonder_die "$usage" ;;
+  *) expanse_die "$usage" ;;
 esac
 
-yonder_configure_toolchain check "$target" 3>&-
-cd "$YONDER_REPO_ROOT/app"
-[[ -x node_modules/.bin/tauri ]] || yonder_die 'Run ./scripts/install-dev-deps.sh before building.'
+expanse_configure_toolchain check "$target" 3>&-
+cd "$EXPANSE_REPO_ROOT/app"
+[[ -x node_modules/.bin/tauri ]] || expanse_die 'Run ./scripts/install-dev-deps.sh before building.'
 node ../scripts/sync-app-version.mjs --check
 
 # Reuse one Cargo target directory. Cargo separates build profiles and architectures.
 export CARGO_TARGET_DIR="$PWD/src-tauri/target/macos-local/build"
 export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-1}"
 if [[ -n $stage ]]; then
-  repo_root=$(cd -- "$YONDER_REPO_ROOT" && pwd -P)
-  [[ $(pwd -P) == "$repo_root/app" ]] || yonder_die 'The app directory must not be a symlink.'
+  repo_root=$(cd -- "$EXPANSE_REPO_ROOT" && pwd -P)
+  [[ $(pwd -P) == "$repo_root/app" ]] || expanse_die 'The app directory must not be a symlink.'
   CARGO_TARGET_DIR="$repo_root/app/src-tauri/target/macos-local/build"
   build_dirs=("$repo_root/app/src-tauri" "$repo_root/app/src-tauri/target"
     "$repo_root/app/src-tauri/target/macos-local" "$CARGO_TARGET_DIR")
   check_build_dirs "${build_dirs[@]}"
-  case "$stage" in "$CARGO_TARGET_DIR"|"$CARGO_TARGET_DIR/"*) yonder_die 'Staging overlaps Cargo output.' ;; esac
-  case "$CARGO_TARGET_DIR" in "$stage/"*) yonder_die 'Staging contains Cargo output.' ;; esac
+  case "$stage" in "$CARGO_TARGET_DIR"|"$CARGO_TARGET_DIR/"*) expanse_die 'Staging overlaps Cargo output.' ;; esac
+  case "$CARGO_TARGET_DIR" in "$stage/"*) expanse_die 'Staging contains Cargo output.' ;; esac
 fi
 mkdir -p "$CARGO_TARGET_DIR"
 # Serialize Tauri bundling so concurrent invocations cannot overwrite the same app.
-lock_file="$CARGO_TARGET_DIR/.yonder-build.lock"
+lock_file="$CARGO_TARGET_DIR/.expanse-build.lock"
 [[ ! -L $lock_file && ( ! -e $lock_file || -f $lock_file ) ]] ||
-  yonder_die "Invalid build lock: $lock_file"
+  expanse_die "Invalid build lock: $lock_file"
 exec 9>>"$lock_file"
 /usr/bin/lockf 9
 
-target_dir="$CARGO_TARGET_DIR/$YONDER_TARGET"
+target_dir="$CARGO_TARGET_DIR/$EXPANSE_TARGET"
 bundle_dir="$target_dir/$profile/bundle"
 if [[ -n $stage ]]; then
   config_fields=$(node -e '
@@ -164,10 +164,10 @@ if [[ -n $stage ]]; then
     IFS= read -r bundle_version
     IFS= read -r build_version
   } <<< "$config_fields"
-  case $YONDER_TARGET in
+  case $EXPANSE_TARGET in
     aarch64-apple-darwin) target_arch=arm64 ;;
     x86_64-apple-darwin) target_arch=x86_64 ;;
-    *) yonder_die "Unsupported macOS build target: $YONDER_TARGET" ;;
+    *) expanse_die "Unsupported macOS build target: $EXPANSE_TARGET" ;;
   esac
   build_dirs+=("$target_dir" "$target_dir/$profile" "$bundle_dir" "$bundle_dir/macos")
   check_build_dirs "${build_dirs[@]}"
@@ -181,23 +181,23 @@ if [[ -n $stage && ( -e $bundle || -L $bundle ) ]]; then
   old_plist="$bundle/Contents/Info.plist"
   [[ -d $bundle && ! -L $bundle && ! -L $bundle/Contents &&
      -f $old_plist && ! -L $old_plist ]] ||
-    yonder_die "Cannot safely replace the previous bundle: $bundle"
+    expanse_die "Cannot safely replace the previous bundle: $bundle"
   old_bundle_identifier=$(/usr/bin/plutil -extract CFBundleIdentifier raw "$old_plist") ||
-    yonder_die "Cannot safely replace the previous bundle: $bundle"
+    expanse_die "Cannot safely replace the previous bundle: $bundle"
   # The first build after the Bundle ID change may still have Expanse's old bundle in the cache.
   [[ $old_bundle_identifier == "$bundle_identifier" ||
      ( $bundle_identifier == com.expanse && $old_bundle_identifier == io.github.dump-hack.yonder-lan-sync ) ]] ||
-    yonder_die "Cannot safely replace the previous bundle: $bundle"
+    expanse_die "Cannot safely replace the previous bundle: $bundle"
   # A successful invocation must produce a new bundle, not reuse a stale bundle.
   rm -rf -- "$bundle"
 fi
-printf 'Building %s for %s into %s\n' "$mode" "$YONDER_TARGET" "$CARGO_TARGET_DIR"
+printf 'Building %s for %s into %s\n' "$mode" "$EXPANSE_TARGET" "$CARGO_TARGET_DIR"
 
 # Use only the repository's ad-hoc identity for dev, even in a signing-enabled shell.
 unset APPLE_SIGNING_IDENTITY APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
 unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH
 unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
-npm run tauri -- build --target "$YONDER_TARGET" --bundles app --ci "${build_options[@]}" -- --locked 3>&-
+npm run tauri -- build --target "$EXPANSE_TARGET" --bundles app --ci "${build_options[@]}" -- --locked 3>&-
 
 if [[ -n $stage ]]; then
   check_build_dirs "${build_dirs[@]}"
@@ -210,21 +210,21 @@ if [[ -n $stage ]]; then
   exit 0
 fi
 
-[[ -d $bundle ]] || yonder_die 'The macOS bundle is missing.'
+[[ -d $bundle ]] || expanse_die 'The macOS bundle is missing.'
 if [[ $app_mode == release && -d "$bundle/Contents/_CodeSignature" ]]; then
-  yonder_die 'Release bundle was unexpectedly signed.'
+  expanse_die 'Release bundle was unexpectedly signed.'
 fi
 printf '%s App: %s\n' "$app_mode" "$bundle"
 
 if [[ $mode == *-dmg ]]; then
   (
-    source "$YONDER_REPO_ROOT/scripts/macos-dmg.sh"
+    source "$EXPANSE_REPO_ROOT/scripts/macos-dmg.sh"
     if [[ $mode == release-dmg ]]; then
       printf '%s\n' 'This release-dmg build does not have a distribution signature.' >&2
     fi
     dmg_dir="$bundle_dir/dmg"
     mkdir -p "$dmg_dir"
-    staging=$(mktemp -d "$dmg_dir/.yonder-dmg.XXXXXXXX")
+    staging=$(mktemp -d "$dmg_dir/.expanse-dmg.XXXXXXXX")
     trap 'rm -rf "$staging"' EXIT
     version=$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$bundle/Contents/Info.plist")
     dmg="$dmg_dir/${product_name}_${version}_$(uname -m)_${app_mode}.dmg"

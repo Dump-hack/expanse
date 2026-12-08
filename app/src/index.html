@@ -443,7 +443,7 @@
           <div class="row"><label>Break screen theme<small id="cssNote">Restyle the break screen with your own stylesheet.</small></label><div class="inline"><button class="btn ghost" id="cssReset" hidden>Reset</button><button class="btn" id="cssPick">Custom CSS…</button></div></div>
         </div>
         <input type="file" id="cssInput" accept=".css,text/css" hidden />
-        <p class="foot" data-i18n-html>A theme can't hide the Skip and End buttons: if it does, Expanse uses the built-in look for that break. Class names and a sample theme are in the <a href="https://rmoura98.github.io/yonder/docs.html#custom-css">docs</a>.</p>
+        <p class="foot" data-i18n-html>A theme can't hide the Skip and End buttons: if it does, Expanse uses the built-in look for that break. Class names and a sample theme are in the <a href="https://github.com/Dump-hack/expanse/blob/main/docs/Custom-Break-CSS.md">docs</a>.</p>
       </div>
       <h3>Messages <small>One is shown per break, in rotation</small></h3>
       <div class="list" id="msgList"></div>
@@ -507,7 +507,7 @@
         <div class="row col"><label>When a break starts</label><input type="text" class="mono" data-bind="hooks.on_break_start" placeholder="e.g. nircmd mutesysvolume 1" /></div>
         <div class="row col"><label>When a break ends or is skipped</label><input type="text" class="mono" data-bind="hooks.on_break_end" placeholder="e.g. curl -X POST http://localhost:8123/api/webhook/break-over" /></div>
       </div>
-      <p class="foot" data-i18n-html>Commands run in your shell with <code>YONDER_EVENT</code> (break-start, break-end, break-skip), <code>YONDER_BREAK_KIND</code> and <code>YONDER_BREAK_SECS</code> set.</p>
+      <p class="foot" data-i18n-html>Commands run in your shell with <code>EXPANSE_EVENT</code> (break-start, break-end, break-skip), <code>EXPANSE_BREAK_KIND</code> and <code>EXPANSE_BREAK_SECS</code> set.</p>
     </section>
 
     <!-- ============================================================== STATS -->

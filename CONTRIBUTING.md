@@ -20,7 +20,7 @@ From the repository root, run the Rust and JavaScript test suites:
 ```sh
 bash -c '
   source ./scripts/install-dev-deps.sh
-  yonder_configure_toolchain check
+  expanse_configure_toolchain check
   cargo test --locked --manifest-path app/src-tauri/Cargo.toml
   node --test app/src/js/*.test.mjs
 '

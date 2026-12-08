@@ -64,7 +64,7 @@ fn update(window: &WebviewWindow, enabled: bool, flush_top: bool) -> bool {
     let Some(content) = (unsafe { handle.cast::<NSView>().as_ref() }) else {
         return false;
     };
-    let identifier = ns_string!("yonder-tray-backdrop");
+    let identifier = ns_string!("expanse-tray-backdrop");
     let subviews = content.subviews();
     let existing = subviews.iter().find(|view| {
         view.identifier()

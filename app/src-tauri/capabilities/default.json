@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissions for all Yonder windows",
+  "description": "Permissions for all Expanse windows",
   "windows": ["*"],
   "permissions": [
     "core:default",

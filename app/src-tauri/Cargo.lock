@@ -1246,6 +1246,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "expanse"
+version = "1.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "block2",
+ "chrono",
+ "core-foundation",
+ "core-graphics",
+ "futures-util",
+ "if-addrs",
+ "image",
+ "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "plist",
+ "rcgen",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sys-locale",
+ "sysinfo",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-autostart",
+ "tauri-plugin-deep-link",
+ "tauri-plugin-global-shortcut",
+ "tauri-plugin-notification",
+ "tauri-plugin-single-instance",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "uuid",
+ "wayland-client",
+ "wayland-protocols",
+ "windows 0.61.3",
+ "windows-sys 0.60.2",
+ "winreg 0.55.0",
+ "x11rb",
+ "xcap",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6514,52 +6560,6 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "synstructure",
-]
-
-[[package]]
-name = "yonder"
-version = "1.0.1"
-dependencies = [
- "base64 0.22.1",
- "block2",
- "chrono",
- "core-foundation",
- "core-graphics",
- "futures-util",
- "if-addrs",
- "image",
- "libc",
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
- "plist",
- "rcgen",
- "ring",
- "rustls",
- "serde",
- "serde_json",
- "sys-locale",
- "sysinfo",
- "tauri",
- "tauri-build",
- "tauri-plugin-autostart",
- "tauri-plugin-deep-link",
- "tauri-plugin-global-shortcut",
- "tauri-plugin-notification",
- "tauri-plugin-single-instance",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite",
- "uuid",
- "wayland-client",
- "wayland-protocols",
- "windows 0.61.3",
- "windows-sys 0.60.2",
- "winreg 0.55.0",
- "x11rb",
- "xcap",
- "zbus 5.19.0",
 ]
 
 [[package]]

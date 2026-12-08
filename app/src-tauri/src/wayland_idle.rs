@@ -12,7 +12,7 @@
 use std::time::{Duration, Instant};
 
 /// How long without input before the compositor reports "idled". Idle time below
-/// this reads as 0, which is far below anything Yonder acts on.
+/// this reads as 0, which is far below anything Expanse acts on.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const TIMEOUT: Duration = Duration::from_secs(1);
 

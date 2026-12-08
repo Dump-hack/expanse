@@ -143,3 +143,9 @@ ARM64、x64 安装包的 PE 资源均包含 `icons/icon.ico` 的六个图标尺�
 
 - macOS 本机的 Vite 托盘原型构建通过。`/api/expanse-stats` 返回预期结构，跨站请求返回 403，非 GET 请求返回 405。
 - 在 macOS 用临时 Chrome 配置运行演示录制器。预览页显示 Expanse，实际 App 页面正常注入测试接口，版本接口返回 1.0.1，成功录制 14 帧。
+
+### 2026-12-08 Expanse 运行与构建命名
+
+- 在 macOS 15.7.3 Apple Silicon 上构建并验签开发版。macOS 的 App 元数据和两个 Windows 开发安装包均注册 `expanse://`。Windows 安装包分别解包核对 ARM64 和 x64 主程序。
+- 在本机 macOS、Parallels Windows 11 ARM64 原生和 x64 仿真中启动隔离开发版。三个开发版均通过 `expanse://break` 发起休息，钩子收到 `EXPANSE_*` 环境变量，并写入 `expanse.log`。Windows 正式版开机启动登记与测试前一致。
+- Rust 280 项通过、4 项既有忽略，涵盖新旧自动化链接。JavaScript 39 项通过。在 macOS 的临时工作目录中复验图标生成脚本的工具链回退，生成 17 个桌面图标，内容与仓库版本一致。

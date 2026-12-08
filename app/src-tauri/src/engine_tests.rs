@@ -1151,7 +1151,7 @@ fn restore_drops_expired_pause_keeps_live_ones() {
 
 #[test]
 fn corrupt_state_file_is_ignored() {
-    let dir = std::env::temp_dir().join("yonder-test-state-corrupt");
+    let dir = std::env::temp_dir().join("expanse-test-state-corrupt");
     let _ = std::fs::create_dir_all(&dir);
     let p = dir.join("state.json");
     std::fs::write(&p, "{ not json").unwrap();

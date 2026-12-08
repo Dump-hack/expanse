@@ -37,8 +37,8 @@ const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
 const updated = new Map([
   ["package.json", json(pkg)],
   ["package-lock.json", json(lock)],
-  ["src-tauri/Cargo.toml", updateRustVersion(cargo, /(^\[package\]\s*\nname = "yonder"\s*\nversion = ")[^"]+"/m, "Cargo.toml")],
-  ["src-tauri/Cargo.lock", updateRustVersion(cargoLock, /(^\[\[package\]\]\s*\nname = "yonder"\s*\nversion = ")[^"]+"/m, "Cargo.lock")],
+  ["src-tauri/Cargo.toml", updateRustVersion(cargo, /(^\[package\]\s*\nname = "expanse"\s*\nversion = ")[^"]+"/m, "Cargo.toml")],
+  ["src-tauri/Cargo.lock", updateRustVersion(cargoLock, /(^\[\[package\]\]\s*\nname = "expanse"\s*\nversion = ")[^"]+"/m, "Cargo.lock")],
 ]);
 
 const changes = [...updated].filter(([path, contents]) => files.get(path) !== contents);

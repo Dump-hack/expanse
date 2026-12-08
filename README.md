@@ -36,6 +36,7 @@ Use Expanse on one computer or share work and break timers and statistics across
 - Choose a full-screen break, a gentle overlay, or a notification. Set how easy it is to skip a break, or lock your Mac when a break begins.
 - Run focus sessions alongside eye breaks. Expanse can merge an eye break with a nearby focus break so you step away once.
 - Add reminders to drink water or stretch, and keep them visible until you mark them done.
+- Automate breaks with links such as `expanse://pause/30` and `expanse://resume`.
 - Use Expanse in English or Simplified Chinese. The Chinese name is **憩眺**.
 
 ## Build from source

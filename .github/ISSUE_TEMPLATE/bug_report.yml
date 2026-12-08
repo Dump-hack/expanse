@@ -44,9 +44,9 @@ body:
       label: Log file
       description: |
         For a development build, you can open the logs from Settings → About → Troubleshooting.
-        The macOS log is at `~/Library/Logs/com.expanse/yonder.log`.
+        The macOS log is at `~/Library/Logs/com.expanse/expanse.log`.
         Attach the relevant lines after reviewing them for personal information.
-      placeholder: Drag yonder.log here, or paste the relevant lines
+      placeholder: Drag expanse.log here, or paste the relevant lines
   - type: textarea
     id: extra
     attributes:

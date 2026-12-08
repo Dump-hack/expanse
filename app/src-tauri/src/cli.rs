@@ -1,5 +1,5 @@
-//! Scripting: turns command-line flags (`yonder --pause 30`) and `yonder-lan-sync://`
-//! links (`yonder-lan-sync://pause/30`) into the same actions the tray menu and the
+//! Scripting: turns command-line flags (`expanse --pause 30`) and `expanse://`
+//! links (`expanse://pause/30`) into the same actions the tray menu and the
 //! global shortcuts use. Pure parsing only; `lib.rs` runs the result.
 
 /// One validated command, ready for `run_action`.
@@ -37,11 +37,13 @@ struct Spec {
     range: Option<(i64, i64)>,
 }
 
-pub const LINK_SCHEME: &str = "yonder-lan-sync";
+const LINK_SCHEME: &str = "expanse";
+const LEGACY_LINK_SCHEME: &str = "yonder-lan-sync";
 
 fn link_path(url: &str) -> Option<&str> {
     let (scheme, path) = url.trim().split_once(":/")?;
-    scheme.eq_ignore_ascii_case(LINK_SCHEME).then_some(path.trim_start_matches('/'))
+    (scheme.eq_ignore_ascii_case(LINK_SCHEME) || scheme.eq_ignore_ascii_case(LEGACY_LINK_SCHEME))
+        .then_some(path.trim_start_matches('/'))
 }
 
 const SPECS: &[Spec] = &[
@@ -78,9 +80,9 @@ fn build(name: &str, number: Option<&str>) -> Result<Command, String> {
     Ok(Command { action: spec.action, arg })
 }
 
-/// `yonder-lan-sync://pause/30`, `yonder-lan-sync://pause?minutes=30`, `yonder-lan-sync://break`.
+/// `expanse://pause/30`, `expanse://pause?minutes=30`, `expanse://break`.
 pub fn parse_url(url: &str) -> Result<Command, String> {
-    let rest = link_path(url).ok_or_else(|| "not a yonder-lan-sync:// link".to_string())?;
+    let rest = link_path(url).ok_or_else(|| "not a expanse:// link".to_string())?;
     let rest = rest.split('#').next().unwrap_or("");
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
     let mut segs = path.split('/').filter(|s| !s.is_empty());
@@ -191,36 +193,37 @@ mod tests {
     #[test]
     fn scheme_matches_the_bundle_registration() {
         let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        assert_eq!(conf["plugins"]["deep-link"]["desktop"]["schemes"], serde_json::json!([LINK_SCHEME]));
+        assert_eq!(conf["plugins"]["deep-link"]["desktop"]["schemes"], serde_json::json!([LINK_SCHEME, LEGACY_LINK_SCHEME]));
         assert!(parse_args(&["yonder://break"]).commands.is_empty());
     }
 
     #[test]
     fn urls_map_to_actions() {
-        assert_eq!(parse_url("yonder-lan-sync://break"), Ok(cmd("take_break", None)));
-        assert_eq!(parse_url("yonder-lan-sync://break/5"), Ok(cmd("take_break", Some(5))));
-        assert_eq!(parse_url("yonder-lan-sync://pause/30/"), Ok(cmd("pause", Some(30))));
-        assert_eq!(parse_url("yonder-lan-sync://pause?minutes=45"), Ok(cmd("pause", Some(45))));
-        assert_eq!(parse_url("YONDER-LAN-SYNC://Pause-Tomorrow"), Ok(cmd("pause_tomorrow", None)));
-        assert_eq!(parse_url("yonder-lan-sync:///resume"), Ok(cmd("resume", None)));
-        assert_eq!(parse_url("yonder-lan-sync://toggle_pause#x"), Ok(cmd("toggle_pause", None)));
-        assert_eq!(parse_url("yonder-lan-sync://focus/25"), Ok(cmd("start_focus", Some(25))));
+        assert_eq!(parse_url("expanse://break"), Ok(cmd("take_break", None)));
+        assert_eq!(parse_url("expanse://break/5"), Ok(cmd("take_break", Some(5))));
+        assert_eq!(parse_url("expanse://pause/30/"), Ok(cmd("pause", Some(30))));
+        assert_eq!(parse_url("expanse://pause?minutes=45"), Ok(cmd("pause", Some(45))));
+        assert_eq!(parse_url("EXPANSE://Pause-Tomorrow"), Ok(cmd("pause_tomorrow", None)));
+        assert_eq!(parse_url("expanse:///resume"), Ok(cmd("resume", None)));
+        assert_eq!(parse_url("expanse://toggle_pause#x"), Ok(cmd("toggle_pause", None)));
+        assert_eq!(parse_url("expanse://focus/25"), Ok(cmd("start_focus", Some(25))));
+        assert_eq!(parse_url("YONDER-LAN-SYNC://pause/5"), Ok(cmd("pause", Some(5))));
     }
 
     #[test]
     fn rejects_bad_input() {
         for bad in [
-            "yonder-lan-sync://",
-            "yonder-lan-sync://nope",
-            "yonder-lan-sync://pause/abc",
-            "yonder-lan-sync://pause/0",
-            "yonder-lan-sync://pause/-5",
-            "yonder-lan-sync://pause/99999",
-            "yonder-lan-sync://skip/5",
-            "yonder-lan-sync://pause/1/2",
+            "expanse://",
+            "expanse://nope",
+            "expanse://pause/abc",
+            "expanse://pause/0",
+            "expanse://pause/-5",
+            "expanse://pause/99999",
+            "expanse://skip/5",
+            "expanse://pause/1/2",
             "yonder://break",
             "https://example.com",
-            "yonder",
+            "expanse",
         ] {
             assert!(parse_url(bad).is_err(), "{bad} should be rejected");
         }
@@ -239,7 +242,7 @@ mod tests {
 
     #[test]
     fn mixes_urls_and_flags_and_keeps_background() {
-        let p = parse_args(&["C:\\Yonder\\yonder.exe", "--background", "--verbose", "yonder-lan-sync://break/2"]);
+        let p = parse_args(&["C:\\Expanse\\Expanse.exe", "--background", "--verbose", "expanse://break/2"]);
         assert!(p.background && p.verbose);
         assert_eq!(p.commands, vec![cmd("take_break", Some(2))]);
         assert_eq!(p.ignored_count, 0);

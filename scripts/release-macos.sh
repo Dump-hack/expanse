@@ -71,15 +71,15 @@ fi
 
 (
   source "$scripts_dir/install-dev-deps.sh"
-  yonder_configure_toolchain check
+  expanse_configure_toolchain check
   for target in "${targets[@]}"; do
-    yonder_require_rust_target check "$target"
+    expanse_require_rust_target check "$target"
   done
   cd -- "$repo_root/app"
   node ../scripts/sync-app-version.mjs --check
   node --test src/js/*.test.mjs
   CARGO_TARGET_DIR="$repo_root/app/src-tauri/target/macos-local/build" \
-    cargo test --locked --target "$YONDER_TARGET" --manifest-path src-tauri/Cargo.toml
+    cargo test --locked --target "$EXPANSE_TARGET" --manifest-path src-tauri/Cargo.toml
 ) >&2
 
 apps=()

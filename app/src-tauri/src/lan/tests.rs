@@ -5,7 +5,7 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("yonder-lan-test-{}", Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("expanse-lan-test-{}", Uuid::new_v4()));
         fs::create_dir(&dir).unwrap();
         Self(dir)
     }

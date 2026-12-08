@@ -23,7 +23,7 @@ jobs:
         shell: bash
         run: |
           source ./scripts/install-dev-deps.sh
-          yonder_configure_toolchain check
+          expanse_configure_toolchain check
           cargo test --locked --manifest-path app/src-tauri/Cargo.toml
           node --test app/src/js/*.test.mjs
       - name: Build development application
@@ -32,8 +32,8 @@ jobs:
         shell: bash
         run: |
           source ./scripts/install-dev-deps.sh
-          yonder_configure_toolchain check
-          bundle="app/src-tauri/target/macos-local/build/$YONDER_TARGET/debug/bundle/macos/Expanse.app"
+          expanse_configure_toolchain check
+          bundle="app/src-tauri/target/macos-local/build/$EXPANSE_TARGET/debug/bundle/macos/Expanse.app"
           ditto -c -k --keepParent "$bundle" Expanse.zip
       - uses: actions/upload-artifact@v4
         with:

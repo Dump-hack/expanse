@@ -1,7 +1,7 @@
 //! A small rotating log file for debug builds. Written to the app's log folder
-//! (see `init`), `yonder.log` plus up to two older files, about 1 MB in total.
+//! (see `init`), `expanse.log` plus up to two older files, about 1 MB in total.
 //! Info level by default; debug level with `--verbose` or the setting.
-//! Nothing personal is logged: only app/process names and Yonder's own events.
+//! Nothing personal is logged: only app/process names and Expanse's own events.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -16,7 +16,7 @@ pub(crate) use tests::TestLog;
 const MAX_BYTES: u64 = 350_000;
 /// Files kept besides the current one.
 const KEEP_OLD: usize = 2;
-const NAME: &str = "yonder";
+const NAME: &str = "expanse";
 
 static VERBOSE: AtomicBool = AtomicBool::new(false);
 static SINK: Mutex<Option<Sink>> = Mutex::new(None);
@@ -136,7 +136,7 @@ mod tests {
     impl TestLog {
         pub(crate) fn new() -> Self {
             let lock = TEST_LOG.lock().unwrap_or_else(|error| error.into_inner());
-            let dir = std::env::temp_dir().join(format!("yonder-log-test-{}", uuid::Uuid::new_v4()));
+            let dir = std::env::temp_dir().join(format!("expanse-log-test-{}", uuid::Uuid::new_v4()));
             init(dir.clone());
             Self { dir, _lock: lock }
         }

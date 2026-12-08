@@ -12,7 +12,7 @@ icons_dir="$app_dir/src-tauri/icons"
 
 if ! command -v npm >/dev/null && [[ $(uname -s) == Darwin ]]; then
   source "$scripts_dir/install-dev-deps.sh"
-  yonder_configure_toolchain check
+  expanse_configure_toolchain check
 fi
 if ! command -v npm >/dev/null || [[ ! -x $app_dir/node_modules/.bin/tauri ]]; then
   printf '%s\n' 'Install Node.js and the app dependencies before generating icons.' >&2

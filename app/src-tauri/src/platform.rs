@@ -1021,7 +1021,7 @@ impl ProcessScanner {
 
 // ---------------------------------------------------------------- tray glyph
 
-/// Rasterizes the Yonder tray glyph (low sun on a horizon, one reflection),
+/// Rasterizes the fallback tray glyph (low sun on a horizon, one reflection),
 /// drawn on a 16-unit grid, as RGBA at `size` px with 4x4 supersampling.
 #[cfg(any(not(any(target_os = "macos", windows)), test))]
 pub fn tray_glyph(size: u32, rgb: [u8; 3], alpha: f32) -> Vec<u8> {
@@ -1164,10 +1164,10 @@ mod tests {
         let _ = super::countdown_glyph(size, "", false, [0; 3]);
     }
 
-    /// Writes sample icons when YONDER_ICON_DIR is set (manual eyeballing only).
+    /// Writes sample icons when EXPANSE_ICON_DIR is set (manual eyeballing only).
     #[test]
     fn countdown_glyph_dump() {
-        let Ok(dir) = std::env::var("YONDER_ICON_DIR") else { return };
+        let Ok(dir) = std::env::var("EXPANSE_ICON_DIR") else { return };
         let mut sheet = vec![0u8; 32 * 6 * 32 * 2 * 4];
         for (i, (t, s)) in [("12", false), ("5", false), ("45", true), ("99", false), ("2h", false), ("0", true)].iter().enumerate() {
             for (row, rgb, bg) in [(0usize, [255u8, 255, 255], [32u8, 32, 32]), (1, [0, 0, 0], [243, 243, 243])] {
@@ -1288,7 +1288,7 @@ pub fn double_click_ms() -> u64 {
     if ms == 0 { 500 } else { ms }
 }
 
-/// macOS sends no tray double clicks, so Yonder spots two clicks within this window itself.
+/// macOS sends no tray double clicks, so Expanse spots two clicks within this window itself.
 #[cfg(target_os = "macos")]
 pub fn double_click_ms() -> u64 {
     300
@@ -1405,6 +1405,10 @@ pub fn run_hook(cmdline: &str, event: &str, kind: &str, secs: u64) {
         c
     };
     let _ = cmd
+        .env("EXPANSE_EVENT", event)
+        .env("EXPANSE_BREAK_KIND", kind)
+        .env("EXPANSE_BREAK_SECS", secs.to_string())
+        // Keep existing break hooks working with their original variable names.
         .env("YONDER_EVENT", event)
         .env("YONDER_BREAK_KIND", kind)
         .env("YONDER_BREAK_SECS", secs.to_string())
@@ -1438,9 +1442,9 @@ pub fn frontmost_app_pid() -> Option<i32> {
     None
 }
 
-/// Whether Yonder is the active app. Call on the main thread.
+/// Whether Expanse is the active app. Call on the main thread.
 #[cfg(target_os = "macos")]
-pub fn yonder_is_active() -> bool {
+pub fn expanse_is_active() -> bool {
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
     unsafe {
@@ -1450,7 +1454,7 @@ pub fn yonder_is_active() -> bool {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn yonder_is_active() -> bool {
+pub fn expanse_is_active() -> bool {
     false
 }
 
@@ -1471,7 +1475,7 @@ pub fn activate_app(pid: i32) {
 #[cfg(not(target_os = "macos"))]
 pub fn activate_app(_pid: i32) {}
 
-/// Puts a window back on screen behind every other window, without activating Yonder.
+/// Puts a window back on screen behind every other window, without activating Expanse.
 /// Call on the main thread.
 #[cfg(target_os = "macos")]
 pub fn order_back(window: &tauri::WebviewWindow) {
@@ -1500,8 +1504,8 @@ extern "C" {
     fn CGRequestScreenCaptureAccess() -> bool;
 }
 
-/// Whether Yonder may capture the screen. Only macOS asks (Screen Recording permission),
-/// and it only notices a new grant after Yonder restarts.
+/// Whether Expanse may capture the screen. Only macOS asks (Screen Recording permission),
+/// and it only notices a new grant after Expanse restarts.
 #[cfg(target_os = "macos")]
 pub fn screen_access() -> bool {
     unsafe { CGPreflightScreenCaptureAccess() }
@@ -1513,7 +1517,7 @@ pub fn screen_access() -> bool {
 }
 
 /// Asks for Screen Recording permission. macOS shows its own prompt only the first
-/// time; after that it stays silent, so Yonder opens the pane in System Settings.
+/// time; after that it stays silent, so Expanse opens the pane in System Settings.
 #[cfg(target_os = "macos")]
 pub fn request_screen_access(asked_before: bool) {
     if unsafe { CGRequestScreenCaptureAccess() } || !asked_before {
@@ -1742,7 +1746,7 @@ mod linux_shot {
         use zbus::{blocking::Connection, blocking::MessageIterator, message::Type, MatchRule};
 
         let conn = Connection::session().ok()?;
-        let token = format!("yonder{}", std::process::id());
+        let token = format!("expanse{}", std::process::id());
         let sender = conn.unique_name()?.as_str().trim_start_matches(':').replace('.', "_");
         let path = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
         // Subscribe before calling, otherwise a fast Response could be missed.

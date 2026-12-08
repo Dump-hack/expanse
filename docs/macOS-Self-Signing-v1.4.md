@@ -145,21 +145,21 @@ codesign -d --entitlements :- "$APP"
 | 项目 | 现有实现 / 必须保留的行为 |
 | --- | --- |
 | 构建入口 | 原为 `scripts/build-macos.sh`；以它为主文件迁移到 `scripts/build-app.sh`，继续 source 同目录 `install-dev-deps.sh` |
-| 工具链检查 | `yonder_configure_toolchain check`；检查 `app/node_modules/.bin/tauri` |
-| 框架 | `npm run tauri -- build --target "$YONDER_TARGET" --bundles app --ci "${build_options[@]}" -- --locked` |
+| 工具链检查 | `expanse_configure_toolchain check`；检查 `app/node_modules/.bin/tauri` |
+| 框架 | `npm run tauri -- build --target "$EXPANSE_TARGET" --bundles app --ci "${build_options[@]}" -- --locked` |
 | `dev` | debug profile，`--debug`；原有开发签名行为不改变 |
 | `release` | release profile，`--no-sign --no-binary-patching`；保留 Mach-O 链接器签名，跳过 App bundle 签名 |
 | `dev-dmg` | 开发 App 加原有 DMG，继续用于开发用途 |
 | `release-dmg` | 未做正式 bundle 签名的 release App 加原有 DMG，不可作为本指南的正式签名发行入口 |
-| 目标架构 | `YONDER_TARGET` 由工具链辅助脚本决定；不要用 `uname -m` 代替真实编译 target |
+| 目标架构 | `EXPANSE_TARGET` 由工具链辅助脚本决定；不要用 `uname -m` 代替真实编译 target |
 | 缓存 | `app/src-tauri/target/macos-local/build`，保留 `CARGO_INCREMENTAL`、按 profile/target 隔离及 `--locked` |
-| 并发 | 原脚本使用 `.yonder-build.lock`、文件描述符 9、`/usr/bin/lockf 9`；须实测锁确实覆盖构建及交接全过程 |
+| 并发 | 原脚本使用 `.expanse-build.lock`、文件描述符 9、`/usr/bin/lockf 9`；须实测锁确实覆盖构建及交接全过程 |
 | 产品名称 | `app/src-tauri/tauri.conf.json` 的 `productName`，当前配置值为 Expanse |
-| 成功产物 | `$CARGO_TARGET_DIR/$YONDER_TARGET/$profile/bundle/macos/$product_name.app` |
+| 成功产物 | `$CARGO_TARGET_DIR/$EXPANSE_TARGET/$profile/bundle/macos/$product_name.app` |
 | 原有签名检查 | `release` 模式发现 `Contents/_CodeSignature` 目录时立即失败 |
 | 环境隔离 | 原脚本取消 Apple 签名、公证和 Tauri 更新签名相关环境变量，继续保留该隔离 |
 
-**本次没有提供辅助脚本和完整工程。** `YONDER_TARGET` 的实际值、Tauri CLI 版本、锁实现、项目 entitlements、签名历史及产物结构必须由 Codex 在目标 Mac 上确认；不假设已经支持 universal 或所有系统。
+**本次没有提供辅助脚本和完整工程。** `EXPANSE_TARGET` 的实际值、Tauri CLI 版本、锁实现、项目 entitlements、签名历史及产物结构必须由 Codex 在目标 Mac 上确认；不假设已经支持 universal 或所有系统。
 
 ### 3.2 脚本合并、重命名与调用点迁移（P0）
 
@@ -396,10 +396,10 @@ APP=$(bash scripts/build-app.sh release --stage-dir "$STAGE")
 
 #### 6.1.2 基于原文件的增量修改点
 
-保留原始脚本的 `#!/bin/bash`、`set -euo pipefail`、同目录 `install-dev-deps.sh`、`yonder_configure_toolchain check`、`YONDER_REPO_ROOT`、`YONDER_TARGET`、`CARGO_TARGET_DIR`、`CARGO_INCREMENTAL`、构建锁、`productName` 读取、Apple/Tauri 签名变量隔离、原有 profile 和 DMG 分支。兼容目标系统 Bash，不依赖 Bash 4+ 特性。核心 Tauri 命令仍只有一处：
+保留原始脚本的 `#!/bin/bash`、`set -euo pipefail`、同目录 `install-dev-deps.sh`、`expanse_configure_toolchain check`、`EXPANSE_REPO_ROOT`、`EXPANSE_TARGET`、`CARGO_TARGET_DIR`、`CARGO_INCREMENTAL`、构建锁、`productName` 读取、Apple/Tauri 签名变量隔离、原有 profile 和 DMG 分支。兼容目标系统 Bash，不依赖 Bash 4+ 特性。核心 Tauri 命令仍只有一处：
 
 ```bash
-npm run tauri -- build --target "$YONDER_TARGET" --bundles app --ci "${build_options[@]}" -- --locked
+npm run tauri -- build --target "$EXPANSE_TARGET" --bundles app --ci "${build_options[@]}" -- --locked
 ```
 
 release 继续用 `build_options=(--no-sign --no-binary-patching)`，dev 继续用 `build_options=(--debug)`；保留 Rust 锁文件策略和原有缓存。未做 bundle 签名不等于主 Mach-O 完全没有签名；保留原脚本所述链接器签名，最终身份由 6.2–6.4 核验。
@@ -446,10 +446,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/install-dev-deps.sh"
 原 App 产物规则不变：
 
 ```text
-<repo>/app/src-tauri/target/macos-local/build/<YONDER_TARGET>/release/bundle/macos/<productName>.app
+<repo>/app/src-tauri/target/macos-local/build/<EXPANSE_TARGET>/release/bundle/macos/<productName>.app
 ```
 
-`YONDER_TARGET`、`productName` 和 `profile` 由原脚本实际解析。可以将 `bundle_dir`、`bundle` 的计算提前到编译前（保持表达式唯一），便于在锁内核对旧产物；不得靠扫描目录、读取日志、`find ... | head -1` 或硬编码 App 包名来定位产物。正式交接目录由 `release-macos.sh` 通过 `mktemp -d` 创建，权限 `0700`，每次调用独占；必须在 Cargo 输出树之外，且不能是它的祖先，不能与已发布资产或签名密钥目录重合。整个流程使用绝对路径，支持包含空格的项目和产品名。
+`EXPANSE_TARGET`、`productName` 和 `profile` 由原脚本实际解析。可以将 `bundle_dir`、`bundle` 的计算提前到编译前（保持表达式唯一），便于在锁内核对旧产物；不得靠扫描目录、读取日志、`find ... | head -1` 或硬编码 App 包名来定位产物。正式交接目录由 `release-macos.sh` 通过 `mktemp -d` 创建，权限 `0700`，每次调用独占；必须在 Cargo 输出树之外，且不能是它的祖先，不能与已发布资产或签名密钥目录重合。整个流程使用绝对路径，支持包含空格的项目和产品名。
 
 **在真正获得与所有构建模式共用的排他锁后，才能做以下操作：**
 
@@ -457,7 +457,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/install-dev-deps.sh"
 2. 运行原有 Tauri 构建命令；非零退出立即停止，保留失败状态。成功后检查预期 `$bundle` 确实由本次构建产生、目录存在、plist/主程序完整，并保留原有 release 的 `_CodeSignature` 检查。签名前还必须运行实际工程测试（审计 `app/package.json` 和 Rust workspace 后确定），不把编译成功等同于测试通过。
 3. 正式交接模式在锁仍有效时，复制真实 `$bundle` 到本次 staging，完成必要的预检（见 6.1.4），再返回路径。之后退出此模式，不执行旧的 DMG 分支；普通模式继续走原有日志和 DMG 分支。
 
-原文件有 `.yonder-build.lock`、FD 9 及 `/usr/bin/lockf 9`。本次未验证目标 Mac 的该命令语义。**Codex 必须先确认实际锁覆盖 Tauri 编译、旧产物处理及快照复制全过程。** 如原写法不满足要求，最小化修复为目标 macOS 确实支持的锁持有方式（所有模式共用同一锁文件；不能在取得锁后立即释放再编译）。若改用持锁子进程，确保退出码、结果输出及 FD 管理正确；不得因重命名而产生两把互不约束的锁。并发互斥不通过则停止正式发行。
+原文件有 `.expanse-build.lock`、FD 9 及 `/usr/bin/lockf 9`。本次未验证目标 Mac 的该命令语义。**Codex 必须先确认实际锁覆盖 Tauri 编译、旧产物处理及快照复制全过程。** 如原写法不满足要求，最小化修复为目标 macOS 确实支持的锁持有方式（所有模式共用同一锁文件；不能在取得锁后立即释放再编译）。若改用持锁子进程，确保退出码、结果输出及 FD 管理正确；不得因重命名而产生两把互不约束的锁。并发互斥不通过则停止正式发行。
 
 将下列交接片段置于原文件构建成功和原有 App 检查之后、普通 DMG 分支之前。实际实现须补齐上述锁内安全预检、真实 plist/可执行文件及架构检查；代码片段演示的是替代原薄包装的路径交接方式。
 
@@ -490,7 +490,7 @@ fi
 # The original normal-mode output and *-dmg branch follow unchanged.
 ```
 
-不再使用上一版的 `YONDER_RELEASE_STAGE_DIR` 与 `app-path.txt` 双重跨脚本交接机制。如果 V1.3 已部分实施，移除这些旧接口的实际调用及重复代码，迁移为新参数和同进程 `staged_app` 变量；原始构建输出路径保留。正式交接只在完整检查后写出一行绝对路径；任何失败不允许输出成功路径，`release-macos.sh` 必须检查子命令退出状态，清理其自身创建的 staging，拒绝错误/多行输出或 staging 外部路径，绝不继续签名。
+不再使用上一版的 `EXPANSE_RELEASE_STAGE_DIR` 与 `app-path.txt` 双重跨脚本交接机制。如果 V1.3 已部分实施，移除这些旧接口的实际调用及重复代码，迁移为新参数和同进程 `staged_app` 变量；原始构建输出路径保留。正式交接只在完整检查后写出一行绝对路径；任何失败不允许输出成功路径，`release-macos.sh` 必须检查子命令退出状态，清理其自身创建的 staging，拒绝错误/多行输出或 staging 外部路径，绝不继续签名。
 
 本节代码为合并设计参考，不应当作为另一份可独立运行的脚本。Codex 必须把预检、编译与复制放在正确的锁范围，并将新增逻辑合入真实 `build-app.sh`；不得仅创建一个同名 wrapper 调用旧文件。
 

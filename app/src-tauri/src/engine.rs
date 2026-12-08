@@ -120,7 +120,7 @@ pub struct FocusSession {
     pub cycle: u32,
     /// Active screen seconds spent in the current focus period.
     pub work_elapsed: u64,
-    /// Length of the work period for this session only (`yonder --focus 25`);
+    /// Length of the work period for this session only (`expanse --focus 25`);
     /// `None` uses the setting.
     pub work_mins: Option<u32>,
     #[serde(default)]

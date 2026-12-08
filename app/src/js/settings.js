@@ -288,7 +288,7 @@ function refreshVisibility() {
 
 // ------------------------------------------------- screen recording (macOS)
 // Blurred-desktop and split-screen breaks start from a screenshot, which macOS only
-// allows with Screen Recording permission. macOS sees a new grant only after Yonder
+// allows with Screen Recording permission. macOS sees a new grant only after Expanse
 // restarts ("Quit & Reopen"), so the screen in use is saved first and restored on launch.
 let screenGranted = true;
 const wantsScreenshot = () =>
@@ -1084,7 +1084,7 @@ async function exportHistory(kind) {
   const keys = Object.keys(stats.days);
   if (!keys.length) return toast(t("Nothing to export yet"));
   const stamp = dayKey(new Date());
-  const filename = ["yonder-history", scope, stamp].filter(Boolean).join("-");
+  const filename = ["expanse-history", scope, stamp].filter(Boolean).join("-");
   if (kind === "csv") download(`${filename}.csv`, toCsv(stats.days, metadata), "text/csv");
   else {
     const dfmt = new Intl.DateTimeFormat(locale(), { weekday: "short", year: "numeric", month: "short", day: "numeric" });
@@ -1150,7 +1150,7 @@ function initStats() {
     const scope = selectedScope();
     const metadata = reportMetadata(scope);
     const stats = await selectedStats();
-    download(scope ? `yonder-stats-${scope}.json` : "yonder-stats.json", JSON.stringify(scope ? { metadata, ...stats } : stats, null, 2), "application/json");
+    download(scope ? `expanse-stats-${scope}.json` : "expanse-stats.json", JSON.stringify(scope ? { metadata, ...stats } : stats, null, 2), "application/json");
   };
   $("#resetStats").onclick = async () => {
     // two clicks within 3 s, instead of a modal dialog
