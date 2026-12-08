@@ -1170,6 +1170,7 @@ function initStats() {
 // ----------------------------------------------------------------- backup
 let pendingImport = null;
 let importTimer;
+let exportingBackup = false;
 function resetImportButton() {
   pendingImport = null;
   clearTimeout(importTimer);
@@ -1179,18 +1180,22 @@ function resetImportButton() {
 
 function initBackup() {
   if (pendingImport) $("#importSettings").textContent = t("Click again to replace your settings");
-  $("#exportSettings").onclick = async () => {
+  const exportBtn = $("#exportSettings");
+  exportBtn.disabled = exportingBackup;
+  exportBtn.onclick = async () => {
+    if (exportingBackup) return;
+    exportBtn.disabled = exportingBackup = true;
     try {
       clearTimeout(saveTimer);
-      const text = await enqueueSettings(async () => {
-        await writeSettings();
-        return invoke("export_settings");
-      });
-      const name = `expanse-settings-${dayKey(new Date())}.expanse.json`;
-      download(name, text, "application/json");
-      toast(t("Settings exported"));
+      await enqueueSettings(writeSettings);
+      if (await invoke("export_settings", { title: t("Export settings") })) {
+        toast(t("Settings exported"));
+      }
     } catch (e) {
-      toast(tr(String(e)));
+      toast(t("Couldn't save: {e}", { e: tr(String(e)) }));
+    } finally {
+      exportingBackup = false;
+      $("#exportSettings").disabled = false;
     }
   };
   const importBtn = $("#importSettings");

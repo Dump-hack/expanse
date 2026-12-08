@@ -39,6 +39,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_deep_link::DeepLinkExt;
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
@@ -1731,13 +1732,33 @@ fn clear_break_css_inner(app: &AppHandle) -> Result<(), String> {
 
 // ---------------------------------------------------------- backup / restore
 
-/// Settings plus the user's own sounds and background, as one JSON document.
+/// Saves a settings and assets backup at the location chosen in the native save dialog.
 #[tauri::command]
-async fn export_settings(app: AppHandle) -> Result<String, String> {
+async fn export_settings(app: AppHandle, window: WebviewWindow, title: String) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let st = state(&app);
-        let _assets = st.settings_assets.lock().unwrap();
-        st.lan.export_backup(&app)
+        use std::io::Write;
+
+        let date = chrono::Local::now().format("%Y-%m-%d");
+        let Some(destination) = app.dialog().file()
+            .set_parent(&window)
+            .set_title(title)
+            .set_file_name(format!("expanse-settings-{date}.expanse.json"))
+            .add_filter("JSON", &["json"])
+            .blocking_save_file()
+        else {
+            return Ok(false);
+        };
+        let path = destination.into_path().map_err(|error| error.to_string())?;
+        let backup = {
+            let st = state(&app);
+            let _assets = st.settings_assets.lock().unwrap();
+            st.lan.export_backup(&app)?
+        };
+        let directory = path.parent().ok_or("Invalid backup location")?;
+        let mut file = tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
+        file.write_all(backup.as_bytes()).map_err(|error| error.to_string())?;
+        file.persist(path).map_err(|error| error.error.to_string())?;
+        Ok(true)
     }).await.map_err(|error| error.to_string())?
 }
 
@@ -2550,6 +2571,7 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--background"])))
