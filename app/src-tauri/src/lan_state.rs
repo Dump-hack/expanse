@@ -91,13 +91,17 @@ impl PresenceClock {
     }
 
     /// An unknown member blocks natural breaks, even when the local Mac is idle.
-    pub fn sample(
+    pub fn sample<I>(
         &mut self,
         now: Instant,
         local: DeviceStatus,
-        peer: Option<DeviceStatus>,
-    ) -> (Option<u64>, Option<Protection>, bool, bool) {
-        let members = std::iter::once(local).chain(peer);
+        peers: I,
+    ) -> (Option<u64>, Option<Protection>, bool)
+    where
+        I: IntoIterator<Item = DeviceStatus>,
+        I::IntoIter: Clone,
+    {
+        let members = std::iter::once(local).chain(peers);
         let active = members
             .clone()
             .filter_map(|m| match m.presence {
@@ -119,21 +123,7 @@ impl PresenceClock {
             let seconds = now.duration_since(start).as_secs();
             (seconds >= engine::AWAY_SECS).then_some(seconds)
         };
-        let peer_sound = match peer
-            .filter(|m| m.can_present() && !m.protection.is_some_and(Protection::suppress_overlay))
-        {
-            Some(remote) => {
-                let idle_rank = |m: DeviceStatus| match m.presence {
-                    Presence::Active(s) => s,
-                    _ => u64::MAX,
-                };
-                !local.can_present()
-                    || local.protection.is_some_and(Protection::suppress_overlay)
-                    || idle_rank(remote) < idle_rank(local)
-            }
-            None => false,
-        };
-        (idle, protection, unknown, peer_sound)
+        (idle, protection, unknown)
     }
 }
 
@@ -308,7 +298,7 @@ pub struct Authority {
     pub events: VecDeque<StoredEvent>,
     pub occurrence_seq: u64,
     pub occurrences: Vec<Occurrence>,
-    pub actions: VecDeque<ActionResult>,
+    pub actions: VecDeque<StoredAction>,
     #[serde(default)]
     pub work_intervals: VecDeque<WorkInterval>,
     #[serde(default)]
@@ -331,6 +321,23 @@ pub struct StoredEvent {
 }
 
 impl Authority {
+    pub fn action_result(&self, device_id: &str, request_id: &str) -> Option<ActionResult> {
+        self.actions.iter().find(|action| {
+            action.device_id == device_id && action.result.request_id == request_id
+        }).map(|action| action.result.clone())
+    }
+
+    pub fn remember_action(&mut self, device_id: &str, result: &ActionResult) {
+        self.actions.push_back(StoredAction {
+            device_id: device_id.into(),
+            result: result.clone(),
+        });
+        if self.actions.len() > 512 {
+            self.actions.pop_front();
+        }
+    }
+
+
     pub fn update_prebreak(&mut self, effects: &[engine::Effect]) -> bool {
         let previous = self.prebreak_visible;
         for effect in effects {
@@ -466,6 +473,14 @@ pub struct ActionResult {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tray_receipt: Option<TrayActionReceipt>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct StoredAction {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    device_id: String,
+    #[serde(flatten)]
+    result: ActionResult,
 }
 
 pub fn read<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {

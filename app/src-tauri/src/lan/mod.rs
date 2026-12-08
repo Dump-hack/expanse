@@ -1,4 +1,4 @@
-//! A single authenticated peer over a pinned TLS 1.3 WebSocket. The desktop UI is
+//! LAN collaboration over pinned TLS 1.3 WebSockets. The desktop UI is
 //! the caller of local membership operations; network frames never invoke IPC.
 mod connection_key;
 mod identity;
@@ -7,10 +7,10 @@ mod wire;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     fs::{self, OpenOptions},
     io::Write,
-    net::{IpAddr, SocketAddr, TcpListener},
+    net::{IpAddr, SocketAddr, TcpListener, UdpSocket},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -25,16 +25,28 @@ pub(super) const PROTOCOL_VERSION: u16 = 4;
 const LOCAL_CREDENTIAL_VERSION: u8 = 1;
 pub(super) const REPAIR_REQUIRED: &str = "This group needs a new connection key after upgrading.";
 const QUEUE: usize = 64;
+pub const MAX_DEVICES: usize = 21;
+pub const DEFAULT_PORT: u16 = 17685;
 
 pub(super) fn validate_config_frame(payload: Value) -> Result<()> {
     wire::data_frame("CONFIG_UPDATE", payload).map(|_| ())
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Peer {
     pub device_id: String,
     pub name: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MemberStatus {
+    #[serde(flatten)]
+    pub peer: Peer,
+    pub online: bool,
+    pub last_sync: Option<i64>,
+    #[serde(skip)]
+    pub session: Option<Uuid>,
 }
 
 #[derive(Clone, Serialize)]
@@ -50,7 +62,7 @@ pub struct LanStatus {
     pub connection_key: Option<String>,
     pub connection_key_expires_utc: Option<i64>,
     pub needs_repair: bool,
-    pub peer: Option<Peer>,
+    pub members: Vec<MemberStatus>,
     pub last_sync: Option<i64>,
     pub error: Option<String>,
 }
@@ -75,8 +87,8 @@ pub struct BreakScreenControl {
 }
 
 pub enum LanEvent {
-    Connected,
-    Disconnected,
+    Connected { session: Uuid },
+    Disconnected { session: Option<Uuid> },
     Message {
         // Locally observed origin and arrival time survive a delayed queue drain.
         session: Uuid,
@@ -89,6 +101,23 @@ pub enum LanEvent {
         at: Instant,
         control: BreakScreenControl,
     },
+}
+
+impl LanEvent {
+    fn message_session(&self) -> Option<Uuid> {
+        match self {
+            Self::Message { session, .. } | Self::BreakScreen { session, .. } => Some(*session),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct TrustedMember {
+    peer: Peer,
+    token_hash: String,
+    #[serde(default)]
+    last_sync: Option<i64>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -104,8 +133,11 @@ struct Profile {
     #[serde(default)]
     credential_version: u8,
     peer: Option<Peer>,
-    // On the host, only the SHA-256 digest of the client's random 256-bit credential.
+    // Legacy host profiles stored a single peer and credential digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     token_hash: Option<String>,
+    #[serde(default)]
+    members: BTreeMap<String, TrustedMember>,
     #[serde(default)]
     last_sync: Option<i64>,
 }
@@ -124,6 +156,7 @@ impl Profile {
             credential_version: 0,
             peer: None,
             token_hash: None,
+            members: BTreeMap::new(),
             last_sync: None,
         }
     }
@@ -168,7 +201,8 @@ impl Invitation {
 }
 
 struct Session {
-    id: Uuid,
+    device_id: String,
+    last_sync: Option<i64>,
     rtt: wire::HeartbeatRtt,
     remote_screen_session: Option<Uuid>,
     sent_screen_control: u64,
@@ -183,7 +217,7 @@ struct Inner {
     error: Option<String>,
     read_failed: bool,
     invitation: Option<Invitation>,
-    session: Option<Session>,
+    sessions: BTreeMap<Uuid, Session>,
     generation: u64,
     stop: Option<oneshot::Sender<()>>,
     events: VecDeque<LanEvent>,
@@ -209,17 +243,47 @@ fn valid_local(ip: IpAddr) -> bool {
     }
 }
 
-pub fn interfaces() -> Result<Vec<String>> {
-    let mut ips: Vec<_> = if_addrs::get_if_addrs()
-        .map_err(|e| format!("Network interfaces: {e}"))?
-        .into_iter()
-        .map(|i| i.ip())
-        .filter(|ip| valid_local(*ip))
-        .map(|ip| ip.to_string())
-        .collect();
-    ips.sort();
-    ips.dedup();
-    Ok(ips)
+pub fn interfaces() -> Result<Vec<if_addrs::Interface>> {
+    let mut interfaces = if_addrs::get_if_addrs()
+        .map_err(|e| format!("Network interfaces: {e}"))?;
+    interfaces.retain(|interface| valid_local(interface.ip()));
+    interfaces.sort_by_key(if_addrs::Interface::ip);
+    Ok(interfaces)
+}
+
+pub fn recommended_interface(interfaces: &[if_addrs::Interface]) -> Option<IpAddr> {
+    // UDP connect selects a local source address without sending a datagram.
+    let route_source = UdpSocket::bind(("0.0.0.0", 0)).and_then(|socket| {
+        socket.connect(("192.0.2.1", 9))?;
+        socket.local_addr().map(|address| address.ip())
+    }).ok();
+    prefer_interface(
+        interfaces.iter().map(|interface| (interface.ip(), interface.name.as_str())),
+        route_source,
+        cfg!(target_os = "macos"),
+    )
+}
+
+fn prefer_interface<'a>(
+    interfaces: impl IntoIterator<Item = (IpAddr, &'a str)>,
+    route_source: Option<IpAddr>,
+    prefer_local_ethernet: bool,
+) -> Option<IpAddr> {
+    interfaces.into_iter().min_by_key(|&(ip, name)| {
+        let private_ipv4 = matches!(ip, IpAddr::V4(ip) if ip.is_private());
+        let routable_on_lan = private_ipv4 || ip.is_ipv6();
+        // macOS en* interfaces represent Ethernet/Wi-Fi. A default route via
+        // a VPN or an unavailable route should not select a Parallels bridge.
+        let ethernet = prefer_local_ethernet && routable_on_lan
+            && name.strip_prefix("en").is_some_and(|index| {
+                !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
+            });
+        (!ethernet, route_source != Some(ip), !private_ipv4)
+    }).map(|(ip, _)| ip)
+}
+
+pub fn default_device_name() -> String {
+    if cfg!(windows) { "Windows PC" } else { "Mac" }.into()
 }
 
 fn address(ip: &str, port: u16) -> Result<SocketAddr> {
@@ -289,12 +353,10 @@ impl Inner {
         self.stop.take();
         self.invitation.take();
         self.events.clear();
-        #[cfg(debug_assertions)]
-        if let Some(session) = &self.session {
-            wire::log_session_end(&self.profile.role, session, "worker_replaced");
-        }
-        if self.session.take().is_some() {
-            self.events.push_back(LanEvent::Disconnected);
+        for (id, _session) in std::mem::take(&mut self.sessions) {
+            #[cfg(debug_assertions)]
+            wire::log_session_end(&self.profile.role, &_session, "worker_replaced");
+            self.events.push_back(LanEvent::Disconnected { session: Some(id) });
         }
         self.error = None;
     }
@@ -306,7 +368,7 @@ impl Lan {
         let dir = data.join("lan");
         let load = fs::read(dir.join("profile.json"))
             .and_then(|b| Ok(serde_json::from_slice::<Profile>(&b)?));
-        let (profile, error) = match load {
+        let (mut profile, error) = match load {
             Ok(p) => (p, None),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 (Profile::empty(Uuid::new_v4().to_string()), None)
@@ -316,6 +378,13 @@ impl Lan {
                 Some(format!("Cannot read LAN membership: {e}")),
             ),
         };
+        if profile.role == "host" {
+            if let (Some(peer), Some(token_hash)) = (profile.peer.take(), profile.token_hash.take()) {
+                profile.members.entry(peer.device_id.clone()).or_insert(TrustedMember {
+                    peer, token_hash, last_sync: profile.last_sync,
+                });
+            }
+        }
         let last_sync = profile.last_sync;
         Self(Arc::new(Mutex::new(Inner {
             dir,
@@ -323,7 +392,7 @@ impl Lan {
             read_failed: error.is_some(),
             error,
             invitation: None,
-            session: None,
+            sessions: BTreeMap::new(),
             generation: 0,
             stop: None,
             events: VecDeque::new(),
@@ -335,12 +404,26 @@ impl Lan {
         let s = self.0.lock().unwrap();
         let p = &s.profile;
         let invite = s.invitation.as_ref().filter(|i| i.valid());
+        let member = |peer: &Peer, last_sync| {
+            let active = s.sessions.iter().find(|(_, session)| session.device_id == peer.device_id);
+            MemberStatus {
+                peer: peer.clone(),
+                online: active.is_some(),
+                last_sync: active.and_then(|(_, session)| session.last_sync).or(last_sync),
+                session: active.map(|(&id, _)| id),
+            }
+        };
+        let members = if p.role == "host" {
+            p.members.values().map(|m| member(&m.peer, m.last_sync)).collect()
+        } else {
+            p.peer.iter().map(|peer| member(peer, p.last_sync)).collect()
+        };
         LanStatus {
             role: p.role.clone(),
-            online: s.session.is_some(),
+            online: !s.sessions.is_empty(),
             connection: match p.role.as_str() {
                 "standalone" => "standalone",
-                _ if s.session.is_some() => "connected",
+                _ if !s.sessions.is_empty() => "connected",
                 "host" if s.error.as_deref() == Some(wire::HOST_WAITING_FOR_LISTENER) => "offline",
                 _ if s.stop.is_none() => "offline",
                 "host" => "listening",
@@ -355,7 +438,7 @@ impl Lan {
             connection_key: invite.and_then(|i| connection_key::encode(p.port, &p.pin, &i.code).ok()),
             connection_key_expires_utc: invite.map(|i| i.wall_expiry),
             needs_repair: s.needs_repair(),
-            peer: p.peer.clone(),
+            members,
             last_sync: s.last_sync,
             error: s.error.clone(),
         }
@@ -418,7 +501,12 @@ impl Lan {
         result
     }
 
+    #[cfg(test)]
     pub fn pair(&self, ip: String, connection_key: String) -> Result<()> {
+        self.pair_named(ip, connection_key, None)
+    }
+
+    pub fn pair_named(&self, ip: String, connection_key: String, device_name: Option<String>) -> Result<()> {
         let key = connection_key::decode(&connection_key)?;
         let addr = address(ip.trim(), key.port)?;
         let (generation, dir, mut p) = {
@@ -432,8 +520,11 @@ impl Lan {
             (s.generation, s.dir.clone(), profile)
         };
         p.role = "client".into();
+        if let Some(device_name) = device_name {
+            p.name = name(&device_name)?;
+        }
         if p.name.is_empty() {
-            p.name = if cfg!(windows) { "Windows PC" } else { "Mac" }.into();
+            p.name = default_device_name();
         }
         p.ip = addr.ip().to_string();
         p.port = key.port;
@@ -455,15 +546,17 @@ impl Lan {
         let (generation, dir, mut p) = {
             let mut s = self.0.lock().unwrap();
             if s.profile.role != "host" {
-                return Err("A listening host with an empty device slot can issue a connection key.".into());
+                return Err("The host must be listening to issue a connection key.".into());
             }
             if !s.needs_repair() {
+                if s.profile.members.len() >= MAX_DEVICES - 1 {
+                    return Err("The collaboration group is full.".into());
+                }
                 if endpoint.is_some()
-                    || s.profile.peer.is_some()
                     || s.stop.is_none()
                     || s.error.as_deref() == Some(wire::HOST_WAITING_FOR_LISTENER)
                 {
-                    return Err("A listening host with an empty device slot can issue a connection key.".into());
+                    return Err("The host must be listening to issue a connection key.".into());
                 }
                 s.invitation = Some(Invitation::new()?);
                 s.error = None;
@@ -486,6 +579,7 @@ impl Lan {
         p.port = addr.port();
         p.peer = None;
         p.token_hash = None;
+        p.members.clear();
         p.last_sync = None;
         p.account = Uuid::new_v4().to_string();
         p.credential_version = LOCAL_CREDENTIAL_VERSION;
@@ -495,27 +589,22 @@ impl Lan {
         })
     }
 
-    pub fn revoke(&self) -> Result<()> {
+    pub fn revoke(&self, device_id: &str) -> Result<()> {
         let mut s = self.0.lock().unwrap();
         if s.profile.role != "host" {
             return Err("Only the host can revoke a member.".into());
         }
         let mut p = s.profile.clone();
-        p.peer = None;
-        p.token_hash = None;
-        p.last_sync = None;
+        p.members.remove(device_id).ok_or("This device is no longer a member.")?;
         s.replace(p)?;
-        s.invitation.take();
-        s.last_sync = None;
-        s.events.clear();
-        if let Some(session) = s.session.take() {
+        let active = s.sessions.iter().find_map(|(&id, session)| (session.device_id == device_id).then_some(id));
+        if let Some(id) = active {
+            let session = s.sessions.remove(&id).unwrap();
             #[cfg(debug_assertions)]
             wire::log_session_end("host", &session, "local_revocation");
-            let _ = session.close.send(wire::Close {
-                revoke: true,
-                done: None,
-            });
-            s.events.push_back(LanEvent::Disconnected);
+            let _ = session.close.send(wire::Close { revoke: true, done: None });
+            s.events.retain(|event| event.message_session() != Some(id));
+            s.events.push_back(LanEvent::Disconnected { session: Some(id) });
         }
         Ok(())
     }
@@ -648,9 +737,10 @@ impl Lan {
         s.replace(p)?;
         let worker_stop = s.stop.take();
         let (done, finished) = std::sync::mpsc::channel();
-        let session = s.session.take();
-        let connected = session.is_some();
-        if let Some(session) = session {
+        let sessions = std::mem::take(&mut s.sessions);
+        let expected_acks = sessions.len();
+        s.stop_worker();
+        for (id, session) in sessions {
             #[cfg(debug_assertions)]
             wire::log_session_end(
                 if was_host { "host" } else { "client" },
@@ -659,17 +749,15 @@ impl Lan {
             );
             let _ = session.close.send(wire::Close {
                 revoke: was_host,
-                done: Some(done),
+                done: Some(done.clone()),
             });
-        }
-        s.stop_worker();
-        if connected {
-            s.events.push_back(LanEvent::Disconnected);
+            s.events.push_back(LanEvent::Disconnected { session: Some(id) });
         }
         s.last_sync = None;
         let dir = s.dir.clone();
         drop(s);
-        let confirmed = !connected || finished.recv_timeout(Duration::from_secs(6)).is_ok();
+        drop(done);
+        let confirmed = (0..expected_acks).all(|_| finished.recv_timeout(Duration::from_secs(6)).is_ok());
         drop(worker_stop);
         if !old_account.is_empty() {
             identity::delete_secret(&dir, &old_account)?;
@@ -688,15 +776,25 @@ impl Lan {
     }
 
     pub fn session_id(&self) -> Option<Uuid> {
-        self.0.lock().unwrap().session.as_ref().map(|s| s.id)
+        let s = self.0.lock().unwrap();
+        if s.sessions.len() == 1 {
+            s.sessions.keys().next().copied()
+        } else {
+            None
+        }
+    }
+
+    pub fn session_peer(&self, id: Uuid) -> Option<String> {
+        self.0.lock().unwrap().sessions.get(&id).map(|s| s.device_id.clone())
     }
 
     pub fn estimated_rtt(&self) -> Option<Duration> {
         self.0
             .lock()
             .unwrap()
-            .session
-            .as_ref()?
+            .sessions
+            .values()
+            .next()?
             .rtt
             .estimate(Instant::now())
     }
@@ -707,9 +805,8 @@ impl Lan {
             return Err("State updated".into());
         }
         let s = inner
-            .session
-            .as_mut()
-            .filter(|s| s.id == expected)
+            .sessions
+            .get_mut(&expected)
             .ok_or("Peer is offline.")?;
         let target = s
             .remote_screen_session
@@ -734,34 +831,51 @@ impl Lan {
         self.send_frame(Some(expected), kind, payload)
     }
 
-    fn send_frame(&self, expected: Option<Uuid>, kind: &str, mut payload: Value) -> Result<()> {
-        let s = self.0.lock().unwrap();
+    fn send_frame(&self, expected: Option<Uuid>, kind: &str, payload: Value) -> Result<()> {
+        let mut s = self.0.lock().unwrap();
         if !wire::allowed(&s.profile.role, kind) {
             return Err("Invalid message direction or type.".into());
         }
-        let session = s.session.as_ref().ok_or("Peer is offline.")?;
-        if expected.is_some_and(|expected| expected != session.id) {
+        if expected.is_some_and(|id| !s.sessions.contains_key(&id)) {
             return Err("State updated".into());
         }
-        if matches!(kind, "DEVICE_STATUS" | "STATE_SNAPSHOT") {
-            if let Some(body) = payload.as_object_mut() {
-                // Older peers ignore this optional field and never receive the new frame.
-                body.insert(
-                    "break_screen_session".into(),
-                    Value::String(session.id.to_string()),
-                );
+        if s.sessions.is_empty() {
+            return Err("Peer is offline.".into());
+        }
+        let advertise_session = matches!(kind, "DEVICE_STATUS" | "STATE_SNAPSHOT") && payload.is_object();
+        let frame = if advertise_session {
+            None
+        } else {
+            Some(wire::data_frame(kind, payload.clone())?)
+        };
+        let mut failed = Vec::new();
+        for (&id, session) in &s.sessions {
+            if expected.is_some_and(|expected| id != expected) {
+                continue;
+            }
+            let text = if let Some(frame) = &frame {
+                frame.clone()
+            } else {
+                let mut body = payload.clone();
+                body["break_screen_session"] = Value::String(id.to_string());
+                wire::data_frame(kind, body)?
+            };
+            if session.sender.try_send(text).is_err() {
+                failed.push(id);
             }
         }
-        let frame = wire::data_frame(kind, payload)?;
-        session
-            .sender
-            .try_send(frame)
-            .map_err(|_| "LAN output queue is full or closed.".into())
+        if failed.is_empty() {
+            return Ok(());
+        }
+        for id in failed {
+            wire::remove_session(&mut s, id, Some("LAN output queue is full or closed."));
+        }
+        Err("LAN output queue is full or closed.".into())
     }
 }
 
 fn bind(addr: SocketAddr) -> Result<TcpListener> {
-    if !interfaces()?.contains(&addr.ip().to_string()) {
+    if !interfaces()?.iter().any(|interface| interface.ip() == addr.ip()) {
         return Err("The selected LAN address does not belong to this computer.".into());
     }
     let listener = TcpListener::bind(addr).map_err(|e| format!("Cannot listen on {addr}: {e}"))?;

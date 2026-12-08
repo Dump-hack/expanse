@@ -423,7 +423,7 @@ async function emergencyExit(breakId) {
   try {
     const receipt = await invoke("sync_emergency_exit", { breakId, trayContext: target.context });
     if (dismissed || latestAction !== request || target !== actionTarget) return;
-    if (receipt?.peer_unconfirmed) showNotice(t("Local overlay closed. The other device has not confirmed."), "success");
+    if (receipt?.peer_unconfirmed) showNotice(t("Local overlay closed. Closure on other devices is unconfirmed."), "success");
     else showNotice(t("Break overlay closed"), "success", 2600);
   } catch (error) {
     if (!dismissed && latestAction === request && target === actionTarget) showNotice(tr(String(error)), "error");

@@ -360,7 +360,8 @@ export function createTrayCurrent(root, { onAction, onEmergencyExit, onLayout })
     else pause.setAttribute("aria-expanded", String(!pauseOptions.hidden));
 
     emergency.hidden = !onBreak || state.can_emergency_exit !== true;
-    setLabel(emergency, "Dismiss break overlay");
+    const sharedOverlay = snapshot?.sync?.connection === "connected" && snapshot.sync.devices > 1;
+    setLabel(emergency, sharedOverlay ? "Dismiss overlays on online devices" : "Dismiss break overlay");
     setControl(emergency, !emergency.hidden, pending.has("sync_emergency_exit"));
 
     focusCard.hidden = !focus;

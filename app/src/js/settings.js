@@ -1460,14 +1460,16 @@ function repaintSettings() {
   const selection = input && input.selectionStart != null ? [input.selectionStart, input.selectionEnd, input.selectionDirection] : null;
   // These are local drafts, outside Settings. Keep them even when another
   // setting changes while focus is elsewhere.
-  const fields = $$("#msgNew, #appNew, #syncPairForm input, #syncPairForm select, #syncReconnectForm input, #syncReconnectForm select");
+  const fields = $$("#msgNew, #appNew, #syncPairForm input, #syncPairForm select, #syncPairForm textarea, #syncReconnectForm input, #syncReconnectForm select");
   const localValues = fields.map(field => [field.id, field.value]);
+  const disclosures = $$("#page-sync details[id]").map(detail => [detail.id, detail.open]);
   const app = document.querySelector(".app");
   const fresh = PRISTINE.cloneNode(true);
   app.replaceWith(fresh);
   applyTheme(S.theme);
   renderAll();
   for (const [id, value] of localValues) document.getElementById(id).value = value;
+  for (const [id, open] of disclosures) document.getElementById(id).open = open;
   go(page);
   $("#scroll").scrollTop = scrollTop;
   const restored = findInput && findInput();

@@ -38,7 +38,8 @@ fn failure_label(error: &str) -> &'static str {
         | "Expected a LAN protocol message."
         | "Unexpected authenticated LAN message." => "invalid_frame",
         e if e == Denial::Invalid.message() => "untrusted_or_revoked",
-        e if e == Denial::Busy.message() => "host_busy",
+        e if e == Denial::Busy.message() => "device_already_connected",
+        e if e == Denial::Full.message() => "group_full",
         e if e == Denial::Code.message() => "invalid_connection_key",
         e if e == Denial::Version.message() => "protocol_version",
         e if e == Denial::Storage.message() || e.starts_with("Cannot save LAN membership:") => {
@@ -204,6 +205,7 @@ enum Denial {
     Invalid,
     Code,
     Busy,
+    Full,
     Version,
     Storage,
 }
@@ -212,7 +214,8 @@ impl Denial {
         match self {
             Self::Invalid => "Device is unknown or its access was revoked.",
             Self::Code => "The connection key is invalid, expired or locked.",
-            Self::Busy => "The host already has a connected client.",
+            Self::Busy => "This device is already connected.",
+            Self::Full => "The collaboration group is full.",
             Self::Version => "The LAN protocol versions do not match.",
             Self::Storage => "The host could not persist device authorization.",
         }
@@ -343,6 +346,10 @@ where
                     "lan transport: worker_stopped role={role} reason={}",
                     failure_label(&e)
                 );
+                let sessions: Vec<_> = s.sessions.keys().copied().collect();
+                for id in sessions {
+                    remove_session(&mut s, id, Some(&e));
+                }
                 s.error = Some(e);
             }
         }
@@ -399,7 +406,7 @@ async fn serve_host(
 ) -> Result<()> {
     let server = Listener::from_std(listener).map_err(|e| e.to_string())?;
     let acceptor = TlsAcceptor::from(tls);
-    let slots = Arc::new(Semaphore::new(8));
+    let slots = Arc::new(Semaphore::new(MAX_DEVICES + 8));
     loop {
         let (socket, remote) = server
             .accept()
@@ -458,19 +465,22 @@ fn authorize(
         return Err(Denial::Invalid);
     }
     let hash = identity::fingerprint(token.as_bytes());
-    if let Some(trusted) = &p.peer {
-        if trusted.device_id != peer.device_id || p.token_hash.as_ref() != Some(&hash) {
+    if let Some(trusted) = p.members.get(&peer.device_id) {
+        if trusted.token_hash != hash {
             return Err(Denial::Invalid);
         }
-        return if s.session.is_some() {
+        return if s.sessions.values().any(|session| session.device_id == peer.device_id) {
             Err(Denial::Busy)
         } else {
             Ok(())
         };
     }
     let code = code.ok_or(Denial::Invalid)?;
-    if s.session.is_some() {
+    if s.sessions.values().any(|session| session.device_id == peer.device_id) {
         return Err(Denial::Busy);
+    }
+    if p.members.len() >= MAX_DEVICES - 1 {
+        return Err(Denial::Full);
     }
     let invitation = s.invitation.as_mut().ok_or(Denial::Code)?;
     if !invitation.redeem(code) {
@@ -480,8 +490,11 @@ fn authorize(
         return Err(Denial::Code);
     }
     let mut joined = p.clone();
-    joined.peer = Some(peer.clone());
-    joined.token_hash = Some(hash);
+    joined.members.insert(peer.device_id.clone(), TrustedMember {
+        peer: peer.clone(),
+        token_hash: hash,
+        last_sync: None,
+    });
     // The caller still holds the membership lock. Consume the invite before showing
     // any result and persist the peer before reserving the authenticated session.
     s.invitation = None;
@@ -529,7 +542,7 @@ async fn host_session<T: AsyncRead + AsyncWrite + Unpin>(
                 group: s.profile.group.clone(),
                 host: s.profile.local(),
             };
-            (welcome, open_session(&mut s))
+            (welcome, open_session(&mut s, device.device_id))
         })
     };
     let (welcome, active) = match authorized {
@@ -610,8 +623,8 @@ fn forget_rejected_client(lan: &Lan, generation: u64, reason: &str) -> Result<()
         };
         // Do not let unused application frames from this identity cross a role change.
         s.events.clear();
-        s.events.push_back(LanEvent::Disconnected);
-        s.session.take();
+        s.events.push_back(LanEvent::Disconnected { session: None });
+        s.sessions.clear();
         s.last_sync = p.last_sync;
         s.replace(p)?;
         s.error = Some(reason.into());
@@ -706,6 +719,7 @@ async fn client_session(
         if generation != s.generation {
             return Err((true, "Connection cancelled.".into()));
         }
+        let host_id = host.device_id.clone();
         if s.profile.peer.is_none() {
             let mut p = profile;
             p.group = group;
@@ -713,19 +727,20 @@ async fn client_session(
             s.replace(p).map_err(|e| (true, e))?;
         }
         *code = None;
-        open_session(&mut s)
+        open_session(&mut s, host_id)
     };
     let result = exchange(lan, generation, id, rx, "client", &mut ws).await;
     close_session(lan, generation, id, result.as_ref().err());
     result.map_err(|e| (e == Denial::Invalid.message(), e))
 }
 
-fn open_session(s: &mut Inner) -> (Uuid, Channels) {
+fn open_session(s: &mut Inner, device_id: String) -> (Uuid, Channels) {
     let id = Uuid::new_v4();
     let (sender, receiver) = mpsc::channel(QUEUE);
     let (close, closing) = oneshot::channel();
-    s.session = Some(Session {
-        id,
+    s.sessions.insert(id, Session {
+        device_id,
+        last_sync: Some(now()),
         rtt: HeartbeatRtt::default(),
         sender,
         close,
@@ -735,7 +750,7 @@ fn open_session(s: &mut Inner) -> (Uuid, Channels) {
     });
     s.error = None;
     s.last_sync = Some(now());
-    s.events.push_back(LanEvent::Connected);
+    s.events.push_back(LanEvent::Connected { session: id });
     #[cfg(debug_assertions)]
     crate::log_info!(
         "lan transport: session_established role={}",
@@ -752,27 +767,42 @@ fn open_session(s: &mut Inner) -> (Uuid, Channels) {
 
 fn close_session(lan: &Lan, generation: u64, id: Uuid, err: Option<&String>) {
     let mut s = lan.0.lock().unwrap();
-    if generation != s.generation || s.session.as_ref().map(|a| a.id) != Some(id) {
-        return;
-    }
-    #[cfg(debug_assertions)]
-    if let Some(session) = &s.session {
-        let reason = match err {
-            Some(e) => failure_label(e),
-            None if s.profile.role == "host" && s.profile.peer.is_none() => "peer_left",
-            None => "session_closed",
-        };
-        log_session_end(&s.profile.role, session, reason);
-    }
-    s.session = None;
-    s.events.push_back(LanEvent::Disconnected);
-    s.error = err.cloned();
-    let mut p = s.profile.clone();
-    p.last_sync = s.last_sync;
-    if let Err(e) = s.replace(p) {
-        s.error = Some(e);
+    if generation == s.generation {
+        remove_session(&mut s, id, err.map(String::as_str));
     }
 }
+
+pub(super) fn remove_session(s: &mut Inner, id: Uuid, error: Option<&str>) {
+    let Some(session) = s.sessions.remove(&id) else { return };
+    #[cfg(debug_assertions)]
+    {
+        let reason = match error {
+            Some(message) => failure_label(message),
+            None if s.profile.role == "host" && !s.profile.members.contains_key(&session.device_id) => "peer_left",
+            None => "session_closed",
+        };
+        log_session_end(&s.profile.role, &session, reason);
+    }
+    // A host can release a departed client's input budget immediately. A client
+    // keeps queued receipts with their original session so a delayed drain can
+    // distinguish them from the replacement connection.
+    if s.profile.role == "host" {
+        s.events.retain(|event| event.message_session() != Some(id));
+    }
+    s.events.push_back(LanEvent::Disconnected { session: Some(id) });
+    if s.sessions.is_empty() {
+        s.error = error.map(str::to_owned);
+    }
+    let mut profile = s.profile.clone();
+    profile.last_sync = s.last_sync;
+    if let Some(member) = profile.members.get_mut(&session.device_id) {
+        member.last_sync = session.last_sync;
+    }
+    if let Err(error) = s.replace(profile) {
+        s.error = Some(error);
+    }
+}
+
 
 /// Ignore already-in-flight data once local membership has ended. The host
 /// acknowledges only after its trust record is durably removed.
@@ -792,6 +822,15 @@ async fn wait_for_leave_ack<T: AsyncRead + AsyncWrite + Unpin>(
         }
     }
     Err("The host disconnected before confirming device removal.".into())
+}
+
+fn input_full(state: &Inner, session: Uuid) -> bool {
+    if state.profile.role == "client" {
+        state.events.len() >= QUEUE
+    } else {
+        state.events.len() >= QUEUE * MAX_DEVICES
+            || state.events.iter().filter(|event| event.message_session() == Some(session)).count() >= QUEUE
+    }
 }
 
 async fn exchange<T: AsyncRead + AsyncWrite + Unpin>(
@@ -824,14 +863,14 @@ async fn exchange<T: AsyncRead + AsyncWrite + Unpin>(
                 if last_frame.elapsed() >= Duration::from_secs(7) { return Err("LAN heartbeat timed out.".into()); }
                 let ping = {
                     let mut s = lan.0.lock().unwrap();
-                    let Some(session) = s.session.as_mut().filter(|session| session.id == id) else { continue };
+                    let Some(session) = s.sessions.get_mut(&id) else { continue };
                     session.rtt.ping(Instant::now())
                 };
                 send(ws, Message::Ping(ping.to_vec().into())).await?;
             }
             out = channels.outbound.recv() => {
                 let Some(text) = out else { return Ok(()); };
-                if lan.0.lock().unwrap().session.as_ref().map(|a| a.id) == Some(id) {
+                if lan.0.lock().unwrap().sessions.contains_key(&id) {
                     send(ws, Message::text(text)).await?;
                 }
             }
@@ -845,16 +884,18 @@ async fn exchange<T: AsyncRead + AsyncWrite + Unpin>(
                 // Only a session that is still authorized may enqueue an application message.
                 {
                     let mut s = lan.0.lock().unwrap();
-                    if s.generation != generation || s.session.as_ref().map(|a| a.id) != Some(id) {
+                    if s.generation != generation || !s.sessions.contains_key(&id) {
                         // Membership was invalidated while this frame was in flight. The
                         // pending local close intent still has to run on the next poll.
                         continue;
                     }
-                    s.last_sync = Some(now());
+                    let received_at = Some(now());
+                    s.last_sync = received_at;
+                    s.sessions.get_mut(&id).unwrap().last_sync = received_at;
                     // Tungstenite automatically echoes incoming Ping frames, including
                     // empty legacy heartbeats. A Pong never becomes an application event.
                     if let Message::Pong(payload) = &msg {
-                        if let Some(session) = &mut s.session {
+                        if let Some(session) = s.sessions.get_mut(&id) {
                             session.rtt.pong(payload, last_frame);
                         }
                         continue;
@@ -862,30 +903,29 @@ async fn exchange<T: AsyncRead + AsyncWrite + Unpin>(
                     if matches!(msg, Message::Ping(_)) { continue; }
                     match text_frame(msg)? {
                         Frame::Data { kind, payload } if allowed(if role == "host" { "client" } else { "host" }, &kind) => {
-                            if s.events.len() >= QUEUE { return Err("LAN input queue is full.".into()); }
+                            if input_full(&s, id) { return Err("LAN input queue is full.".into()); }
                             if matches!(kind.as_str(), "DEVICE_STATUS" | "STATE_SNAPSHOT") {
                                 let advertised = payload.get("break_screen_session").and_then(Value::as_str).and_then(|id| Uuid::parse_str(id).ok());
-                                if let Some(session) = &mut s.session { session.remote_screen_session = advertised; }
+                                if let Some(session) = s.sessions.get_mut(&id) { session.remote_screen_session = advertised; }
                             }
                             s.events.push_back(LanEvent::Message { session: id, at: last_frame, kind, payload });
                             continue;
                         }
                         Frame::BreakScreen { target, serial, control } => {
                             if s.profile.group != control.group_id || Uuid::parse_str(&target).ok() != Some(id) { continue; }
-                            let Some(session) = &mut s.session else { continue };
+                            let Some(session) = s.sessions.get_mut(&id) else { continue };
                             if serial <= session.received_screen_control { continue; }
                             session.received_screen_control = serial;
-                            if s.events.len() >= QUEUE { return Err("LAN input queue is full.".into()); }
+                            if input_full(&s, id) { return Err("LAN input queue is full.".into()); }
                             s.events.push_back(LanEvent::BreakScreen { session: id, at: Instant::now(), control });
                             continue;
                         }
                         Frame::Revoked if role == "client" => return Err(Denial::Invalid.message().into()),
                         Frame::Leave if role == "host" => {
                             let mut p = s.profile.clone();
-                            p.peer = None;
-                            p.token_hash = None;
+                            let device_id = &s.sessions[&id].device_id;
+                            p.members.remove(device_id);
                             s.replace(p)?;
-                            s.events.clear();
                         }
                         _ => return Err("Unexpected authenticated LAN message.".into()),
                     }
@@ -916,8 +956,8 @@ mod pairing_tests {
         ), Err(Denial::Version)));
         assert!(host.invitation.as_ref().unwrap().valid());
         assert_eq!(host.invitation.as_ref().unwrap().failures, 0);
-        assert!(host.profile.peer.is_none());
-        assert!(host.session.is_none());
+        assert!(host.profile.members.is_empty());
+        assert!(host.sessions.is_empty());
     }
 }
 

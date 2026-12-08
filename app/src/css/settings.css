@@ -346,11 +346,26 @@ button.on > .pv { outline-color: var(--accent); }
 #screenAccess .list { margin-top: 10px; }
 
 #syncMode, [data-history-scope] { margin: 8px 0 12px; }
+#page-sync > .list { margin-top: 14px; }
 #page-sync [id$="Port"] { width: 6em; }
-#page-sync code, #syncMessage, #syncError { overflow-wrap: anywhere; user-select: text; }
+#page-sync code, #syncLocal, #syncMessage, #syncError { overflow-wrap: anywhere; user-select: text; }
+.sync-details { margin: 12px 0; }
+.sync-details > summary { color: var(--ink-2); cursor: pointer; padding: 7px 4px; font-weight: 550; }
+.sync-details > summary:focus-visible, #page-sync textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.sync-details[open] > summary { margin-bottom: 7px; }
+#page-sync textarea { display: block; width: 100%; resize: vertical; color: var(--ink); background: var(--panel-2); border: 1px solid var(--line); border-radius: 7px; padding: 7px 8px; }
+#page-sync textarea[aria-invalid="true"] { border-color: var(--danger); }
+#page-sync textarea[hidden], #page-sync .btn-row[hidden] { display: none; }
+#syncShareText { margin: 6px 0; }
+.sync-guide > p { margin: 0 0 12px; }
+.sync-guide-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 16px 24px; }
+.sync-guide h4 { margin: 0 0 6px; font-size: 13.5px; font-weight: 650; }
+.sync-guide ol { margin: 0; padding-inline-start: 1.35em; color: var(--ink-2); }
+.sync-guide li + li { margin-top: 4px; }
+.sync-member-label { display: grid; flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 450; }
+.sync-member-label small { color: var(--ink-3); font-weight: 400; font-size: 12px; }
 #syncMessage:empty { display: none; }
 #syncError { color: var(--danger); }
-#syncRefresh { margin-top: 14px; }
 #syncConfirm { max-width: min(420px, 90vw); background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; }
 #syncConfirm::backdrop { background: rgba(0, 0, 0, .35); }
 #syncRestoreChoice label { display: block; margin: 12px 0 4px; }

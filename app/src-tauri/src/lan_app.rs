@@ -22,6 +22,10 @@ pub struct SyncView {
     pub connection: String,
     pub incomplete: bool,
     pub devices: u8,
+    #[serde(default)]
+    pub total_devices: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<lan::MemberStatus>,
 }
 
 #[derive(Serialize)]
@@ -199,10 +203,14 @@ struct SettingsFileMetadata {
 struct ConfigSession {
     session: Option<Uuid>,
     received: bool,
-    sent_revision: Option<u64>,
     ready_revision: Option<u64>,
     sending: bool,
     retry_at: Option<Instant>,
+}
+
+struct PendingReply {
+    session: Uuid,
+    sender: mpsc::SyncSender<ActionResult>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -285,6 +293,14 @@ fn state_log_line(event: &'static str, reason: &'static str, elapsed: Duration, 
     line
 }
 
+#[derive(Default)]
+struct HostClient {
+    activity: Option<(Instant, DeviceStatus)>,
+    sent_config: Option<u64>,
+    ready_config: Option<u64>,
+    upload: Option<IncomingAsset>,
+}
+
 struct Runtime {
     role: String,
     group_id: String,
@@ -301,7 +317,7 @@ struct Runtime {
     accepted_tray_replica: bool,
     participating: bool,
     activity: DeviceStatus,
-    peer: Option<(SnapshotReceipt, DeviceStatus)>,
+    clients: HashMap<Uuid, HostClient>,
     last_peer_status: Option<Instant>,
     last_authority_tick: Option<Instant>,
     observed_active: Vec<Instant>,
@@ -317,18 +333,15 @@ struct Runtime {
     #[cfg(debug_assertions)]
     diagnostics: ClientStateLog,
     incomplete: bool,
-    peer_sound: bool,
+    sound_session: Option<Uuid>,
     shown: Option<(u64, Instant)>,
     dismissed_break: Option<u64>,
     prebreak: bool,
     seen_occurrences: HashSet<u64>,
     sent_event: u64,
     received_event: u64,
-    pending: HashMap<String, mpsc::SyncSender<ActionResult>>,
-    request_seq: u64,
-    request_prefix: i64,
+    pending: HashMap<String, PendingReply>,
     error: Option<String>,
-    upload: Option<IncomingAsset>,
     download: Option<IncomingAsset>,
     missing_assets: Vec<AssetRef>,
 }
@@ -352,7 +365,7 @@ impl Runtime {
             accepted_tray_replica: false,
             participating: true,
             activity: DeviceStatus::default(),
-            peer: None,
+            clients: HashMap::new(),
             last_peer_status: None,
             last_authority_tick: None,
             observed_active: Vec::new(),
@@ -368,7 +381,7 @@ impl Runtime {
             #[cfg(debug_assertions)]
             diagnostics: ClientStateLog::default(),
             incomplete: false,
-            peer_sound: false,
+            sound_session: None,
             shown: None,
             dismissed_break: None,
             prebreak: false,
@@ -376,12 +389,37 @@ impl Runtime {
             sent_event: 0,
             received_event: 0,
             pending: HashMap::new(),
-            request_seq: 0,
-            request_prefix: chrono::Utc::now().timestamp_micros(),
             error: None,
-            upload: None,
             download: None,
             missing_assets: Vec::new(),
+        }
+    }
+
+    fn begin_config_session(&mut self, session: Uuid) {
+        if self.config_session.session != Some(session) {
+            self.config_session = ConfigSession { session: Some(session), ..Default::default() };
+            self.download = None;
+        }
+    }
+
+    fn disconnect_client_session(&mut self, session: Option<Uuid>) {
+        self.pending.retain(|_, reply| session.is_some_and(|id| reply.session != id));
+        if session.is_none() || self.config_session.session == session {
+            self.config_session = ConfigSession::default();
+            self.download = None;
+        }
+        if session.is_none() || self.received.is_some_and(|receipt| Some(receipt.session) == session) {
+            #[cfg(debug_assertions)]
+            self.observe_gap("transport_disconnected", Instant::now());
+            self.received = None;
+        }
+    }
+
+    fn take_reply(&mut self, id: &str, session: Uuid) -> Option<PendingReply> {
+        if self.pending.get(id).is_some_and(|reply| reply.session == session) {
+            self.pending.remove(id)
+        } else {
+            None
         }
     }
 
@@ -445,7 +483,7 @@ impl Runtime {
 
     fn tray_can_act(&self, network: &lan::LanStatus, session: Option<Uuid>) -> bool {
         self.tray_ready() && (self.temporary.is_some() || self.role == "standalone"
-            || (self.role == "host" && network.peer.is_none() && self.group.is_some())
+            || (self.role == "host" && network.members.is_empty() && self.group.is_some())
             || (self.connection(network) == "connected" && (!self.active_client()
                 || self.received.is_some_and(|receipt| Some(receipt.session) == session))))
     }
@@ -471,8 +509,77 @@ impl Runtime {
     }
 
     fn host_gap(&self, status: &lan::LanStatus, now: Instant) -> bool {
-        self.role == "host" && status.peer.is_some() && (!status.online
-            || self.peer.is_none_or(|(seen, _)| now.saturating_duration_since(seen.at) >= MISSED_DEVICE_STATUS))
+        self.role == "host" && !status.members.is_empty() && !status.members.iter().any(|member| {
+            self.fresh_client(member.session, now, MISSED_DEVICE_STATUS).is_some()
+        })
+    }
+
+    fn fresh_client(&self, session: Option<Uuid>, now: Instant, limit: Duration) -> Option<DeviceStatus> {
+        let (seen, activity) = self.clients.get(&session?)?.activity?;
+        (now.saturating_duration_since(seen) < limit).then_some(activity)
+    }
+
+    fn member_activity<'a>(&'a self, status: &'a lan::LanStatus, now: Instant) -> impl Iterator<Item = (Option<Uuid>, DeviceStatus)> + Clone + 'a {
+        status.members.iter().map(move |member| {
+            (member.session, self.fresh_client(member.session, now, MISSED_DEVICE_STATUS).unwrap_or_default())
+        })
+    }
+
+    fn sound_recipient(&self, peers: impl Iterator<Item = (Option<Uuid>, DeviceStatus)>) -> Option<Uuid> {
+        let rank = |device: DeviceStatus| {
+            if !device.can_present() || device.protection.is_some_and(Protection::suppress_overlay) {
+                return None;
+            }
+            Some(match device.presence {
+                Presence::Active(idle) => idle,
+                _ => u64::MAX,
+            })
+        };
+        let local = rank(self.activity);
+        peers.filter_map(|(id, activity)| Some((id?, rank(activity)?)))
+            .filter(|&(_, idle)| local.is_none_or(|local| idle < local))
+            .min_by_key(|&(_, idle)| idle)
+            .map(|(id, _)| id)
+    }
+
+    fn can_host_return(&self, status: &lan::LanStatus, now: Instant) -> bool {
+        if self.role != "host" || self.temporary != Some(OfflineMode::Disconnected) {
+            return false;
+        }
+        let revision = self.config_revision();
+        status.members.is_empty() || status.members.iter().filter_map(|member| member.session).any(|id| {
+            self.fresh_client(Some(id), now, STALE).is_some()
+                && revision.is_some()
+                && self.clients[&id].ready_config == revision
+        })
+    }
+
+    fn sync_view(&self, status: &lan::LanStatus) -> SyncView {
+        let connection = self.connection(status);
+        let from_host = self.replica.as_ref().and_then(|update| update.snapshot.sync.as_ref());
+        let mut members = from_host.filter(|view| !view.members.is_empty())
+            .map_or_else(|| {
+                let mut members = status.members.clone();
+                members.insert(0, lan::MemberStatus {
+                    peer: lan::Peer { device_id: status.device_id.clone(), name: status.device_name.clone() },
+                    online: true,
+                    last_sync: None,
+                    session: None,
+                });
+                members
+            }, |view| view.members.clone());
+        if matches!(self.role.as_str(), "client") && !self.live() {
+            for member in &mut members {
+                member.online = member.peer.device_id == status.device_id;
+            }
+        }
+        SyncView {
+            connection: connection.into(),
+            incomplete: self.incomplete,
+            devices: members.iter().filter(|m| m.online).count() as u8,
+            total_devices: members.len() as u8,
+            members,
+        }
     }
 
     fn authority_break_id(&self) -> Option<u64> {
@@ -535,7 +642,6 @@ impl Runtime {
             Some(receipt.session) == session && now.saturating_duration_since(receipt.at) < STALE
         };
         match self.role.as_str() {
-            "host" => mode == OfflineMode::Disconnected && self.peer.is_some_and(|(receipt, _)| fresh(receipt)),
             "client" => self.received.is_some_and(fresh)
                 && self.replica.as_ref().zip(self.shared_config.as_ref()).is_some_and(|(snapshot, config)| {
                     config.host_epoch == snapshot.host_epoch && config.revision >= snapshot.config_revision
@@ -674,9 +780,8 @@ impl Runtime {
             && self.config_session.ready_revision == self.config_revision()
     }
 
-    fn request_id(&mut self) -> String {
-        self.request_seq += 1;
-        format!("{}-{}", self.request_prefix, self.request_seq)
+    fn request_id(&self) -> String {
+        Uuid::new_v4().to_string()
     }
 
     fn clock_now(&self) -> i64 {
@@ -717,7 +822,14 @@ impl Runtime {
     }
 
     fn accepts_screen_control(&self, incoming: &lan::BreakScreenControl) -> bool {
-        if self.temporary.is_some() || !self.participating || (self.active_client() && !self.live()) {
+        if !self.participating {
+            return false;
+        }
+        self.matches_screen_control(incoming)
+    }
+
+    fn matches_screen_control(&self, incoming: &lan::BreakScreenControl) -> bool {
+        if self.temporary.is_some() || (self.active_client() && !self.live()) {
             return false;
         }
         let Some(current) = self.break_control(incoming.action) else {
@@ -737,32 +849,26 @@ impl Runtime {
             return self.received.is_some_and(|receipt| receipt.session == session && receipt.at.elapsed() < STALE)
                 && tray_context.is_none_or(|context| context.session == Some(session));
         }
-        self.peer.is_some_and(|(receipt, _)| receipt.session == session && receipt.at.elapsed() < MISSED_DEVICE_STATUS)
+        self.fresh_client(Some(session), Instant::now(), MISSED_DEVICE_STATUS).is_some()
     }
 
-    fn live_peer(&self, expected: bool) -> Option<DeviceStatus> {
-        expected.then(|| {
-            self.peer
-                .filter(|(seen, _)| seen.at.elapsed() < STALE)
-                .map_or_else(DeviceStatus::default, |(_, status)| status)
-        })
-    }
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Control {
     Host {
-        device_name: String,
-        ip: String,
-        port: u16,
+        device_name: Option<String>,
+        ip: Option<String>,
+        port: Option<u16>,
     },
     Join {
         ip: String,
         connection_key: String,
+        device_name: Option<String>,
     },
     PairCode,
-    Revoke,
+    Revoke { device_id: String },
     Reconnect {
         ip: String,
         port: u16,
@@ -1142,7 +1248,7 @@ impl LanApp {
                 core.saved_state().save(&st.paths.state);
                 let now = Instant::now();
                 runtime.last_authority_tick = Some(now);
-                runtime.last_peer_status = status.peer.is_some().then_some(now);
+                runtime.last_peer_status = (!status.members.is_empty()).then_some(now);
                 runtime.previous = Some(std::mem::replace(&mut *core, active));
                 runtime.group = Some(authority);
             }
@@ -1457,7 +1563,7 @@ impl LanApp {
         } else if runtime.active_client() {
             runtime.replica.as_ref().is_some_and(|u| u.peer_sound)
         } else {
-            runtime.group.is_none() || !runtime.peer_sound
+            runtime.group.is_none() || runtime.sound_session.is_none()
         }
     }
 
@@ -1466,13 +1572,29 @@ impl LanApp {
         let runtime = self.runtime.lock().unwrap();
         let manual = runtime.temporary == Some(OfflineMode::Manual);
         let connection = runtime.connection(&status);
-        let peer_name = status.peer.as_ref().map(|p| &p.name);
+        let view = runtime.sync_view(&status);
+        let host_id = if status.role == "host" {
+            Some(status.device_id.as_str())
+        } else {
+            status.members.first().map(|member| member.peer.device_id.as_str())
+        };
+        let interfaces = lan::interfaces().unwrap_or_default();
+        let recommended_ip = if status.role == "standalone" {
+            lan::recommended_interface(&interfaces)
+        } else {
+            None
+        };
+        let mut addresses = interfaces.iter().map(|interface| interface.ip().to_string()).collect::<Vec<_>>();
+        addresses.dedup();
         json!({
             "role": status.role, "connection": connection, "device_name": status.device_name,
-            "interfaces": lan::interfaces().unwrap_or_default(), "host_ip": status.ip, "port": status.port,
+            "interfaces": addresses, "recommended_ip": recommended_ip,
+            "host_ip": status.ip, "port": status.port, "default_port": lan::DEFAULT_PORT,
             "group_id": status.group_id, "connection_key": status.connection_key,
             "connection_key_expires_utc": status.connection_key_expires_utc, "needs_repair": status.needs_repair,
-            "peer_name": peer_name, "last_sync": if runtime.active_client() {
+            "members": view.members, "device_id": status.device_id, "host_id": host_id, "devices": view.devices,
+            "total_devices": view.total_devices, "max_devices": lan::MAX_DEVICES,
+            "last_sync": if runtime.active_client() {
                 runtime.received.map(|receipt| engine::now_epoch() - receipt.at.elapsed().as_secs() as i64)
             } else { status.last_sync }, "online": status.online,
             "participating": runtime.participating, "temporary_standalone": runtime.temporary.is_some(),
@@ -1504,10 +1626,19 @@ impl LanApp {
                 device_name,
                 ip,
                 port,
-            } => self.network.host(device_name, ip, port)?,
-            Control::Join { ip, connection_key } => self.network.pair(ip, connection_key)?,
+            } => {
+                let ip = match ip {
+                    Some(ip) => ip,
+                    None => lan::recommended_interface(&lan::interfaces()?)
+                        .ok_or("No local network address is available. Connect to Wi-Fi or Ethernet, then try again.")?
+                        .to_string(),
+                };
+                let name = device_name.unwrap_or_else(lan::default_device_name);
+                self.network.host(name, ip, port.unwrap_or(lan::DEFAULT_PORT))?;
+            }
+            Control::Join { ip, connection_key, device_name } => self.network.pair_named(ip, connection_key, device_name)?,
             Control::PairCode => self.network.new_connection_key()?,
-            Control::Revoke => self.network.revoke()?,
+            Control::Revoke { device_id } => self.network.revoke(&device_id)?,
             Control::Reconnect { ip, port } => self.network.reconnect(ip, port)?,
             Control::Participate { participating } => {
                 self.runtime.lock().unwrap().participating = participating
@@ -1544,7 +1675,7 @@ impl LanApp {
         let (target, allowed) = match change {
             OfflineChange::Enter(OfflineMode::Disconnected) => {
                 // A snapshot may have arrived between the ticker's check and the transition.
-                if !runtime.should_fall_back(now) || (host && status.peer.is_none()) {
+                if !runtime.should_fall_back(now) || (host && status.members.is_empty()) {
                     return Ok(());
                 }
                 (Some(OfflineMode::Disconnected), true)
@@ -1553,8 +1684,11 @@ impl LanApp {
                 Some(OfflineMode::Manual),
                 runtime.active_client() && !(status.online && runtime.live()),
             ),
-            OfflineChange::Return(mode) => (None, runtime.can_return(mode, self.network.session_id(), now)
-                || (host && runtime.temporary == Some(mode) && status.peer.is_none())),
+            OfflineChange::Return(mode) => (None, if host {
+                mode == OfflineMode::Disconnected && runtime.can_host_return(&status, now)
+            } else {
+                runtime.can_return(mode, self.network.session_id(), now)
+            }),
         };
         let enable = target.is_some();
         #[cfg(debug_assertions)]
@@ -1661,7 +1795,7 @@ impl LanApp {
             runtime.last_tick = Some(runtime.clock_now());
             runtime.clock = PresenceClock::new();
             runtime.incomplete = false;
-            runtime.peer_sound = false;
+            runtime.sound_session = None;
         }
         runtime.temporary = target;
         runtime.tray_source = Uuid::new_v4();
@@ -1745,9 +1879,10 @@ impl LanApp {
         tray_context: Option<&TrayActionContext>,
     ) -> Result<EmergencyExitReceipt, String> {
         let _presentation = self.presentation.lock().unwrap();
-        let session = self.network.session_id();
+        let status = self.network.status();
         let mut runtime = self.runtime.lock().unwrap();
-        let mut to_peer = None;
+        let mut command = None;
+        let mut recipients = Vec::new();
         let peer_unconfirmed = break_id.is_some() && runtime.role != "standalone";
         if let Some(context) = tray_context {
             let st = state(app);
@@ -1791,21 +1926,21 @@ impl LanApp {
             }
             // The UI stays usable when offline. An unconfirmed/stale local break
             // can be dismissed, but it cannot request any remote side effect.
-            if break_id == actual
-                && session.is_some_and(|session| runtime.can_notify_break_peer(session, tray_context))
-                && !runtime.host_gap(&self.network.status(), Instant::now())
-            {
-                to_peer = session.zip(current);
+            if break_id == actual && !runtime.host_gap(&status, Instant::now()) {
+                command = current;
+                recipients.extend(status.members.iter().filter_map(|member| member.session)
+                    .filter(|&id| runtime.can_notify_break_peer(id, tray_context)));
             }
         }
         drop(runtime);
         // Queue the authenticated peer's request before locking this OS session.
         // No network round trip is needed for either local escape or local lock.
-        let delivery = if let Some((session, command)) = to_peer {
-            self.network.send_break_screen(session, command)
-        } else {
-            Ok(())
-        };
+        let mut delivery = Ok(());
+        if let Some(command) = command {
+            for session in recipients {
+                delivery = delivery.and(self.network.send_break_screen(session, command.clone()));
+            }
+        }
         Self::apply_screen_control(app, action);
         if tray_context.is_some() && action == lan::BreakScreenAction::CloseOverlay {
             // Local closure is complete even when the peer transport failed.
@@ -1833,11 +1968,26 @@ impl LanApp {
         command: lan::BreakScreenControl,
     ) {
         let _presentation = self.presentation.lock().unwrap();
-        if received.elapsed() >= STALE || self.network.session_id() != Some(session) {
+        if received.elapsed() >= STALE || self.network.session_peer(session).is_none() {
             return;
         }
         let mut runtime = self.runtime.lock().unwrap();
-        if !runtime.accepts_screen_control(&command) || runtime.host_gap(&self.network.status(), Instant::now()) {
+        if runtime.role == "host" {
+            let status = self.network.status();
+            if !runtime.matches_screen_control(&command)
+                || runtime.fresh_client(Some(session), Instant::now(), MISSED_DEVICE_STATUS).is_none()
+            {
+                return;
+            }
+            for target in status.members.iter().filter_map(|member| member.session) {
+                if target != session && runtime.fresh_client(Some(target), Instant::now(), MISSED_DEVICE_STATUS).is_some() {
+                    let _ = self.network.send_break_screen(target, command.clone());
+                }
+            }
+        }
+        if !runtime.accepts_screen_control(&command)
+            || (runtime.active_client() && !runtime.can_notify_break_peer(session, None))
+        {
             return;
         }
         match command.action {
@@ -1990,7 +2140,10 @@ impl LanApp {
             let reply = self.handle_action(app, runtime, request, None);
             reply.error.map_or(Ok(reply.tray_receipt), Err)
         } else {
-            self.send_request(runtime, "ACTION_REQUEST", &request.request_id, &request, wait, tray_session)
+            let Some(session) = tray_session.or_else(|| runtime.received.map(|receipt| receipt.session)) else {
+                return Some(Err("The host is unavailable".into()));
+            };
+            self.send_request(runtime, "ACTION_REQUEST", &request.request_id, &request, wait, session)
         };
         Some(result.and_then(|receipt| {
             let Some(original) = tray_context else { return Ok(None) };
@@ -2018,37 +2171,27 @@ impl LanApp {
         id: &str,
         request: &impl Serialize,
         wait: bool,
-        session: Option<Uuid>,
+        session: Uuid,
     ) -> Result<Option<TrayActionReceipt>, String> {
-        let receiver = if wait {
+        let payload = serde_json::to_value(request).map_err(|error| error.to_string())?;
+        let receiver = wait.then(|| {
             let (sender, receiver) = mpsc::sync_channel(1);
-            runtime.pending.insert(id.into(), sender);
-            Some(receiver)
-        } else {
-            None
-        };
-        let sent = if let Some(session) = session {
-            // Keep the action in its original authority until it is queued on
-            // the same authenticated connection that supplied the tray state.
-            let sent = serde_json::to_value(request).map_err(|e| e.to_string())
-                .and_then(|p| self.network.send_for_session(session, kind, p));
-            drop(runtime);
-            sent
-        } else {
-            drop(runtime);
-            serde_json::to_value(request).map_err(|e| e.to_string())
-                .and_then(|p| self.network.send(kind, p))
-        };
+            runtime.pending.insert(id.into(), PendingReply { session, sender });
+            receiver
+        });
+        // An action or settings batch belongs to the same authenticated connection
+        // as its source state. A replacement session will negotiate and retry separately.
+        let sent = self.network.send_for_session(session, kind, payload);
+        drop(runtime);
         let result = sent.and_then(|_| {
             let Some(receiver) = receiver else { return Ok(None) };
             let reply = receiver.recv_timeout(Duration::from_secs(3)).map_err(|error| {
-                if session.is_some() && error == mpsc::RecvTimeoutError::Disconnected {
-                    "State updated".to_string()
-                } else {
-                    "Host confirmation timed out".to_string()
+                match error {
+                    mpsc::RecvTimeoutError::Disconnected => "State updated".to_string(),
+                    mpsc::RecvTimeoutError::Timeout => "Host confirmation timed out".to_string(),
                 }
             })?;
-            if session.is_some() && self.network.session_id() != session {
+            if self.network.session_id() != Some(session) {
                 return Err("State updated".into());
             }
             reply.error.map_or(Ok(reply.tray_receipt), Err)
@@ -2069,23 +2212,28 @@ impl LanApp {
             error,
             tray_receipt: None,
         };
+        let status = self.network.status();
         if runtime.role != "host" || runtime.temporary.is_some()
-            || runtime.host_gap(&self.network.status(), Instant::now())
-            || peer.is_some_and(|r| Some(r.session) != self.network.session_id() || r.at.elapsed() >= STALE)
+            || runtime.host_gap(&status, Instant::now())
         {
             return result(Some("The host is unavailable".into()));
         }
+        let device_id = match peer {
+            Some(receipt) if receipt.at.elapsed() < STALE => self.network.session_peer(receipt.session),
+            Some(_) => None,
+            None => Some(status.device_id),
+        };
+        let Some(device_id) = device_id else {
+            return result(Some("State updated".into()));
+        };
         let Some(mut group) = runtime.group.take() else {
             return result(Some("The host is unavailable".into()));
         };
-        if let Some(previous) = group
-            .actions
-            .iter()
-            .find(|r| r.request_id == request.request_id)
-            .cloned()
-        {
-            runtime.group = Some(group);
-            return previous;
+        if request.host_epoch == group.host_epoch {
+            if let Some(previous) = group.action_result(&device_id, &request.request_id) {
+                runtime.group = Some(group);
+                return previous;
+            }
         }
         let st = state(app);
         let mut core = st.core.lock().unwrap();
@@ -2107,7 +2255,7 @@ impl LanApp {
             super::timer_action_on(&mut core, &request.name, request.arg)
         };
         let mut reply = result(None);
-        let action = Some((&mut reply, request.tray_target.is_some()));
+        let action = Some((device_id.as_str(), &mut reply, request.tray_target.is_some()));
         let saved = self.advance(&mut runtime, &mut group, &mut core, &mut effects, action);
         if saved.is_err() {
             core.e = before.engine.clone();
@@ -2282,7 +2430,7 @@ impl LanApp {
         })())
     }
 
-    fn handle_config(&self, app: &AppHandle, update: ConfigUpdate) -> ActionResult {
+    fn handle_config(&self, app: &AppHandle, session: Uuid, update: ConfigUpdate) -> ActionResult {
         let result = |error| ActionResult {
             request_id: update.request_id.clone(),
             error,
@@ -2291,10 +2439,10 @@ impl LanApp {
         let applied = (|| {
             let mut runtime = self.runtime.lock().unwrap();
             let mut next = runtime.group.clone().ok_or("The host is unavailable")?;
-            let peer = self.network.status().peer.ok_or("No paired client")?;
+            let device_id = self.network.session_peer(session).ok_or("No paired client")?;
             if update.request_id.is_empty() || update.request_id.len() > 128
                 || update.group_id != next.group_id || update.host_epoch != next.host_epoch
-                || !update.changes.written_by(&peer.device_id)
+                || !update.changes.written_by(&device_id)
                 || serde_json::to_vec(&update.changes).map_or(true, |bytes| bytes.len() > 96 * 1024)
             {
                 return Err("Invalid shared settings request".into());
@@ -2305,6 +2453,14 @@ impl LanApp {
             let mut core = st.core.lock().unwrap();
             let asset_version = update.asset.as_ref().and_then(|asset| {
                 group.entries.winning_version(&update.changes, &asset.setting_key())
+            });
+            let uploaded = update.asset.as_ref().and_then(|edit| edit.content.as_ref()).and_then(|asset| {
+                let client = runtime.clients.get_mut(&session)?;
+                if client.upload.as_ref().is_some_and(|transfer| transfer.asset == *asset) {
+                    client.upload.take()
+                } else {
+                    None
+                }
             });
             let changed = group.entries.merge_versioned(&update.changes)?;
             if !changed {
@@ -2323,8 +2479,7 @@ impl LanApp {
                     }
                     let dir = asset.cache_dir(&self.asset_root(&next.group_id))?;
                     if !asset.matches_file(&dir)? {
-                        let upload = runtime.upload.take().filter(|transfer| transfer.asset == *asset)
-                            .ok_or("The shared setting asset was not uploaded")?;
+                        let upload = uploaded.ok_or("The shared setting asset was not uploaded")?;
                         upload.assembly.install(&dir)?;
                     }
                 }
@@ -2343,47 +2498,50 @@ impl LanApp {
             runtime.group = Some(next);
             Ok(true)
         })();
-        self.send_host_config();
         match applied {
-            Ok(changed) => {
-                if changed {
-                    self.publish(app, true);
-                    super::refresh_local_settings(app);
-                    let _ = app.emit("sync-config", ());
-                    let _ = app.emit("sync-assets", ());
-                }
+            Ok(true) => {
+                // Normal publication reaches all online members. During fallback,
+                // pump_config negotiates the new revision on each live session.
+                self.publish(app, true);
+                super::refresh_local_settings(app);
+                let _ = app.emit("sync-config", ());
+                let _ = app.emit("sync-assets", ());
                 result(None)
             }
-            Err(error) => {
-                #[cfg(debug_assertions)]
-                super::log_warn!("lan settings: host_merge applied=false reason={error}");
-                result(Some(error))
+            outcome => {
+                // A duplicate or a losing edit needs to reconcile only the sender.
+                let runtime = self.runtime.lock().unwrap();
+                if let Some(group) = &runtime.group {
+                    let _ = self.network.send_for_session(session, "CONFIG_UPDATE", json!(ConfigSnapshot::from(group)));
+                }
+                if let Err(_error) = &outcome {
+                    #[cfg(debug_assertions)]
+                    super::log_warn!("lan settings: host_merge applied=false reason={_error}");
+                }
+                result(outcome.err())
             }
-        }
-    }
-
-    fn send_host_config(&self) {
-        let runtime = self.runtime.lock().unwrap();
-        if let Some(group) = &runtime.group {
-            let _ = self.network.send("CONFIG_UPDATE", json!(ConfigSnapshot::from(group)));
         }
     }
 
     fn pump_config(&self, app: &AppHandle) {
         let mut runtime = self.runtime.lock().unwrap();
-        let Some(session) = self.network.session_id() else { return };
-        if runtime.config_session.session != Some(session) {
-            runtime.config_session = ConfigSession { session: Some(session), ..Default::default() };
-        }
         if let Some(authority) = &runtime.group {
             let revision = authority.config_revision;
-            if runtime.config_session.sent_revision != Some(revision)
-                && self.network.send("CONFIG_UPDATE", json!(ConfigSnapshot::from(authority))).is_ok()
-            {
-                runtime.config_session.sent_revision = Some(revision);
+            let sessions: Vec<_> = self.network.status().members.iter().filter_map(|m| m.session)
+                .filter(|id| runtime.clients.get(id).is_none_or(|client| client.sent_config != Some(revision)))
+                .collect();
+            if !sessions.is_empty() {
+                let snapshot = json!(ConfigSnapshot::from(authority));
+                for session in sessions {
+                    if self.network.send_for_session(session, "CONFIG_UPDATE", snapshot.clone()).is_ok() {
+                        runtime.clients.entry(session).or_default().sent_config = Some(revision);
+                    }
+                }
             }
             return;
         }
+        let Some(session) = self.network.session_id() else { return };
+        runtime.begin_config_session(session);
         if runtime.role != "client" || !runtime.config_session.received || runtime.config_session.sending
             || runtime.config_session.retry_at.is_some_and(|at| Instant::now() < at)
         {
@@ -2395,7 +2553,7 @@ impl LanApp {
         if group.pending.is_empty() {
             if runtime.missing_assets.is_empty() && runtime.download.is_none()
                 && runtime.config_session.ready_revision != Some(revision)
-                && self.network.send("CONFIG_READY", json!({"epoch": epoch, "revision": revision})).is_ok()
+                && self.network.send_for_session(session, "CONFIG_READY", json!({"epoch": epoch, "revision": revision})).is_ok()
             {
                 runtime.config_session.ready_revision = Some(revision);
                 #[cfg(debug_assertions)]
@@ -2438,7 +2596,7 @@ impl LanApp {
             let dir = asset.cache_dir(&self.asset_root(&update.group_id))?;
             for index in 0..asset.chunk_count() {
                 let chunk = asset.read_chunk(&dir, index)?;
-                let mut runtime = self.runtime.lock().unwrap();
+                let runtime = self.runtime.lock().unwrap();
                 if self.network.session_id() != Some(session) || runtime.config_epoch() != Some(update.host_epoch) {
                     return Err("LAN session changed".into());
                 }
@@ -2446,20 +2604,23 @@ impl LanApp {
                     group_id: update.group_id.clone(), host_epoch: update.host_epoch,
                     request_id: runtime.request_id(), chunk,
                 };
-                self.send_request(runtime, "ASSET_UPLOAD", &upload.request_id, &upload, true, None)?;
+                self.send_request(runtime, "ASSET_UPLOAD", &upload.request_id, &upload, true, session)?;
             }
         }
         let runtime = self.runtime.lock().unwrap();
         if self.network.session_id() != Some(session) || runtime.config_epoch() != Some(update.host_epoch) {
             return Err("LAN session changed".into());
         }
-        self.send_request(runtime, "CONFIG_UPDATE", &update.request_id, update, true, None).map(|_| ())
+        self.send_request(runtime, "CONFIG_UPDATE", &update.request_id, update, true, session).map(|_| ())
     }
 
     fn accept_config_snapshot(
         &self, app: &AppHandle, update: ConfigSnapshot, receipt: SnapshotReceipt,
     ) -> Result<(), String> {
         let mut runtime = self.runtime.lock().unwrap();
+        if self.network.session_id() != Some(receipt.session) {
+            return Err("State updated".into());
+        }
         if update.group_id != runtime.group_id || update.entries.is_empty()
             || update.assets.iter().any(|entry| entry.asset.cache_dir(&self.asset_root(&update.group_id)).is_err())
             || runtime.shared_config.as_ref().is_some_and(|cached| {
@@ -2468,6 +2629,7 @@ impl LanApp {
         {
             return Err("Invalid authoritative setting snapshot".into());
         }
+        runtime.begin_config_session(receipt.session);
         let mut config = runtime.local_config.clone();
         let group = config.group.as_mut().ok_or("Shared settings are unavailable")?;
         let pending_before = group.pending.len();
@@ -2495,7 +2657,6 @@ impl LanApp {
             runtime.local_config = config;
         }
         runtime.shared_config = Some(update);
-        runtime.config_session.session = Some(receipt.session);
         runtime.config_session.received = true;
         if changed {
             self.queue_assets(&mut runtime);
@@ -2518,11 +2679,10 @@ impl LanApp {
         let now = Instant::now();
         let status = self.network.status();
         if runtime.role == "host" {
-            if status.peer.is_some() {
+            if !status.members.is_empty() {
                 runtime.last_peer_status.get_or_insert(now);
             } else {
                 runtime.last_peer_status = None;
-                runtime.peer = None;
             }
         }
         let screen = runtime.participating.then(platform::sync_screen_state).flatten();
@@ -2546,8 +2706,8 @@ impl LanApp {
             return true;
         }
         if runtime.temporary == Some(OfflineMode::Disconnected)
-            && (runtime.can_return(OfflineMode::Disconnected, self.network.session_id(), now)
-                || (runtime.role == "host" && status.peer.is_none()))
+            && (runtime.can_host_return(&status, now)
+                || runtime.can_return(OfflineMode::Disconnected, self.network.session_id(), now))
         {
             // Finish on the ticker thread so a local tick cannot present an offline
             // effect after the restored authority has taken over.
@@ -2604,7 +2764,7 @@ impl LanApp {
                 super::log_info!("lan state: projection_started reason=peer_status_gap role=host elapsed_ms={age}");
             }
             runtime.incomplete = true;
-            runtime.peer_sound = false;
+            runtime.sound_session = None;
             drop(runtime);
             self.present(app, Vec::new());
             return true;
@@ -2617,11 +2777,11 @@ impl LanApp {
             return true;
         };
         let now = Instant::now();
-        let peer = runtime.live_peer(status.peer.is_some());
+        let peers: Vec<_> = runtime.member_activity(&status, now).collect();
         let local = runtime.activity;
-        let (sample, protect, incomplete, peer_sound) = runtime.clock.sample(now, local, peer);
+        runtime.sound_session = runtime.sound_recipient(peers.iter().copied());
+        let (sample, protect, incomplete) = runtime.clock.sample(now, local, peers.iter().map(|(_, activity)| *activity));
         runtime.incomplete = incomplete;
-        runtime.peer_sound = peer_sound;
         let st = state(app);
         let mut core = st.core.lock().unwrap();
         let lang = i18n::resolve(&core.settings.language);
@@ -2637,7 +2797,7 @@ impl LanApp {
         }
         let before = group.clone();
         if core.e.brk.is_some() && elapsed <= 3 {
-            core.e.group_break_presented |= can_overlay(local) || peer.is_some_and(can_overlay);
+            core.e.group_break_presented |= can_overlay(local) || peers.iter().any(|(_, activity)| can_overlay(*activity));
         }
         let sample = if elapsed <= 3 { sample } else { None };
         let end_utc = engine::now_epoch();
@@ -2688,7 +2848,7 @@ impl LanApp {
         group: &mut Authority,
         core: &mut Core,
         effects: &mut Vec<Effect>,
-        action: Option<(&mut ActionResult, bool)>,
+        action: Option<(&str, &mut ActionResult, bool)>,
     ) -> Result<(), String> {
         let next = |g: &mut Authority| {
             g.occurrence_seq += 1;
@@ -2715,8 +2875,8 @@ impl LanApp {
                     group.break_id = Some(id);
                     core.e.group_break_presented = can_overlay(runtime.activity)
                         || runtime
-                            .live_peer(self.network.status().peer.is_some())
-                            .is_some_and(can_overlay);
+                            .member_activity(&self.network.status(), Instant::now())
+                            .any(|(_, activity)| can_overlay(activity));
                     group.event("break_started", id);
                     changed = true;
                 }
@@ -2769,17 +2929,14 @@ impl LanApp {
             group.cycle_id += 1;
             changed = true;
         }
-        if let Some((reply, include_context)) = action {
+        if let Some((device_id, reply, include_context)) = action {
             reply.tray_receipt = include_context.then(|| TrayActionReceipt {
                 epoch: group.host_epoch,
                 cycle_id: group.cycle_id,
                 break_id: group.break_id,
                 target: (&core.snapshot()).into(),
             });
-            group.actions.push_back(reply.clone());
-            if group.actions.len() > 512 {
-                group.actions.pop_front();
-            }
+            group.remember_action(device_id, reply);
         }
         group.revision += 1;
         group.engine = core.e.clone();
@@ -2810,6 +2967,10 @@ impl LanApp {
     }
 
     fn publish(&self, app: &AppHandle, full: bool) {
+        self.publish_to(app, full, None);
+    }
+
+    fn publish_to(&self, app: &AppHandle, full: bool, recipient: Option<Uuid>) {
         let mut runtime = self.runtime.lock().unwrap();
         let Some(g) = &runtime.group else { return };
         let status = self.network.status();
@@ -2820,6 +2981,7 @@ impl LanApp {
         let core = st.core.lock().unwrap();
         let mut snapshot = core.snapshot();
         snapshot.break_id = g.break_id;
+        snapshot.sync = Some(runtime.sync_view(&status));
         if let Some(break_info) = &mut snapshot.brk {
             // A device's custom display text is local decoration.
             break_info.message.clear();
@@ -2834,7 +2996,7 @@ impl LanApp {
             cadence: Some(core.offline_cadence()),
             prebreak: g.prebreak_visible,
             cycle_id: g.cycle_id,
-            peer_sound: runtime.peer_sound,
+            peer_sound: false,
             incomplete: runtime.incomplete,
             occurrences: g.occurrences.clone(),
             sequence: g.events.back().map_or(0, |e| e.sequence),
@@ -2869,16 +3031,26 @@ impl LanApp {
             })
         });
         drop(core);
+        let send = |kind, body| match recipient {
+            Some(session) => self.network.send_for_session(session, kind, body),
+            None => self.network.send(kind, body),
+        };
         if let Some((config, stats)) = extra {
-            let _ = self.network.send("CONFIG_UPDATE", config);
-            let _ = self.network.send("STATS_SYNC", stats);
+            let _ = send("CONFIG_UPDATE", config);
+            let _ = send("STATS_SYNC", stats);
         }
         if let Some(frame) = events_frame {
-            if self.network.send("STATE_EVENT", frame).is_ok() {
+            if send("STATE_EVENT", frame).is_ok() && recipient.is_none() {
                 runtime.sent_event = update.sequence;
             }
         }
-        let _ = self.network.send("STATE_SNAPSHOT", json!(update));
+        let mut snapshot = json!(update);
+        for session in status.members.iter().filter_map(|member| member.session) {
+            if recipient.is_none_or(|recipient| recipient == session) {
+                snapshot["peer_sound"] = Value::Bool(runtime.sound_session == Some(session));
+                let _ = self.network.send_for_session(session, "STATE_SNAPSHOT", snapshot.clone());
+            }
+        }
     }
 
     fn queue_assets(&self, runtime: &mut Runtime) {
@@ -2903,7 +3075,8 @@ impl LanApp {
 
     fn request_asset(&self) {
         let mut runtime = self.runtime.lock().unwrap();
-        if runtime.role != "client" || !runtime.config_session.received || self.network.session_id().is_none() {
+        let Some(session) = runtime.config_session.session else { return };
+        if runtime.role != "client" || !runtime.config_session.received || self.network.session_id() != Some(session) {
             return;
         }
         if runtime.download.is_none() {
@@ -2924,13 +3097,16 @@ impl LanApp {
             asset: transfer.asset.clone(),
             index: transfer.next_index,
         };
-        if self.network.send("ASSET_REQUEST", json!(request)).is_ok() {
+        if self.network.send_for_session(session, "ASSET_REQUEST", json!(request)).is_ok() {
             transfer.requested_at = Some(Instant::now());
         }
     }
 
-    fn receive_asset(&self, app: &AppHandle, chunk: WireChunk) {
+    fn receive_asset(&self, app: &AppHandle, session: Uuid, chunk: WireChunk) {
         let mut runtime = self.runtime.lock().unwrap();
+        if runtime.config_session.session != Some(session) || self.network.session_id() != Some(session) {
+            return;
+        }
         let Some(transfer) = &mut runtime.download else {
             return;
         };
@@ -2961,21 +3137,22 @@ impl LanApp {
         }
     }
 
-    fn accept_asset_upload(&self, upload: AssetUpload) -> ActionResult {
+    fn accept_asset_upload(&self, session: Uuid, upload: AssetUpload) -> ActionResult {
         let mut runtime = self.runtime.lock().unwrap();
         let result = (|| {
-            if runtime.group_id != upload.group_id
+            if self.network.session_peer(session).is_none()
+                || runtime.group_id != upload.group_id
                 || runtime.config_epoch() != Some(upload.host_epoch)
                 || upload.request_id.is_empty()
                 || upload.request_id.len() > 128
             {
                 return Err("Invalid settings asset upload".into());
             }
+            let client = runtime.clients.entry(session).or_default();
             if upload.chunk.index == 0 {
-                runtime.upload = Some(IncomingAsset::new(upload.chunk.asset.clone())?);
+                client.upload = Some(IncomingAsset::new(upload.chunk.asset.clone())?);
             }
-            let transfer = runtime
-                .upload
+            let transfer = client.upload
                 .as_mut()
                 .ok_or("Settings asset upload did not start")?;
             if transfer.asset != upload.chunk.asset || transfer.next_index != upload.chunk.index {
@@ -2992,7 +3169,7 @@ impl LanApp {
     }
 
     fn receive(&self, app: &AppHandle, kind: &str, payload: Value, receipt: SnapshotReceipt) {
-        if self.network.session_id() != Some(receipt.session) || receipt.at.elapsed() >= STALE {
+        if self.network.session_peer(receipt.session).is_none() || receipt.at.elapsed() >= STALE {
             return;
         }
         let active_role = self.runtime.lock().unwrap().role.clone();
@@ -3000,12 +3177,12 @@ impl LanApp {
             ("host", "DEVICE_STATUS") => {
                 if let Ok(status) = serde_json::from_value(payload) {
                     let mut runtime = self.runtime.lock().unwrap();
-                    if Some(receipt.session) == self.network.session_id()
-                        && receipt.at.elapsed() < STALE
-                        && runtime.last_peer_status.is_none_or(|last| receipt.at >= last)
-                    {
-                        runtime.last_peer_status = Some(receipt.at);
-                        runtime.peer = Some((receipt, status));
+                    if self.network.session_peer(receipt.session).is_some() {
+                        let client = runtime.clients.entry(receipt.session).or_default();
+                        if client.activity.is_none_or(|(last, _)| receipt.at >= last) {
+                            client.activity = Some((receipt.at, status));
+                            runtime.last_peer_status = Some(runtime.last_peer_status.map_or(receipt.at, |last| last.max(receipt.at)));
+                        }
                     }
                 }
             }
@@ -3018,14 +3195,14 @@ impl LanApp {
             }
             ("host", "CONFIG_UPDATE") => {
                 if let Ok(request) = serde_json::from_value(payload) {
-                    let result = self.handle_config(app, request);
-                    let _ = self.network.send("ACTION_RESULT", json!(result));
+                    let result = self.handle_config(app, receipt.session, request);
+                    let _ = self.network.send_for_session(receipt.session, "ACTION_RESULT", json!(result));
                 }
             }
             ("host", "ASSET_UPLOAD") => {
                 if let Ok(upload) = serde_json::from_value(payload) {
-                    let result = self.accept_asset_upload(upload);
-                    let _ = self.network.send("ACTION_RESULT", json!(result));
+                    let result = self.accept_asset_upload(receipt.session, upload);
+                    let _ = self.network.send_for_session(receipt.session, "ACTION_RESULT", json!(result));
                 }
             }
             ("host", "ASSET_REQUEST") => {
@@ -3043,27 +3220,22 @@ impl LanApp {
                             .cache_dir(&root)
                             .and_then(|dir| request.asset.read_chunk(&dir, request.index))
                         {
-                            let _ = self.network.send("ASSET_CHUNK", json!(chunk));
+                            let _ = self.network.send_for_session(receipt.session, "ASSET_CHUNK", json!(chunk));
                         }
                     }
                 }
             }
             ("client", "ASSET_CHUNK") => {
                 if let Ok(chunk) = serde_json::from_value(payload) {
-                    self.receive_asset(app, chunk);
+                    self.receive_asset(app, receipt.session, chunk);
                 }
             }
-            ("host", "RESYNC_REQUEST") => self.publish(app, true),
+            ("host", "RESYNC_REQUEST") => self.publish_to(app, true, Some(receipt.session)),
             ("client", "ACTION_RESULT") => {
                 if let Ok(result) = serde_json::from_value::<ActionResult>(payload) {
-                    if let Some(sender) = self
-                        .runtime
-                        .lock()
-                        .unwrap()
-                        .pending
-                        .remove(&result.request_id)
-                    {
-                        let _ = sender.send(result);
+                    let mut runtime = self.runtime.lock().unwrap();
+                    if let Some(reply) = runtime.take_reply(&result.request_id, receipt.session) {
+                        let _ = reply.sender.send(result);
                     }
                 }
             }
@@ -3083,7 +3255,7 @@ impl LanApp {
                     if payload.get("epoch").and_then(Value::as_u64) == Some(group.host_epoch)
                         && revision == Some(group.config_revision)
                     {
-                        runtime.config_session.ready_revision = revision;
+                        runtime.clients.entry(receipt.session).or_default().ready_config = revision;
                         #[cfg(debug_assertions)]
                         super::log_info!("lan settings: peer_reconciled role=host config_revision={}", revision.unwrap());
                     }
@@ -3275,7 +3447,7 @@ impl LanApp {
                         let can_play = if is_client {
                             runtime.replica.as_ref().is_some_and(|u| u.peer_sound)
                         } else {
-                            !runtime.peer_sound
+                            runtime.sound_session.is_none()
                         };
                         if !can_play {
                             reminder.sound = "none".into();
@@ -3320,25 +3492,27 @@ impl LanApp {
             }
             for event in sync.network.drain() {
                 match event {
-                    lan::LanEvent::Connected => {
+                    lan::LanEvent::Connected { session } => {
                         if sync.network.status().role == "client" {
                             let runtime = sync.runtime.lock().unwrap();
                             let activity = runtime.peer_device_status();
-                            let _ = sync.network.send("DEVICE_STATUS", json!(activity));
+                            let _ = sync.network.send_for_session(session, "DEVICE_STATUS", json!(activity));
+                        } else {
+                            sync.publish_to(&app, true, Some(session));
                         }
-                        sync.publish(&app, true);
                         let _ = app.emit("sync-status", ());
                     }
-                    lan::LanEvent::Disconnected => {
+                    lan::LanEvent::Disconnected { session } => {
                         let mut runtime = sync.runtime.lock().unwrap();
-                        runtime.peer = None;
-                        #[cfg(debug_assertions)]
-                        runtime.observe_gap("transport_disconnected", Instant::now());
-                        runtime.received = None;
-                        runtime.config_session = ConfigSession::default();
-                        runtime.pending.clear();
-                        runtime.upload = None;
-                        runtime.download = None;
+                        if runtime.role == "host" {
+                            if let Some(id) = session {
+                                runtime.clients.remove(&id);
+                            }
+                            drop(runtime);
+                            let _ = app.emit("sync-status", ());
+                            continue;
+                        }
+                        runtime.disconnect_client_session(session);
                         let active = runtime.active_client();
                         drop(runtime);
                         if active {
@@ -3471,12 +3645,7 @@ fn decorate(runtime: &Runtime, snapshot: &mut Snapshot, network: &lan::LanStatus
         return;
     }
     let connection = runtime.connection(network);
-    let connected = connection == "connected";
-    snapshot.sync = Some(SyncView {
-        connection: connection.into(),
-        incomplete: runtime.incomplete,
-        devices: if connected { 2 } else { 1 },
-    });
+    snapshot.sync = Some(runtime.sync_view(network));
     if let Some(g) = runtime.group.as_ref().filter(|_| runtime.temporary.is_none()) {
         snapshot.break_id = g.break_id;
         let now = Instant::now();
@@ -3490,7 +3659,7 @@ fn decorate(runtime: &Runtime, snapshot: &mut Snapshot, network: &lan::LanStatus
         let elapsed = runtime.projection_age(Instant::now()).as_secs();
         project_countdown(snapshot, elapsed, update.server_time_ms, language);
     }
-    if runtime.active_client() && !connected
+    if runtime.active_client() && connection != "connected"
         && (runtime.replica.is_none() || runtime.snapshot_age(Instant::now()) >= STALE) {
         snapshot.label = if i18n::resolve(language) == "zh" {
             "未同步".into()
@@ -3837,26 +4006,59 @@ mod tests {
     }
 
     #[test]
-    fn paired_host_uses_the_same_boundary_and_waits_for_peer_and_config() {
+    fn a_replacement_connection_starts_its_own_settings_exchange_and_acknowledgements() {
         let mut runtime = Runtime::new();
-        runtime.role = "host".into();
-        runtime.group = Some(new_authority("test".into(), &Settings::default()));
-        let now = Instant::now();
-        assert!(!runtime.should_fall_back(now + STALE));
-        runtime.last_peer_status = Some(now);
-        assert!(!runtime.should_fall_back(now + STALE - Duration::from_millis(1)));
-        assert!(runtime.should_fall_back(now + STALE));
-        runtime.temporary = Some(OfflineMode::Disconnected);
-        let session = Uuid::new_v4();
-        let reconnected = SnapshotReceipt { session, at: now + STALE };
-        runtime.config_session.session = Some(session);
-        runtime.config_session.ready_revision = runtime.config_revision();
-        assert!(!runtime.can_return(OfflineMode::Disconnected, Some(session), reconnected.at));
-        runtime.peer = Some((reconnected, DeviceStatus::default()));
-        let other = Some(Uuid::new_v4());
-        assert!(!runtime.can_return(OfflineMode::Disconnected, other, reconnected.at));
-        assert!(runtime.can_return(OfflineMode::Disconnected, Some(session), reconnected.at));
-        assert!(!runtime.can_return(OfflineMode::Disconnected, Some(session), reconnected.at + STALE));
+        let first = Uuid::new_v4();
+        let replacement = Uuid::new_v4();
+        runtime.begin_config_session(first);
+        runtime.config_session.received = true;
+        runtime.config_session.ready_revision = Some(8);
+        runtime.config_session.sending = true;
+        runtime.config_session.retry_at = Some(Instant::now() + STALE);
+        let (old, old_reply) = mpsc::sync_channel(1);
+        let (new, new_reply) = mpsc::sync_channel(1);
+        runtime.pending.insert("old".into(), PendingReply { session: first, sender: old });
+        runtime.pending.insert("new".into(), PendingReply { session: replacement, sender: new });
+
+        runtime.begin_config_session(replacement);
+        assert!(!runtime.config_session.received);
+        assert!(runtime.config_session.ready_revision.is_none());
+        assert!(!runtime.config_session.sending);
+        assert!(runtime.config_session.retry_at.is_none());
+        assert!(runtime.take_reply("new", first).is_none());
+
+        runtime.config_session.received = true;
+        runtime.disconnect_client_session(Some(first));
+        assert!(matches!(old_reply.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+        assert_eq!(runtime.config_session.session, Some(replacement));
+        assert!(runtime.config_session.received);
+        let reply = runtime.take_reply("new", replacement).unwrap();
+        let result = ActionResult { request_id: "new".into(), error: None, tray_receipt: None };
+        reply.sender.send(result).unwrap_or_else(|_| panic!("replacement request lost its receiver"));
+        assert_eq!(new_reply.try_recv().unwrap().request_id, "new");
+    }
+
+    #[test]
+    fn saved_card_retries_are_scoped_to_the_originating_device() {
+        let mut group = new_authority("test".into(), &Settings::default());
+        let legacy = json!({"request_id": "legacy", "error": null});
+        let legacy = serde_json::from_value(legacy).unwrap();
+        group.actions.push_back(legacy);
+        let reply = |cycle_id| ActionResult {
+            request_id: "same-id".into(),
+            error: None,
+            tray_receipt: Some(TrayActionReceipt {
+                epoch: 1, cycle_id, break_id: None,
+                target: TrayActionTarget { phase: "working".into(), next_kind: None },
+            }),
+        };
+        group.remember_action("mac-client", &reply(4));
+        assert!(group.action_result("windows-client", "same-id").is_none());
+        group.remember_action("windows-client", &reply(5));
+        let restored: Authority = serde_json::from_value(json!(group)).unwrap();
+        assert!(restored.action_result("mac-client", "legacy").is_none());
+        assert_eq!(restored.action_result("mac-client", "same-id").unwrap().tray_receipt.unwrap().cycle_id, 4);
+        assert_eq!(restored.action_result("windows-client", "same-id").unwrap().tray_receipt.unwrap().cycle_id, 5);
     }
 
     #[test]
@@ -3907,6 +4109,75 @@ mod tests {
         let mut rejoined = Settings::default();
         offline.entries.apply_to(&mut rejoined).unwrap();
         assert_eq!(rejoined.break_css, "theme.css");
+    }
+
+    #[test]
+    fn hosts_can_create_a_group_without_manual_network_fields() {
+        let request: Control = serde_json::from_value(json!({"op": "host"})).unwrap();
+        assert!(matches!(request, Control::Host { device_name: None, ip: None, port: None }));
+        let request: Control = serde_json::from_value(json!({
+            "op": "host", "device_name": "Study Mac", "ip": "192.168.1.10", "port": 17687,
+        })).unwrap();
+        assert!(matches!(request, Control::Host { device_name: Some(name), ip: Some(ip), port: Some(17687) }
+            if name == "Study Mac" && ip == "192.168.1.10"));
+    }
+
+    #[test]
+    fn a_missing_client_does_not_interrupt_the_group_and_recovery_uses_a_ready_session() {
+        let mut runtime = Runtime::new();
+        runtime.role = "host".into();
+        runtime.group = Some(new_authority("test".into(), &Settings::default()));
+        let now = Instant::now();
+        let offline = Uuid::new_v4();
+        let online = Uuid::new_v4();
+        let device = |id: Uuid, session: Option<Uuid>| lan::MemberStatus {
+            peer: lan::Peer { device_id: id.to_string(), name: "Test device".into() },
+            online: session.is_some(),
+            last_sync: None,
+            session,
+        };
+        let mut status = lan::Lan::new(std::env::temp_dir().join(Uuid::new_v4().to_string())).status();
+        status.role = "host".into();
+        status.members = vec![device(offline, None), device(online, Some(online))];
+        assert!(runtime.host_gap(&status, now));
+        let activity = DeviceStatus { presence: Presence::Active(1), protection: None };
+        runtime.clients.entry(online).or_default().activity = Some((now, activity));
+        runtime.last_peer_status = Some(now);
+        assert!(!runtime.host_gap(&status, now));
+        let peers: Vec<_> = runtime.member_activity(&status, now).map(|(_, activity)| activity).collect();
+        let (sample, protection, incomplete) = runtime.clock.sample(now, DeviceStatus::default(), peers.iter().copied());
+        assert_eq!(sample, Some(1));
+        assert!(protection.is_none());
+        assert!(incomplete);
+        let wire_view = json!(runtime.sync_view(&status));
+        let view: SyncView = serde_json::from_value(wire_view).unwrap();
+        assert_eq!((view.devices, view.total_devices), (2, 3));
+        assert!(view.members.iter().all(|member| member.session.is_none()));
+        assert!(!runtime.should_fall_back(now + STALE - Duration::from_millis(1)));
+        assert!(runtime.should_fall_back(now + STALE));
+
+        runtime.temporary = Some(OfflineMode::Disconnected);
+        let rejoined = now + STALE;
+        let revision = runtime.config_revision();
+        runtime.clients.get_mut(&online).unwrap().activity = Some((rejoined, activity));
+        runtime.clients.entry(offline).or_default().ready_config = revision;
+        assert!(!runtime.can_host_return(&status, rejoined));
+        runtime.clients.get_mut(&online).unwrap().ready_config = revision;
+        assert!(runtime.can_host_return(&status, rejoined));
+        assert!(!runtime.can_host_return(&status, rejoined + STALE));
+    }
+
+    #[test]
+    fn only_the_most_recent_active_device_gets_the_shared_sound() {
+        let mut runtime = Runtime::new();
+        let active = |idle| DeviceStatus { presence: Presence::Active(idle), protection: None };
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        runtime.activity = active(5);
+        let peers = [(Some(first), active(3)), (Some(second), active(1)), (None, DeviceStatus::default())];
+        assert_eq!(runtime.sound_recipient(peers.into_iter()), Some(second));
+        runtime.activity = active(1);
+        assert_eq!(runtime.sound_recipient(peers.into_iter()), None);
     }
 
     #[test]
@@ -4422,10 +4693,11 @@ mod tests {
         assert!(!next.matches_break(&old));
 
         runtime.role = "host".into();
-        runtime.peer = Some((first, DeviceStatus::default()));
+        runtime.clients.entry(first.session).or_default().activity = Some((first.at, DeviceStatus::default()));
         assert!(runtime.can_notify_break_peer(first.session, None));
         assert!(!runtime.can_notify_break_peer(replacement.session, None));
-        runtime.peer = Some((replacement, DeviceStatus::default()));
+        runtime.clients.remove(&first.session);
+        runtime.clients.entry(replacement.session).or_default().activity = Some((replacement.at, DeviceStatus::default()));
         assert!(!runtime.can_notify_break_peer(first.session, None));
         assert!(runtime.can_notify_break_peer(replacement.session, None));
     }

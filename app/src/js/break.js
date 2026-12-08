@@ -215,10 +215,10 @@ function render(s) {
   // A delayed click in this window must never act on a subsequent break.
   if (breakId && s.break_id && breakId !== s.break_id) return;
   breakId ??= s.break_id;
-  const bothMacs = breakId != null && s.sync?.connection === "connected" && s.sync.devices === 2;
-  $("end").querySelector(".lbl").textContent = t(bothMacs ? "End break on both Macs" : "End break");
-  $("lock").querySelector(".lbl").textContent = t(bothMacs ? "Lock both Macs" : "Lock screen");
-  $("exitLocal").querySelector(".lbl").textContent = t(bothMacs ? "Dismiss overlays on both Macs" : "Dismiss on this Mac only");
+  const sharedBreak = breakId != null && s.sync?.connection === "connected" && s.sync.devices > 1;
+  $("end").querySelector(".lbl").textContent = t(sharedBreak ? "End break on online devices" : "End break");
+  $("lock").querySelector(".lbl").textContent = t(sharedBreak ? "Lock online devices" : "Lock screen");
+  $("exitLocal").querySelector(".lbl").textContent = t(sharedBreak ? "Dismiss overlays on online devices" : "Dismiss on this device only");
   $("exitLocal").hidden = breakId == null;
   setTime(b.total_secs - b.elapsed_secs);
   $("bar").style.transform = `scaleX(${Math.min(1, (b.elapsed_secs + 1) / b.total_secs)})`;
@@ -251,15 +251,15 @@ function render(s) {
   }
   if (settings.break_style === "gentle") {
     if (breakId != null) {
-      hint.textContent = t(bothMacs ? "Dismiss overlays on both Macs from the tray." : "Dismiss this overlay from the tray on this Mac.");
+      hint.textContent = t(sharedBreak ? "Dismiss overlays on online devices from the tray." : "Dismiss this overlay from the tray on this device.");
       return;
     }
     const acc = settings.shortcuts?.skip_break;
     if (acc) hint.innerHTML = t("Skip from the tray or press {keys}", { keys: `<kbd>${prettyAccel(acc)}</kbd>` });
     else hint.textContent = t("Skip from the tray menu");
-  } else if (s.can_end) hint.innerHTML = t(bothMacs ? "Press <kbd>Esc</kbd> to end the break on both Macs" : "Press <kbd>Esc</kbd> to end the break");
-  else if (firm) hint.innerHTML = t(bothMacs ? "Hold <kbd>Esc</kbd> to skip on both Macs" : "Hold <kbd>Esc</kbd> to skip");
-  else if (s.can_skip) hint.innerHTML = t(bothMacs ? "Press <kbd>Esc</kbd> twice to skip on both Macs" : "Press <kbd>Esc</kbd> twice to skip");
+  } else if (s.can_end) hint.innerHTML = t(sharedBreak ? "Press <kbd>Esc</kbd> to end the break on online devices" : "Press <kbd>Esc</kbd> to end the break");
+  else if (firm) hint.innerHTML = t(sharedBreak ? "Hold <kbd>Esc</kbd> to skip on online devices" : "Hold <kbd>Esc</kbd> to skip");
+  else if (s.can_skip) hint.innerHTML = t(sharedBreak ? "Press <kbd>Esc</kbd> twice to skip on online devices" : "Press <kbd>Esc</kbd> twice to skip");
   else if (s.skip_difficulty === "hardcore") hint.textContent = t("Hardcore mode. No skipping — you've got this.");
   else hint.textContent = "";
 }

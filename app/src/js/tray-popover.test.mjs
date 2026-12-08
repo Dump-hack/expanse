@@ -165,7 +165,7 @@ test("a replacement session discards the old receipt and closes a stale pause pi
   assert.equal(tray.node(".tray-current-scope").textContent, "Offline · Local timer");
 });
 
-test("timeouts refresh the timer without retrying", async () => {
+test("timeouts refresh without retry and emergency dismissal does not claim a group acknowledgment", async () => {
   const tray = openTray(state());
   tray.node('[data-current-action="skip"]').click();
   tray.calls[0].reject("Host confirmation timed out");
@@ -174,6 +174,15 @@ test("timeouts refresh the timer without retrying", async () => {
   assert.equal(tray.count.refreshes, 1);
   assert.deepEqual(tray.close, []);
   assert.equal(tray.notice(), "Confirmation pending. Refreshing the timer…");
+
+  tray.emit(state({ phase: "break" }));
+  const emergency = tray.node(".tray-current-emergency");
+  assert.equal(emergency.querySelector("[data-action-label]").textContent, "Dismiss overlays on online devices");
+  emergency.click();
+  await afterRequests();
+  assert.equal(tray.calls[1].breakId, 8);
+  assert.equal(tray.calls[1].context.session, "session-a");
+  assert.equal(tray.notice(), "Local overlay closed. Closure on other devices is unconfirmed.");
 });
 
 test("shared quick actions use the displayed target and only close after a matching take or skip receipt", async (t) => {

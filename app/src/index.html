@@ -126,62 +126,130 @@
 
     <section class="page" id="page-sync" data-title="Device sync">
       <p id="syncMessage" class="foot top" role="status" aria-live="polite"></p>
-      <div class="list">
+      <div class="list" id="syncSummary" hidden>
         <div class="row"><label>Connection</label><span id="syncConnection">—</span></div>
-        <div class="row" id="syncGroupIdRow" hidden><label>Group ID</label><code id="syncGroupId"></code></div>
-        <div class="row" id="syncLocalRow" hidden><label>This device</label><span id="syncLocal"></span></div>
-        <div class="row" id="syncMemberRow" hidden><label>Paired device</label><span id="syncPeer"></span></div>
-        <div class="row" id="syncLastRow" hidden><label>Last sync</label><span id="syncLast"></span></div>
-        <div class="row" id="syncCoverageRow" hidden><label>Data coverage</label><span id="syncCoverage"></span></div>
+        <div class="row" id="syncLocalRow" hidden><label>This device</label><span id="syncLocal" data-no-i18n></span></div>
         <div class="row" id="syncStateRow" hidden><label>Shared timer</label><span id="syncState">—</span></div>
         <div class="row" id="syncProtectionRow" hidden><label>Protection reason</label><span id="syncProtection"></span></div>
       </div>
       <p id="syncError" class="foot" role="alert" hidden></p>
       <p id="syncRepairHelp" class="foot" hidden></p>
       <div id="syncSetup" hidden>
-        <p id="syncSetupHint" class="foot top">Connect two computers on the same local network. Choose which computer will keep the shared timer.</p>
-        <div class="seg" id="syncMode"><button data-mode="host">Create a group</button><button data-mode="join">Connect to another computer</button></div>
-        <form id="syncPairForm">
-          <div class="list">
-            <div class="row" id="syncNameRow"><label for="syncName">This device's name</label><input id="syncName" type="text" required maxlength="48" autocomplete="off"></div>
-            <div class="row" id="syncInterfaceRow"><label for="syncInterface">Listen on interface</label><select id="syncInterface"></select></div>
-            <div class="row" id="syncAddressRow" hidden><label for="syncAddress">Host IP address</label><input id="syncAddress" type="text" autocomplete="off" spellcheck="false"></div>
-            <div class="row" id="syncPortRow"><label for="syncPort">Port</label><input id="syncPort" type="number" min="1" max="65535" required></div>
-            <div class="row col" id="syncKeyRow" hidden><label for="syncKey">Connection key</label><input id="syncKey" class="mono" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" dir="ltr"></div>
+        <p id="syncSetupHint" class="foot top">Connect computers on the same local network. One computer hosts the shared timer.</p>
+        <form id="syncPairForm" novalidate>
+          <div class="btn-row" id="syncMode">
+            <button id="syncCreate" class="btn primary" type="submit" data-mode="host">Create a shared group</button>
+            <button class="btn" type="button" data-mode="join">Join a shared group</button>
           </div>
-          <div class="btn-row"><button id="syncPair" class="btn primary" type="submit">Create group</button></div>
+          <div id="syncJoinFields" hidden>
+            <div class="list" id="syncInviteRow">
+              <div class="row col">
+                <label for="syncInvite">Group invitation<small id="syncInviteHint">Paste the invitation copied on the host.</small></label>
+                <textarea id="syncInvite" class="mono" rows="3" maxlength="256" aria-describedby="syncInviteHint" autocomplete="off" autocapitalize="none" spellcheck="false" dir="ltr"></textarea>
+              </div>
+            </div>
+            <details id="syncManualJoin" class="sync-details">
+              <summary>Enter IP address and key manually</summary>
+              <div class="list">
+                <div class="row" id="syncAddressRow"><label for="syncAddress">Host IP address</label><input id="syncAddress" type="text" autocomplete="off" spellcheck="false" dir="ltr"></div>
+                <div class="row col" id="syncKeyRow"><label for="syncKey">Connection key</label><input id="syncKey" class="mono" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" dir="ltr"></div>
+              </div>
+            </details>
+          </div>
+          <details id="syncHostOptions" class="sync-details">
+            <summary>Advanced options</summary>
+            <div class="list">
+              <div class="row" id="syncNameRow"><label for="syncName">This device's name (optional)</label><input id="syncName" type="text" maxlength="48" autocomplete="off"></div>
+              <div class="row" id="syncInterfaceRow"><label for="syncInterface">Listen on interface</label><select id="syncInterface"></select></div>
+              <div class="row" id="syncPortRow"><label for="syncPort">Port</label><input id="syncPort" type="number" min="1" max="65535" step="1"></div>
+            </div>
+          </details>
+          <div class="btn-row" id="syncJoinActions" hidden>
+            <button id="syncPair" class="btn primary" type="submit">Join a shared group</button>
+            <button id="syncBack" class="btn" type="button">Back</button>
+          </div>
         </form>
       </div>
       <div id="syncGroup" hidden>
-        <h3>Group connection</h3>
-        <div class="list">
-          <div class="row"><label>Host IP address</label><code id="syncEndpoint"></code><button class="btn" id="syncCopyAddress">Copy IP address</button></div>
-          <div class="row col" id="syncHostKeyRow" hidden>
-            <label>One-time connection key<small id="syncExpiry"></small></label>
-            <code id="syncHostKey" dir="ltr" data-no-i18n hidden></code>
-            <div class="btn-row">
-              <button class="btn" id="syncCopyKey" hidden>Copy connection key</button>
-              <button class="btn" id="syncNewKey">Generate connection key</button>
+        <div class="btn-row" id="syncJoinProgress" hidden>
+          <button class="btn" type="button" id="syncCancelJoin">Cancel joining</button>
+        </div>
+        <div id="syncHostKeyRow" hidden>
+          <div class="btn-row">
+            <button class="btn primary" id="syncCopyInvite" type="button" hidden>Copy invitation</button>
+            <button class="btn" id="syncNewKey" type="button">Create invitation</button>
+          </div>
+          <p id="syncInviteStatus" class="foot">Share one invitation with each device. Each invitation can be used once.</p>
+          <label for="syncShareText" id="syncShareLabel" class="foot" hidden>Group invitation</label>
+          <textarea readonly id="syncShareText" class="mono" rows="3" dir="ltr" hidden></textarea>
+          <details id="syncInviteDetails" class="sync-details">
+            <summary>Invitation details</summary>
+            <div class="list">
+              <div class="row"><label>Host IP address</label><code id="syncEndpoint"></code><button class="btn" id="syncCopyAddress" type="button">Copy IP address</button></div>
+              <div class="row col" id="syncManualKeyRow" hidden>
+                <label>One-time connection key<small id="syncExpiry"></small></label>
+                <code id="syncHostKey" dir="ltr" data-no-i18n hidden></code>
+                <div class="btn-row"><button class="btn" id="syncCopyKey" type="button" hidden>Copy connection key</button></div>
+              </div>
+            </div>
+          </details>
+        </div>
+        <div id="syncMembersSection" hidden>
+          <h3>Group devices</h3>
+          <div class="list" id="syncMembers" role="list"></div>
+        </div>
+        <p class="foot" id="syncGroupFull" hidden>This group is full. Revoke a device before inviting another.</p>
+        <div class="btn-row" id="syncRecovery" hidden>
+          <button class="btn" type="button" id="syncRetry">Retry connection</button>
+          <button class="btn" type="button" id="syncTemporary" hidden>Use temporary standalone mode</button>
+        </div>
+        <details id="syncAdvanced" class="sync-details">
+          <summary>Advanced options</summary>
+          <div class="list">
+            <div class="row"><label for="syncParticipating">Include this device in shared activity</label><input id="syncParticipating" type="checkbox" class="switch"></div>
+            <div class="row" id="syncGroupIdRow" hidden><label>Group ID</label><code id="syncGroupId"></code></div>
+            <div class="row" id="syncLastRow" hidden><label>Last sync</label><span id="syncLast"></span></div>
+            <div class="row" id="syncCoverageRow" hidden><label>Data coverage</label><span id="syncCoverage"></span></div>
+          </div>
+          <form id="syncReconnectForm" hidden>
+            <h3 id="syncNetworkHeading">Reconnect to host</h3>
+            <div class="list">
+              <div class="row" id="syncRetryAddressRow"><label for="syncRetryIp">Host IP address</label><input id="syncRetryIp" type="text" required autocomplete="off" spellcheck="false"></div>
+              <div class="row" id="syncRetryInterfaceRow" hidden><label for="syncRetryInterface">Listen on interface</label><select id="syncRetryInterface"></select></div>
+              <div class="row"><label for="syncRetryPort">Port</label><input id="syncRetryPort" type="number" min="1" max="65535" required></div>
+            </div>
+            <div class="btn-row"><button class="btn" type="submit" id="syncRetryAdvanced">Retry connection</button></div>
+          </form>
+          <div class="btn-row">
+            <button class="btn" id="syncDiagnostics" type="button">Copy diagnostics</button>
+            <button class="btn" id="syncRefresh" type="button">Refresh connection status</button>
+            <button class="btn danger" id="syncLeave" type="button">Leave group</button>
+          </div>
+        </details>
+      </div>
+      <section id="syncGuide" aria-labelledby="syncGuideHeading">
+        <h3 id="syncGuideHeading">How to use device sync</h3>
+        <div class="list pad sync-guide">
+          <p class="muted">Connect all computers to the same local network.</p>
+          <div class="sync-guide-columns">
+            <div>
+              <h4>Create a group</h4>
+              <ol>
+                <li>On the host, open Settings → Device sync and choose Create a shared group.</li>
+                <li>Choose Copy invitation and send it to the device you want to add.</li>
+                <li>Each invitation works once. Create a new invitation for each additional device.</li>
+              </ol>
+            </div>
+            <div>
+              <h4>Join a group</h4>
+              <ol>
+                <li>On the other computer, open Settings → Device sync and choose Join a shared group.</li>
+                <li>Paste the entire invitation and choose Join a shared group again.</li>
+              </ol>
             </div>
           </div>
-          <div class="row"><label for="syncParticipating">Include this device in shared activity</label><input id="syncParticipating" type="checkbox" class="switch"></div>
         </div>
-        <form id="syncReconnectForm" hidden>
-          <h3 id="syncNetworkHeading">Reconnect to host</h3>
-          <div class="list">
-            <div class="row" id="syncRetryAddressRow"><label for="syncRetryIp">Host IP address</label><input id="syncRetryIp" type="text" required autocomplete="off" spellcheck="false"></div>
-            <div class="row" id="syncRetryInterfaceRow" hidden><label for="syncRetryInterface">Listen on interface</label><select id="syncRetryInterface"></select></div>
-            <div class="row"><label for="syncRetryPort">Port</label><input id="syncRetryPort" type="number" min="1" max="65535" required></div>
-          </div>
-          <div class="btn-row"><button class="btn" type="submit" id="syncRetry">Retry connection</button><button class="btn" type="button" id="syncTemporary" hidden>Use temporary standalone mode</button></div>
-        </form>
-        <div class="btn-row">
-          <button class="btn" id="syncDiagnostics">Copy diagnostics</button>
-          <button class="btn danger" id="syncRevoke" hidden>Revoke device</button>
-          <button class="btn danger" id="syncLeave">Leave group</button>
-        </div>
-      </div>
-      <button class="btn" id="syncRefresh">Refresh connection status</button>
+      </section>
       <dialog id="syncConfirm">
         <form method="dialog">
           <p id="syncConfirmText"></p>
