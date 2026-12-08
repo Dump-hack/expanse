@@ -203,3 +203,7 @@ M04 在 macOS 的真实回环 WSS 上复测。1 台主机与 20 个独立客户�
 ### Windows 会话状态独立复验
 
 在仅包含 Windows 会话状态修复的候选代码上构建 macOS 15.7.3 Apple Silicon 和 Windows 11 ARM64 开发版。两端使用隔离资料，通过原生 Tauri IPC 配对和操作，经真实 WSS 连接报告完整活动覆盖。将 Mac 排除出共享活动后，两端仍报告完整覆盖。Windows 暂停后两端进入暂停，Mac 继续后两端恢复为空闲，符合 Windows 当时的输入状态。Windows 正常退出后，Mac 返回等待客户端。候选代码通过 266 项 Rust 测试，4 项默认跳过。
+
+### M08 自定义 CSS 双端独立复验
+
+在 macOS 15.7.3 Apple Silicon 和 Parallels Windows 11 ARM64 使用隔离开发版。两端分别保存同名但内容不同的 CSS，接收端 SHA-256 与保存端一致。用测试中继断开 Windows 后，在离线端连续保存旧版本，在 Mac 较晚保存新内容。Windows 自动回组后，两端采用 Mac 较晚保存的摘要。Windows 回组后保存又能成为新版本。第二次断线期间，Mac 较晚恢复默认样式后，两端回组均保持默认。10 项 CSS 相关 Rust 测试通过。

@@ -6,7 +6,7 @@ use crate::lan_state::{
     PresenceClock, Protection, SharedConfig, TrayActionReceipt, TrayActionTarget, Update, STALE,
 };
 use crate::setting_assets::{self, Assembly, AssetKey, AssetRef, WireChunk};
-use crate::setting_entries::{self, LocalSettingVersions, SettingEntries};
+use crate::setting_entries::{self, LocalSettingVersions, SettingEntries, CSS_SETTING_KEY};
 use crate::settings::{Backup, BackupSound, BACKUP_VERSION};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -815,7 +815,7 @@ impl AssetEdit {
     fn setting_key(&self) -> String {
         match &self.key {
             AssetKey::Background => "has_image".into(),
-            AssetKey::Css => "break_css".into(),
+            AssetKey::Css => CSS_SETTING_KEY.into(),
             AssetKey::Sound(id) => format!("custom_sounds#{id}"),
         }
     }
@@ -2153,7 +2153,11 @@ impl LanApp {
         } else {
             apply_local_setting_changes(&mut desired, base, &settings);
         }
-        let changes = setting_entries::changes(base, &settings);
+        let mut changes = setting_entries::changes(base, &settings);
+        if runtime.role != "standalone" {
+            // CSS changes in a group must travel with the stylesheet digest, via edit_asset.
+            changes.remove(CSS_SETTING_KEY);
+        }
         self.save_edit(app, &mut runtime, &mut core, desired, changes, None)?;
         let revision = runtime.config_revision();
         drop(core);
@@ -2300,9 +2304,7 @@ impl LanApp {
             let st = state(app);
             let mut core = st.core.lock().unwrap();
             let asset_version = update.asset.as_ref().and_then(|asset| {
-                let key = asset.setting_key();
-                let version = update.changes.version(&key)?;
-                group.entries.version(&key).is_none_or(|known| version > known).then_some(version)
+                group.entries.winning_version(&update.changes, &asset.setting_key())
             });
             let changed = group.entries.merge_versioned(&update.changes)?;
             if !changed {
@@ -3855,6 +3857,56 @@ mod tests {
         assert!(!runtime.can_return(OfflineMode::Disconnected, other, reconnected.at));
         assert!(runtime.can_return(OfflineMode::Disconnected, Some(session), reconnected.at));
         assert!(!runtime.can_return(OfflineMode::Disconnected, Some(session), reconnected.at + STALE));
+    }
+
+    #[test]
+    fn css_asset_follows_latest_save_even_for_identical_display_names() {
+        let settings = Settings { break_css: "theme.css".into(), ..Settings::default() };
+        let initial = SettingEntries::from_settings(&settings, 1, 100);
+        let update = |entries: &SettingEntries, millis, writer| {
+            entries.version_changes(BTreeMap::from([(CSS_SETTING_KEY.into(), json!("theme.css"))]), millis, writer).unwrap()
+        };
+        let asset = |css: &[u8]| AssetEdit {
+            key: AssetKey::Css,
+            content: Some(AssetRef::from_content(AssetKey::Css, css).unwrap()),
+        };
+        let old_file = asset(b".title { color: red; }");
+        let new_file = asset(b".title { color: blue; }");
+        assert_ne!(old_file.content.as_ref().unwrap().sha256, new_file.content.as_ref().unwrap().sha256);
+
+        let mut old = initial.clone();
+        for millis in [180, 190, 200] {
+            let saved = update(&old, millis, "offline-mac");
+            old.merge_versioned(&saved).unwrap();
+        }
+        let old_update = update(&old, 210, "offline-mac");
+        old.merge_versioned(&old_update).unwrap();
+        let mut authority = GroupSettings { entries: old.clone(), ..Default::default() };
+        authority.set_asset(&old_file, old.version(CSS_SETTING_KEY).unwrap());
+
+        let latest = update(&initial, 300, "windows");
+        let version = authority.entries.winning_version(&latest, CSS_SETTING_KEY).unwrap();
+        assert!(version.revision < old.version(CSS_SETTING_KEY).unwrap().revision);
+        assert!(authority.entries.merge_versioned(&latest).unwrap());
+        authority.set_asset(&new_file, version);
+        assert!(authority.entries.winning_version(&old_update, CSS_SETTING_KEY).is_none());
+        assert!(!authority.entries.merge_versioned(&old_update).unwrap());
+
+        let mut offline = GroupSettings {
+            entries: old, assets: Vec::new(), pending: old_update,
+            pending_assets: vec![old_file], ..Default::default()
+        };
+        let snapshot = ConfigSnapshot {
+            group_id: "test".into(), host_epoch: 1, revision: 5,
+            entries: authority.entries, assets: authority.assets,
+        };
+        offline.reconcile(&snapshot).unwrap();
+        assert!(offline.pending.is_empty());
+        assert!(offline.pending_assets.is_empty());
+        assert_eq!(&offline.assets[0].asset, new_file.content.as_ref().unwrap());
+        let mut rejoined = Settings::default();
+        offline.entries.apply_to(&mut rejoined).unwrap();
+        assert_eq!(rejoined.break_css, "theme.css");
     }
 
     #[test]

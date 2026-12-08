@@ -6,7 +6,10 @@ use crate::lan_state::{SharedConfig, MAX_ACTIVE_CUSTOM_REMINDERS, MAX_ACTIVE_PLA
 use crate::settings::{valid_sound_id, Settings};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
+
+pub(crate) const CSS_SETTING_KEY: &str = "break_css";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,6 +35,18 @@ impl Entry {
         (self.revision, self.modified_at_ms, &self.writer_device_id)
     }
 
+    fn compare(&self, current: &Self, key: &str) -> Ordering {
+        if key == CSS_SETTING_KEY {
+            // An older offline stylesheet must not win because it was edited
+            // more times before reconnecting. The existing order breaks ties.
+            let by_time = self.modified_at_ms.cmp(&current.modified_at_ms);
+            if by_time != Ordering::Equal {
+                return by_time;
+            }
+        }
+        self.order().cmp(&current.order())
+    }
+
     fn version(&self) -> SettingVersion {
         SettingVersion {
             revision: self.revision,
@@ -41,7 +56,7 @@ impl Entry {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingVersion {
     pub revision: u64,
     pub modified_at_ms: i64,
@@ -137,7 +152,7 @@ const SHARED_ROOTS: &[&str] = &[
     "background",
     "gradient",
     "has_image",
-    "break_css",
+    CSS_SETTING_KEY,
     "texture",
     "sound_enabled",
     "sound",
@@ -293,6 +308,12 @@ impl SettingEntries {
         self.entry(key).map(Entry::version)
     }
 
+    pub fn winning_version(&self, incoming: &Self, key: &str) -> Option<SettingVersion> {
+        let proposed = incoming.entry(key)?;
+        self.entry(key).is_none_or(|current| proposed.compare(current, key).is_gt())
+            .then(|| proposed.version())
+    }
+
     pub fn written_by(&self, writer: &str) -> bool {
         !writer.is_empty()
             && self.0.iter().all(|(key, entry)| {
@@ -311,8 +332,17 @@ impl SettingEntries {
         changes
             .into_iter()
             .map(|(key, value)| {
-                let previous = self.entry(&key).map_or(0, |entry| entry.revision);
-                let version = SettingVersion::next(previous, modified_at_ms, writer)?;
+                let previous = self.entry(&key);
+                let saved_at = match previous {
+                    Some(entry) if key == CSS_SETTING_KEY && modified_at_ms <= entry.modified_at_ms => {
+                        // This save follows the previous version already seen on
+                        // this device, even if its wall clock moved backwards.
+                        entry.modified_at_ms.checked_add(1).ok_or("CSS save timestamp exhausted")?
+                    }
+                    _ => modified_at_ms,
+                };
+                let revision = previous.map_or(0, |entry| entry.revision);
+                let version = SettingVersion::next(revision, saved_at, writer)?;
                 Ok((key, Entry::new(value, version)))
             })
             .collect::<Result<_, String>>()
@@ -349,13 +379,13 @@ impl SettingEntries {
         let mut winners = Vec::new();
         for (key, proposed) in &incoming.0 {
             if let Some(current) = self.0.get(key) {
-                match proposed.order().cmp(&current.order()) {
-                    std::cmp::Ordering::Less => continue,
-                    std::cmp::Ordering::Equal if proposed.value == current.value => continue,
-                    std::cmp::Ordering::Equal => {
+                match proposed.compare(current, key) {
+                    Ordering::Less => continue,
+                    Ordering::Equal if proposed.value == current.value => continue,
+                    Ordering::Equal => {
                         return Err("Conflicting values for one setting version".into())
                     }
-                    std::cmp::Ordering::Greater => {}
+                    Ordering::Greater => {}
                 }
             }
             winners.push((key.clone(), proposed.clone()));
@@ -385,7 +415,7 @@ impl SettingEntries {
         self.0.retain(|key, proposed| {
             known
                 .entry(key)
-                .is_none_or(|current| proposed.order() > current.order())
+                .is_none_or(|current| proposed.compare(current, key).is_gt())
         });
     }
 
@@ -976,5 +1006,123 @@ mod tests {
         local.theme = "dark".into();
         assert!(entries.apply_to(&mut local).is_err());
         assert_eq!(local.theme, "dark");
+    }
+
+    #[test]
+    fn css_uses_the_latest_save_time_but_other_settings_keep_revision_priority() {
+        let base = Settings::default();
+        let initial = SettingEntries::from_settings(&base, 1, 10);
+        let older_history = SettingEntries::from_settings(&base, 40, 90);
+        let second_history = SettingEntries::from_settings(&base, 12, 180);
+        let update = |known: &SettingEntries, filename, work_mins, time, writer| {
+            known
+                .version_changes(
+                    BTreeMap::from([
+                        ("break_css".into(), json!(filename)),
+                        ("work_mins".into(), json!(work_mins)),
+                    ]),
+                    time,
+                    writer,
+                )
+                .unwrap()
+        };
+        let old = update(&older_history, "old.css", 30, 100, "device-a");
+        let middle = update(&second_history, "middle.css", 40, 200, "device-b");
+        let latest = update(&initial, "latest.css", 50, 300, "device-c");
+
+        for order in [
+            [&old, &middle, &latest],
+            [&old, &latest, &middle],
+            [&middle, &old, &latest],
+            [&middle, &latest, &old],
+            [&latest, &old, &middle],
+            [&latest, &middle, &old],
+        ] {
+            let mut merged = initial.clone();
+            for incoming in order {
+                merged.merge_versioned(incoming).unwrap();
+            }
+            let mut settings = base.clone();
+            merged.apply_to(&mut settings).unwrap();
+            assert_eq!(settings.break_css, "latest.css");
+            assert_eq!(settings.work_mins, 30);
+            assert_eq!(merged.version("break_css"), latest.version("break_css"));
+            assert_eq!(merged.version("work_mins"), old.version("work_mins"));
+        }
+
+        // A reconnecting peer drops its stale stylesheet but may still have an
+        // independent settings edit with a higher revision than the host's.
+        let mut host = initial.clone();
+        host.merge_versioned(&latest).unwrap();
+        let mut pending = old.clone();
+        pending.retain_newer_than(&host);
+        assert!(pending.version("break_css").is_none());
+        assert_eq!(pending.version("work_mins"), old.version("work_mins"));
+
+        let mut host = initial.clone();
+        host.merge_versioned(&old).unwrap();
+        let mut pending = latest.clone();
+        pending.retain_newer_than(&host);
+        assert_eq!(pending.version("break_css"), latest.version("break_css"));
+        assert!(pending.version("work_mins").is_none());
+    }
+
+    #[test]
+    fn a_newer_css_clear_prevents_an_older_offline_stylesheet_from_returning() {
+        let mut base = Settings::default();
+        base.break_css = "original.css".into();
+        let initial = SettingEntries::from_settings(&base, 1, 10);
+        let offline = SettingEntries::from_settings(&base, 100, 100)
+            .version_changes(
+                BTreeMap::from([("break_css".into(), json!("offline.css"))]),
+                200,
+                "offline-device",
+            )
+            .unwrap();
+        let clear = initial
+            .version_changes(
+                BTreeMap::from([("break_css".into(), json!(""))]),
+                300,
+                "online-device",
+            )
+            .unwrap();
+        for order in [[&offline, &clear], [&clear, &offline]] {
+            let mut merged = initial.clone();
+            for incoming in order {
+                merged.merge_versioned(incoming).unwrap();
+            }
+            let mut settings = base.clone();
+            merged.apply_to(&mut settings).unwrap();
+            assert!(settings.break_css.is_empty());
+            assert_eq!(merged.version("break_css"), clear.version("break_css"));
+            let mut pending = offline.clone();
+            pending.retain_newer_than(&merged);
+            assert!(pending.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_causally_later_local_css_save_survives_a_clock_rollback() {
+        let mut base = Settings::default();
+        let mut known = SettingEntries::from_settings(&base, 1, 10);
+        let first = known
+            .version_changes(
+                BTreeMap::from([("break_css".into(), json!("first.css"))]),
+                300,
+                "device-a",
+            )
+            .unwrap();
+        known.merge_versioned(&first).unwrap();
+        let second = known
+            .version_changes(
+                BTreeMap::from([("break_css".into(), json!("second.css"))]),
+                200,
+                "device-a",
+            )
+            .unwrap();
+        assert!(known.merge_versioned(&second).unwrap());
+        assert!(!known.merge_versioned(&first).unwrap());
+        known.apply_to(&mut base).unwrap();
+        assert_eq!(base.break_css, "second.css");
     }
 }
