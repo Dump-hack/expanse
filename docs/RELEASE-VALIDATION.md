@@ -171,3 +171,9 @@ ARM64、x64 安装包的 PE 资源均包含 `icons/icon.ico` 的六个图标尺�
 - macOS 15.7.3 Apple Silicon 隔离开发版在「关于」页点击导出时显示系统保存窗口和默认文件名。复验取消后可重新导出，选择临时目录并点击「存储」后，确认备份写入该目录，文件格式标记为 `expanse_backup: 1`，保存了测试设置的 47 分钟工作间隔。
 - Parallels Windows 11 ARM64 原生隔离开发版在「关于」页导出后，核对桌面生成的 `.expanse.json`，格式标记和 47 分钟测试设置一致。Windows x64 开发版在同一虚拟机的 x64 仿真下启动并打开「关于」页。Windows x64 与 Linux 的保存窗口流程待验证。
 - JavaScript 42 项通过，覆盖保存成功前不提示、取消、写入错误及导入相邻功能。Rust 280 项通过，4 项既有忽略。
+
+### 2026-12-08 设置导出另存为后的四架构重建
+
+- 本轮构建输入与 `80abbea` 的 `app/` 和 `scripts/` 一致。相对 `89e044f` 的构建输入差异 SHA-256 为 `81024b04f22e86437da4c38fca5756b535be28dc6aeb77142fda53f7da8db072`。构建时 JavaScript 42 项、Rust 280 项通过，4 项既有 Rust 测试按配置跳过。
+- Apple Silicon 和 Intel 两份 DMG 均通过镜像完整性校验，挂载后核对 `com.expanse`、1.0.1 版本、主程序架构及 `Expanse_sign` 签名。Windows ARM64 和 x64 安装包均通过 NSIS 完整性校验，解包后核对安装器及主程序版本与主程序 PE 架构。两份 EXE 均未附加 Authenticode 签名。
+- 产物和通过复核的 `SHA256SUMS.txt` 位于 `dist/expanse-1.0.1-save-as/`。本轮使用隔离开发版验证交互，正式安装包完成结构、版本和签名状态检查。 [v1.0.1 变更日志](CHANGELOG-v1.0.1.md)

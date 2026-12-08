@@ -1,6 +1,6 @@
 # Expanse v1.0.1 变更日志
 
-本版新增 Windows 11 ARM64 和 x64 安装包，并将双机同步扩展为 Mac 与 Windows 混合共享组。2026 年 12 月 8 日重建的四份正式软件包包含本页所列的托盘、自动化和备份更新。
+本版新增 Windows 11 ARM64 和 x64 安装包，并将双机同步扩展为 Mac 与 Windows 混合共享组。2026 年 12 月 8 日重建的四份正式软件包包含托盘等高、自动化命名和设置备份另存为。
 
 ## 多设备局域网协同
 
@@ -21,6 +21,7 @@
 
 - **统一应用名称。** 新增 `expanse://` 链接及 `EXPANSE_EVENT`、`EXPANSE_BREAK_KIND`、`EXPANSE_BREAK_SECS` 钩子变量，并继续识别旧链接和旧变量。开发版日志改用 `expanse.log`，统计导出文件名使用 `expanse` 前缀。
 - **更新设置备份格式。** 导出的设置文件使用 `.expanse.json` 扩展名和 `expanse_backup` 标记。新版导入仅接受新标记，旧格式备份应在支持旧格式的构建中打开。设置、CSS、自定义声音和休息背景仍可随备份保存。
+- **导出设置时可选择保存位置和文件名。** 在「设置 → 关于」点击「导出设置」，系统保存窗口会预填 `.expanse.json` 文件名。点击保存后才写入备份，取消会关闭窗口。
 - **自定义休息界面 CSS 指南。** 应用内的链接指向 Expanse 的指南，里面列出可用选择器和示例。 [自定义 CSS 指南](Custom-Break-CSS.md)
 
 ## 安装与升级
@@ -43,14 +44,15 @@ macOS App 使用持久化自签名身份 `Expanse_sign`，未经过 Apple 公证
 ## SHA-256
 
 ```text
-b07caeb0404ddb675dfdb8c941e8f3c3e5de4c3d0fb95ea866323bb30eedb346  Expanse_1.0.1_arm64_release.dmg
-0926974eabdd539f3437407bab5a376c3a7757cdb0a9d319fd1c2a19ae0a450f  Expanse_1.0.1_x86_64_release.dmg
-c5523192399e91adcc4de7104cf9acfb1186b16136b8ee632fce7486494b39b6  Expanse_1.0.1_arm64-setup.exe
-c726c0cea6f1c2c0e36a77a20c513e0716985f21b17af33b55593599f396f318  Expanse_1.0.1_x64-setup.exe
+e52e9b6ae519f602b005fb34c3769692aeb6d1227f80c8f3b36b92fc535155ab  Expanse_1.0.1_arm64_release.dmg
+9bc5e66b7a60202bfb6651f23e519de43f5140a650602a9b05f877271861a631  Expanse_1.0.1_x86_64_release.dmg
+948bc649b5e1449ad95c56a0bbf2bb8af3a3246f1f44955f40397ce69cb5bfb5  Expanse_1.0.1_arm64-setup.exe
+64ef8b98df0c50c405d4498a3fd06a1fe5ce35f00a9cdce059248c71907ea2db  Expanse_1.0.1_x64-setup.exe
 ```
 
 ## 验证
 
-- 本次构建运行了 40 项 JavaScript 测试和 280 项 Rust 测试，均通过。Rust 另有 4 项按现有配置跳过。
-- 两份 DMG 均通过镜像完整性和挂载后的版本、Bundle ID、Mach-O 架构与签名检查。两个 EXE 均通过 NSIS 完整性检查，并解包核对安装器与主程序版本、主程序 PE 架构。 [发行验收记录](RELEASE-VALIDATION.md#2026-12-08-四架构正式包最终重建)
+- 本次构建运行了 42 项 JavaScript 测试和 280 项 Rust 测试，均通过。Rust 另有 4 项按现有配置跳过。
+- 两份 DMG 均通过镜像完整性和挂载后的版本、Bundle ID、Mach-O 架构与签名检查。两个 EXE 均通过 NSIS 完整性检查，并解包核对安装器与主程序版本、主程序 PE 架构。 [发行验收记录](RELEASE-VALIDATION.md#2026-12-08-设置导出另存为后的四架构重建)
+- macOS 和 Windows 11 ARM64 开发版均复验了设置备份保存到用户所选位置。 [设置导出验收](RELEASE-VALIDATION.md#2026-12-08-设置导出使用系统保存窗口)
 - 托盘等高在 macOS WebKit 和 Windows 11 ARM64 WebView2 上复验。此前共享组通过四端在线验收，21 台容量通过 WSS 回环测试。 [联机验收记录](Yonder_LAN_Sync_P0_验收记录.md#m02m03m07-四端原生补验)
