@@ -105,17 +105,30 @@ function openTray(initial) {
   const panel = card.querySelector("#tray-current");
   return {
     calls, close, count, node: (selector) => panel.querySelector(selector),
+    scope: () => card.querySelector("#tray-sync-status").textContent,
     notice: () => card.querySelector("#tray-feedback").children[0]?.textContent,
     emit(next) { latest = next; accept(next); },
   };
 }
+
+test("the shared timer status updates separately from the active tray panel", () => {
+  const local = { ...state(), sync: undefined };
+  const tray = openTray(local);
+  assert.equal(tray.scope(), "");
+  tray.emit(state({ connection: "listening", devices: 1, total: 1 }));
+  assert.equal(tray.scope(), "Waiting for a client");
+  tray.emit(state({ connection: "connected", devices: 21, total: 21 }));
+  assert.equal(tray.scope(), "Shared timer · 21/21 devices online");
+  tray.emit(local);
+  assert.equal(tray.scope(), "");
+});
 
 test("multidevice extensions await authority and serialize distinct rapid clicks", async () => {
   const tray = openTray(state());
   const one = tray.node('[data-add-minutes="1"]');
   const five = tray.node('[data-add-minutes="5"]');
   const take = tray.node('[data-current-action="take_break"]');
-  assert.equal(tray.node(".tray-current-scope").textContent, "Shared timer · 3/4 devices online");
+  assert.equal(tray.scope(), "Shared timer · 3/4 devices online");
   one.click();
   five.click();
   await afterRequests();
@@ -137,7 +150,7 @@ test("multidevice extensions await authority and serialize distinct rapid clicks
   await afterRequests();
   assert.equal(tray.notice(), "Delayed by 5 minutes");
   assert.equal(tray.node(".tray-current-ring-value").textContent, "960");
-  assert.equal(tray.node(".tray-current-scope").textContent, "Shared timer · 4/4 devices online");
+  assert.equal(tray.scope(), "Shared timer · 4/4 devices online");
 });
 
 test("a replacement session discards the old receipt and closes a stale pause picker", async () => {
@@ -159,10 +172,10 @@ test("a replacement session discards the old receipt and closes a stale pause pi
   assert.equal(pause.getAttribute("aria-expanded"), "false");
   tray.emit(state({ session: "session-b", connection: "reconnecting", canAct: false }));
   assert.equal(take.disabled, true);
-  assert.equal(tray.node(".tray-current-scope").textContent, "Shared timer reconnecting");
+  assert.equal(tray.scope(), "Shared timer reconnecting");
   tray.emit(state({ connection: "temporary_standalone", devices: 1 }));
   assert.equal(take.disabled, false);
-  assert.equal(tray.node(".tray-current-scope").textContent, "Offline · Local timer");
+  assert.equal(tray.scope(), "Offline · Local timer");
 });
 
 test("timeouts refresh without retry and emergency dismissal does not claim a group acknowledgment", async () => {

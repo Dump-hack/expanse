@@ -14,6 +14,7 @@ const currentPanel = card.querySelector("#tray-current");
 const statsPanel = card.querySelector("#tray-stats");
 const calendarButton = card.querySelector("#tray-calendar");
 const settingsButton = card.querySelector("#tray-settings");
+const syncStatus = card.querySelector("#tray-sync-status");
 const feedback = card.querySelector("#tray-feedback");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const reducedTransparency = matchMedia("(prefers-reduced-transparency: reduce)");
@@ -95,6 +96,16 @@ function renderHeader() {
   statsTab.textContent = t("Statistics");
   settingsButton.setAttribute("aria-label", t("Open tray menu"));
   settingsButton.title = t("Open tray menu");
+}
+
+function timerScope(sync) {
+  if (!sync) return "";
+  if (sync.connection === "temporary_standalone") return t("Offline · Local timer");
+  if (sync.connection === "listening") return t("Waiting for a client");
+  if (sync.connection !== "connected") return t("Shared timer reconnecting");
+  const online = sync.devices;
+  const total = sync.total_devices || online;
+  return t("Shared timer · {n}/{total} devices online", { n: online, total });
 }
 
 function refreshSettings() {
@@ -256,6 +267,9 @@ async function fit() {
 }
 
 function render() {
+  const scope = timerScope(snapshot?.sync);
+  if (syncStatus.textContent !== scope) syncStatus.textContent = scope;
+
   const within = [...requests].filter((request) => request.target === actionTarget);
   const pending = new Set(within.map((request) => request.name));
   const workMins = report?.work_mins ?? settings?.work_mins;

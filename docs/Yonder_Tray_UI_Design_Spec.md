@@ -6,6 +6,8 @@
 
 Expanse 的原生托盘弹窗采用带有「当前」「统计」双页的卡片。当前页以大号倒计时圆环为中心，下方设两排操作、内联暂停时长卡片和今日摘要。统计页包含每日评分、休息与屏幕统计，以及可切换月份的评分日历。
 
+当前、统计和月历共用页签下方的共享计时状态区。状态区始终预留两行文字所需高度，单机时留空。等待客户端、在线人数、重连和离线续计只更新该区域的文字。计算内容区的可用高度时扣除包含状态区的页眉，矮屏仍可滚动查看内容。
+
 macOS 和 Windows 上，鼠标左键单击托盘图标打开或收起卡片。右键单击同一个托盘图标仍打开原有的系统原生托盘菜单。 [原生托盘事件](../app/src-tauri/src/lib.rs#L1646)
 
 布局、CSS、SVG 和动画以 `design-expanse-tray-ui/` 为参考。深色沿用 Expanse 的现有配色，浅色按 §2.1 加入浅底深字及适配的图表配色。正式卡片的状态、按钮、计时与统计接入以生产代码为依据。开始休息、暂停、跳过和专注沿用正式功能，`+1 / +5 / +15` 按本规范新增正式的倒计时累加功能。 [原型样式](../design-expanse-tray-ui/src/index.css) · [现有托盘页面](../app/src/popover.html)
@@ -128,12 +130,12 @@ macOS 和 Windows 上，鼠标左键单击托盘图标打开或收起卡片。�
 
 | 控件 | 正式行为 | 状态与回执 |
 | --- | --- | --- |
-| 开始休息 | 复用 `action("take_break")`。无参数时，核心以当前设置的短休息秒数开启一次手动休息。 | 真实休息已开始时按现有托盘停用。预提醒的「现在开始」仍使用其原有的 `start_now`，它启动已排定的休息。 [现有托盘](../app/src/popover.html#L158) · [手动休息与排定休息](../app/src-tauri/src/engine.rs#L1318) |
+| 开始休息 | 复用 `action("take_break")`。无参数时，核心以当前设置的短休息秒数开启一次手动休息。 | 真实休息已开始时按现有托盘停用。预提醒的「现在开始」仍使用其原有的 `start_now`，它启动已排定的休息。 [现有托盘](../app/src/js/tray-current.js#L329) · [手动休息与排定休息](../app/src-tauri/src/engine.rs#L1318) |
 | +1 分 | 新增累加动作，参数 1，向权威的下一次休息倒计时加 60 秒。 | `15:57` → `16:57`。 [引擎下一休息选择](../app/src-tauri/src/engine.rs#L546) |
 | +5 分 | 使用同一新增动作，参数 5，加 300 秒。 | `15:57` → `20:57`。 [引擎下一休息选择](../app/src-tauri/src/engine.rs#L546) |
 | +15 分 | 使用同一新增动作，参数 15，加 900 秒。 | `15:57` → `30:57`。 [引擎下一休息选择](../app/src-tauri/src/engine.rs#L546) |
 | 暂停 / 继续 | 「暂停」展开下方的[暂停时长卡片](#暂停时长卡片)。选定时长才提交暂停。「继续」直接调用 `action("resume")`。 | 暂停与继续成功后主卡片保持可见，按 `phase` 与 `paused_until` 更新 §2.3 的倒计时或恢复反馈。可用性沿用正式状态与回执。 [原生菜单期限](../app/src-tauri/src/lib.rs#L1619) · [暂停核心](../app/src-tauri/src/engine.rs#L1420) |
-| 跳过下次 | 复用 `action("skip")`，交给引擎推进下一次休息并更新统计。 | Hardcore 和已在休息时按现有卡片停用。进行中休息的跳过、按住跳过和提前结束由现有休息窗口处理。 [托盘停用条件](../app/src/popover.html#L158) · [核心跳过规则](../app/src-tauri/src/engine.rs#L1328) |
+| 跳过下次 | 复用 `action("skip")`，交给引擎推进下一次休息并更新统计。 | Hardcore 和已在休息时按现有卡片停用。进行中休息的跳过、按住跳过和提前结束由现有休息窗口处理。 [托盘停用条件](../app/src/js/tray-current.js#L329) · [核心跳过规则](../app/src-tauri/src/engine.rs#L1328) |
 | 专注会话 / 结束专注 | 复用原生托盘的 `action("toggle_focus")`。按权威 `snapshot.focus` 更新按钮名称和专注卡片。 | 启停成功后主卡片保持可见，原位显示或收起专注进度。新会话使用现有专注设置，停止会话时普通护眼周期继续。现有设置页的显式 `start_focus` / `stop_focus` 同样走正式核心。 [托盘菜单](../app/src-tauri/src/lib.rs#L1614) · [正式专注逻辑](../app/src-tauri/src/engine.rs#L1453) |
 | 齿轮 | 打开[原生托盘菜单](#齿轮菜单)。 | 复用现有菜单顺序、状态和动作分发。「设置…」在菜单内打开设置窗口。 [生产菜单](../app/src-tauri/src/lib.rs#L1609) |
 
@@ -202,10 +204,10 @@ macOS 和 Windows 上，鼠标左键单击托盘图标打开或收起卡片。�
 
 ### 3.3 状态、专注与摘要
 
-- 初始化通过 `get_settings` 获取正式配置、语言与主题，主题按 §5.1 在窗口首帧前应用，计时状态按 §1.1 读取有效快照。工作、休息、暂停、智能等待、非工作时段和离开使用正式字段与现有译文。智能等待及保护原因跟随权威状态。当前页的辅助文字显示共享、本机接续或重连，成员明细可打开设备同步页查看。 [现有动作桥接](../app/src/js/api.js) · [快照结构](../app/src-tauri/src/engine.rs#L104)
+- 初始化通过 `get_settings` 获取正式配置、语言与主题，主题按 §5.1 在窗口首帧前应用，计时状态按 §1.1 读取有效快照。工作、休息、暂停、智能等待、非工作时段和离开使用正式字段与现有译文。智能等待及保护原因跟随权威状态。页眉的共享计时状态区显示在线人数、等待客户端、重连或离线续计，成员明细可打开设备同步页查看。 [现有动作桥接](../app/src/js/api.js) · [快照结构](../app/src-tauri/src/engine.rs#L104)
 - 「当前周期累计」读取 `work_secs`。该字段跟随下一次休息，可能属于护眼或专注周期。「即将到来的休息」以已确认的类型和时长为准，`next_is_long` 可用于普通长短休息，专注合并或计划休息由核心提供可解释的类型及长度。类型或长度待确认时用通用文案。 [字段语义](../app/src-tauri/src/engine.rs#L620) · [正式长短与专注休息](../app/src-tauri/src/engine.rs#L1190)
 - 专注卡片读取同一有效快照的 `focus.cycle`、`total`、`phase` 和 `secs_left`。条形进度用阶段剩余秒数除以实际阶段总秒数，从 100% 递减，同阶段更新时约 1 秒线性过渡。暂停时保持原阶段进度，离线接续与回组时直接绘制已确认阶段。正式快照需提供阶段实际总秒数，覆盖 CLI 时长覆盖等场景。 [原型进度条](../design-expanse-tray-ui/src/index.css#L252) · [专注结构](../app/src-tauri/src/engine.rs#L77) · [正式专注显示](../app/src/js/settings.js#L216)
-- 今日摘要从 §4.2 的同一批有效报告取 `screen_secs`、`breaks_taken` 和正式评分，使用该报告的统计日。 [现有今日摘要取数](../app/src/popover.html#L167)
+- 今日摘要从 §4.2 的同一批有效报告取 `screen_secs`、`breaks_taken` 和正式评分，使用该报告的统计日。 [现有今日摘要取数](../app/src/js/tray-popover.js#L276)
 
 ### 3.4 动作确认、超时与紧急关闭
 
@@ -227,7 +229,7 @@ macOS 和 Windows 上，鼠标左键单击托盘图标打开或收起卡片。�
 
 - 统计通过 `get_stats` 读取。今日摘要、双弧、周对比、热力图与月历使用 §1.1 对应的同一批报告。协同时使用已确认的共享报告，以共享活跃时间并集和唯一休息事件统计。完成断网接续后切到本设备的离线记录，回组后重新使用共享报告。纯单机读取本机历史。正式设置页的 `shared`、`offline` 和 `local` 范围分别用于共享、离线和本机历史的查看与导出。断网继承的原共享休息退场时不增加本机完成或跳过次数，此后新开的本机休息按本地规则记录。 [取数与落盘](../app/src-tauri/src/lan_app.rs#L1179) · [继承休息终态](../app/src-tauri/src/engine.rs#L1285) · [共享统计规则](Yonder_LAN_Sync_PRD_v1.2.md#L303)
 - 模式或协同组改变时，按来源和请求批次成组更新，忽略上一来源、上一组或已失效批次的迟到报告。现有报告只提供统计数据和可选日键，来源与新鲜度依据有效请求上下文或权威元数据确认。刷新暂时失败时可保留同一来源的最近有效报告，并按需提示「显示最近记录」。新来源无有效报告时显示加载或读取失败反馈，收到空报告才进入无记录空态。历史覆盖不足提示依据该报告的实际覆盖信息。 [统计报告结构](../app/src-tauri/src/lan_app.rs#L26) · [缓存日键](../app/src-tauri/src/lan_app.rs#L3124) · [正式范围选择](../app/src/js/settings.js#L1107)
-- 从同批报告读取 `days` 和可选 `report_day`。通过 `reportDate`、`dayKey` 统一本视图的日键，协同以组统计日为准，离线接续和纯单机统计以本机日历为准。`work_mins` 从正式设置读取。评分沿用正式口径。`expected = max(1, floor(screen_secs / (work_mins × 60)))`，`adherence = min(1, (breaks_taken + natural_breaks) / expected)`，`score = round(max(0, adherence - min(0.3, breaks_skipped × 0.05)) × 100)`。无屏幕使用秒数时使用缺失占位。 [统计日期与范围](../app/src-tauri/src/lan_app.rs#L1179) · [日期与达成率](../app/src/js/stats-logic.js#L8) · [正式评分公式](../app/src/popover.html#L112)
+- 从同批报告读取 `days` 和可选 `report_day`。通过 `reportDate`、`dayKey` 统一本视图的日键，协同以组统计日为准，离线接续和纯单机统计以本机日历为准。`work_mins` 从正式设置读取。评分沿用正式口径。`expected = max(1, floor(screen_secs / (work_mins × 60)))`，`adherence = min(1, (breaks_taken + natural_breaks) / expected)`，`score = round(max(0, adherence - min(0.3, breaks_skipped × 0.05)) × 100)`。无屏幕使用秒数时使用缺失占位。 [统计日期与范围](../app/src-tauri/src/lan_app.rs#L1179) · [日期与达成率](../app/src/js/stats-logic.js#L8) · [正式评分公式](../app/src/js/tray-stats.js#L5)
 - 双弧长度约 220°，描边两端圆头，外弧用金色渐变表达最终屏幕评分，内弧用青色渐变表达扣分前休息达成率。详情和月历共用 §2.1 中当前主题的渐变与底轨，使用同一日期的评分和弧长比例。详情图宽 284、数字约 46，外沿四圈点阵按外弧评分点亮。月历小图宽度上限 30、数字 15，分数在双弧下方。缺失时两处都使用弱化底轨和短横占位。 [原型双弧绘制](../design-expanse-tray-ui/src/ScoreArcs.tsx) · [原型月历样式](../design-expanse-tray-ui/src/month-calendar.css)
 - 休息统计展示憩眺休息、自然休息和跳过次数。有已记录的正数休息时长时补充该行。屏幕使用时间统计展示总屏幕时间和最长连续使用。App 与网站排行需具备正式采集能力后再展示。 [详情明细](../design-expanse-tray-ui/src/StatsTab.tsx#L69) · [正式统计字段](../app/src-tauri/src/stats.rs#L8)
 - 周对比按生产的「近 7 天 vs 此前 7 天」口径和正式统计日计算。按日期从早到晚排列七组，每组比较相隔七天的两日屏幕时间。当期用青蓝渐变，上一期用弱灰，两期共用秒数比例尺，通过图例区分。正式统计日用青色标出。涨跌百分比取两期总屏幕时间的差除以上一期总屏幕时间，四舍五入至整数百分比。下降用青色，上升用珊瑚色，上一期总量为零时省略。 [原型双柱布局](../design-expanse-tray-ui/src/StatsTab.tsx#L109) · [正式滚动七天](../app/src/js/stats-logic.js#L91)
