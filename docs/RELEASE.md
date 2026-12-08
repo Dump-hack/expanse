@@ -88,7 +88,7 @@ shasum -a 256 -c SHA256SUMS.txt
 
 发行脚本生成本地资产。所有者可人工上传 DMG、可选 ZIP 和 SHA-256 清单，再重新下载核对。保留已公开的历史资产，修复通过新版本发行。未公证的安装包可能被 Gatekeeper 拦截。安装前核对来源和签名，再使用 macOS 提供的单 App 放行选项。
 
-升级时退出 Expanse，并在相同的「应用程序」位置替换旧版。使用 `com.expanse` 的版本会在 `~/Library/Application Support/com.expanse/` 使用独立的本地资料。若要沿用旧设置，可先在旧版导出，再在新版导入。双 Mac 可在新版的「设备同步」中重新配对。首次启动时如果 macOS 提示访问本地网络或录屏，请为新标识授权。在「系统设置 → 通用 → 登录项」核对开机启动状态。
+升级时退出 Expanse，并在相同的「应用程序」位置替换旧版。使用 `com.expanse` 的版本会在 `~/Library/Application Support/com.expanse/` 使用独立的本地资料。设置导入和导出使用 `.expanse.json` 备份及 `expanse_backup` 格式标记。旧格式备份需在原版本中使用。要重新配对，请打开「设备同步」。首次启动时如果 macOS 提示访问本地网络或录屏，请为新标识授权。在「系统设置 → 通用 → 登录项」核对开机启动状态。
 
 ## 恢复
 

@@ -1417,7 +1417,7 @@ impl LanApp {
             })
             .collect::<Result<_, String>>()?;
         Ok(Backup {
-            yonder_backup: BACKUP_VERSION,
+            expanse_backup: BACKUP_VERSION,
             app_version: env!("CARGO_PKG_VERSION").into(),
             settings,
             background,

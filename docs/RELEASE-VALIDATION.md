@@ -149,3 +149,7 @@ ARM64、x64 安装包的 PE 资源均包含 `icons/icon.ico` 的六个图标尺�
 - 在 macOS 15.7.3 Apple Silicon 上构建并验签开发版。macOS 的 App 元数据和两个 Windows 开发安装包均注册 `expanse://`。Windows 安装包分别解包核对 ARM64 和 x64 主程序。
 - 在本机 macOS、Parallels Windows 11 ARM64 原生和 x64 仿真中启动隔离开发版。三个开发版均通过 `expanse://break` 发起休息，钩子收到 `EXPANSE_*` 环境变量，并写入 `expanse.log`。Windows 正式版开机启动登记与测试前一致。
 - Rust 280 项通过、4 项既有忽略，涵盖新旧自动化链接。JavaScript 39 项通过。在 macOS 的临时工作目录中复验图标生成脚本的工具链回退，生成 17 个桌面图标，内容与仓库版本一致。
+
+### 2026-12-08 Expanse 设置备份格式
+
+- 在 macOS 15.7.3 Apple Silicon 的 WebKit 和 Parallels Windows 11 ARM64 的 WebView2 中，使用隔离开发版运行「关于」页的设置导出与导入处理。用旧格式测试文件确认导入被拒绝，用新格式导入设置和 CSS，修改休息间隔后立即导出。文件名以 `.expanse.json` 结尾，内容含最新的设置值、`expanse_backup` 标记和 CSS，重新导入能恢复刚导出的间隔。

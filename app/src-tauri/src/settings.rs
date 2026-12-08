@@ -574,7 +574,7 @@ pub fn remove_break_css(path: &Path) {
 
 // ------------------------------------------------------------ backup / restore
 
-/// Format version of an exported `.yonder.json` file.
+/// Format version of an exported `.expanse.json` file.
 pub const BACKUP_VERSION: u32 = 1;
 /// Largest backup file we write or parse (it embeds audio and an image).
 pub const BACKUP_MAX_BYTES: usize = 80_000_000;
@@ -612,8 +612,8 @@ pub struct BackupSound {
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct Backup {
-    /// Format version; 0 means "not a Yonder backup".
-    pub yonder_backup: u32,
+    /// Format version; 0 means "not an Expanse backup".
+    pub expanse_backup: u32,
     pub app_version: String,
     pub settings: Settings,
     /// The custom break background, as a data URL.
@@ -630,7 +630,10 @@ pub fn parse_backup(text: &str) -> Result<Backup, String> {
         return Err(BACKUP_TOO_LARGE.into());
     }
     let value: serde_json::Value = serde_json::from_str(text).map_err(|_| NOT_BACKUP.to_string())?;
-    let version = value.get("yonder_backup").and_then(|v| v.as_u64()).unwrap_or(0);
+    let version = value
+        .get("expanse_backup")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
     if version == 0 || !value.get("settings").map(|s| s.is_object()).unwrap_or(false) {
         return Err(NOT_BACKUP.into());
     }
@@ -704,7 +707,7 @@ mod tests {
     use super::*;
 
     fn backup_json(settings_extra: &str, top_extra: &str) -> String {
-        format!(r#"{{"yonder_backup":1,"settings":{{"work_mins":33{settings_extra}}}{top_extra}}}"#)
+        format!(r#"{{"expanse_backup":1,"settings":{{"work_mins":33{settings_extra}}}{top_extra}}}"#)
     }
 
     #[test]
@@ -750,7 +753,7 @@ mod tests {
             ..Settings::default()
         };
         let original = Backup {
-            yonder_backup: BACKUP_VERSION,
+            expanse_backup: BACKUP_VERSION,
             app_version: env!("CARGO_PKG_VERSION").into(),
             settings,
             background: Some("data:image/png;base64,AAAA".into()),
@@ -785,7 +788,7 @@ mod tests {
                 .collect(),
             ..Settings::default()
         };
-        let backup = Backup { yonder_backup: BACKUP_VERSION, settings, sounds, ..Backup::default() };
+        let backup = Backup { expanse_backup: BACKUP_VERSION, settings, sounds, ..Backup::default() };
         assert_eq!(backup.to_json().unwrap_err(), BACKUP_TOO_LARGE);
     }
 
@@ -808,10 +811,10 @@ mod tests {
         assert!(parse_backup("not json").is_err());
         assert!(parse_backup("{}").is_err());
         assert!(parse_backup(r#"{"work_mins":10}"#).is_err());
-        assert!(parse_backup(r#"{"yonder_backup":1}"#).is_err());
-        assert!(parse_backup(r#"{"yonder_backup":1,"settings":5}"#).is_err());
-        assert!(parse_backup(r#"{"yonder_backup":99,"settings":{}}"#).is_err());
-        assert!(parse_backup(r#"{"yonder_backup":1,"settings":{"work_mins":"x"}}"#).is_err());
+        assert!(parse_backup(r#"{"expanse_backup":1}"#).is_err());
+        assert!(parse_backup(r#"{"expanse_backup":1,"settings":5}"#).is_err());
+        assert!(parse_backup(r#"{"expanse_backup":99,"settings":{}}"#).is_err());
+        assert!(parse_backup(r#"{"expanse_backup":1,"settings":{"work_mins":"x"}}"#).is_err());
     }
 
     #[test]
@@ -824,7 +827,7 @@ mod tests {
 
     #[test]
     fn sounds_are_validated_and_dangling_references_fall_back() {
-        let json = r#"{"yonder_backup":1,
+        let json = r#"{"expanse_backup":1,
             "settings":{"sound":"file:s1","wellness":{"posture":{"sound":"file:gone"}},
                         "custom_sounds":[{"id":"ghost","name":"x"}]},
             "sounds":[{"id":"s1","name":"Bell","data_url":"data:audio/mpeg;base64,AAAA"},
@@ -931,7 +934,7 @@ mod tests {
 
     #[test]
     fn break_css_can_be_stored_and_reset() {
-        let dir = std::env::temp_dir().join(format!("yonder-css-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("expanse-css-test-{}", std::process::id()));
         let path = dir.join("break-theme.css");
         assert!(write_break_css(&path, "").is_err());
         assert!(!path.exists());

@@ -508,7 +508,7 @@ mod tests {
     impl TestDir {
         fn new() -> Self {
             let dir =
-                std::env::temp_dir().join(format!("yonder-setting-assets-{}", Uuid::new_v4()));
+                std::env::temp_dir().join(format!("expanse-setting-assets-{}", Uuid::new_v4()));
             fs::create_dir(&dir).unwrap();
             Self(dir)
         }
@@ -532,7 +532,7 @@ mod tests {
         fs::write(sounds.join("old.txt"), "old sound").unwrap();
         fs::write(sounds.join("notes.md"), "unrelated").unwrap();
         let backup = crate::settings::parse_backup(
-            r#"{"yonder_backup":1,"settings":{"work_mins":45},"background":"data:image/png;base64,AQIDBA==","css":".title {color:red}","sounds":[{"id":"new","name":"New sound","data_url":"data:audio/wav;base64,AQIDBA=="}]}"#,
+            r#"{"expanse_backup":1,"settings":{"work_mins":45},"background":"data:image/png;base64,AQIDBA==","css":".title {color:red}","sounds":[{"id":"new","name":"New sound","data_url":"data:audio/wav;base64,AQIDBA=="}]}"#,
         )
         .unwrap();
 

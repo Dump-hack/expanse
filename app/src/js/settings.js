@@ -1186,7 +1186,7 @@ function initBackup() {
         await writeSettings();
         return invoke("export_settings");
       });
-      const name = `yonder-settings-${dayKey(new Date())}.yonder.json`;
+      const name = `expanse-settings-${dayKey(new Date())}.expanse.json`;
       download(name, text, "application/json");
       toast(t("Settings exported"));
     } catch (e) {
