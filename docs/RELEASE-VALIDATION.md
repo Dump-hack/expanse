@@ -148,8 +148,20 @@ ARM64、x64 安装包的 PE 资源均包含 `icons/icon.ico` 的六个图标尺�
 
 - 在 macOS 15.7.3 Apple Silicon 上构建并验签开发版。macOS 的 App 元数据和两个 Windows 开发安装包均注册 `expanse://`。Windows 安装包分别解包核对 ARM64 和 x64 主程序。
 - 在本机 macOS、Parallels Windows 11 ARM64 原生和 x64 仿真中启动隔离开发版。三个开发版均通过 `expanse://break` 发起休息，钩子收到 `EXPANSE_*` 环境变量，并写入 `expanse.log`。Windows 正式版开机启动登记与测试前一致。
-- Rust 280 项通过、4 项既有忽略，涵盖新旧自动化链接。JavaScript 39 项通过。在 macOS 的临时工作目录中复验图标生成脚本的工具链回退，生成 17 个桌面图标，内容与仓库版本一致。
+- Rust 280 项通过、4 项既有忽略，涵盖新旧自动化链接。JavaScript 39 项通过。在 macOS 的临时工作目录中复验图标生成脚本的工具链回退，生成 17 个桌面图标，图像内容与仓库版本一致。
 
 ### 2026-12-08 Expanse 设置备份格式
 
 - 在 macOS 15.7.3 Apple Silicon 的 WebKit 和 Parallels Windows 11 ARM64 的 WebView2 中，使用隔离开发版运行「关于」页的设置导出与导入处理。用旧格式测试文件确认导入被拒绝，用新格式导入设置和 CSS，修改休息间隔后立即导出。文件名以 `.expanse.json` 结尾，内容含最新的设置值、`expanse_backup` 标记和 CSS，重新导入能恢复刚导出的间隔。
+
+### 2026-12-08 多设备协同后的四架构重建
+
+- 从 `f59a2db` 重新构建 Apple Silicon 和 Intel DMG，以及 Windows 11 ARM64 和 x64 NSIS 安装包。构建前检查版本为 1.0.1。JavaScript 39 项、Rust 280 项通过，4 项既有 Rust 测试按配置跳过。
+- 两个 DMG 通过镜像校验和只读挂载后的 `com.expanse`、架构及 `Expanse_sign` 签名校验。两个 Windows 安装包通过 NSIS 完整性检查，并核对安装器和包内主程序版本及主程序 PE 架构。Windows 安装包为未签名的 Release 构建。
+- 产物及通过复核的 `SHA256SUMS.txt` 位于 `dist/expanse-1.0.1-f59a2db/`。本轮验证覆盖正式包构建、内容和签名，未重新安装运行这四个包。 [v1.0.1 变更日志](CHANGELOG-v1.0.1.md)
+
+### 2026-12-08 四架构正式包最终重建
+
+- 本轮构建输入与 `4fbc432` 的 `app/` 和 `scripts/` 一致。相对 `f59a2db` 的构建输入差异 SHA-256 为 `e854707583f0aba98c1429aff8c4711ca2011dda3d5da9fb9436b06e84c2f1e0`，含 Expanse 命名、新设置备份格式及托盘等高修复。JavaScript 40 项、Rust 280 项通过，4 项既有 Rust 测试按配置跳过。
+- 在 Apple Silicon Mac 上重建并校验两份 DMG。挂载后分别核对 ARM64 和 x86_64 主程序、`com.expanse`、版本 1.0.1 和 `Expanse_sign` 签名要求。两个 Windows 11 EXE 通过 NSIS 完整性校验。解包后确认 ARM64 原生与 x64 主程序架构正确，安装器和主程序版本均为 1.0.1，均未附加 Authenticode 签名。
+- 四份产物及核对通过的 `SHA256SUMS.txt` 位于 `dist/expanse-1.0.1-20261208/`。本轮正式包覆盖重建、解包和签名验证。安装和启动使用隔离开发版复验关键改动，正式包未覆盖安装。Intel Mac 实机和原生 x64 Windows 实机启动仍待验证。 [v1.0.1 变更日志](CHANGELOG-v1.0.1.md)
