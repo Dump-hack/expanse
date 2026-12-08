@@ -8,13 +8,13 @@
 
 **憩眺（Expanse）是 macOS 上一款免费、开源的 LookAway 平替。** 你可以按 20-20-20 规则安排短休息，也可以设置长休息、坐姿和眨眼提醒。智能暂停可在通话或指定活动期间推迟提醒，菜单栏卡片可以直接查看和调整下一次休息。
 
-你可以在一台 Mac 上独立使用，也可以用短时有效的密钥配对工作 Mac 和个人 Mac，在同一局域网共享工作与休息计时及统计。连接断开后，两台 Mac 各自继续计时，恢复连接后自动回组。[下载憩眺](https://github.com/Dump-hack/expanse/releases)
+你可以在一台电脑上独立使用，也可以让同一局域网内最多 21 台 Mac 和 Windows 电脑共享工作、休息计时及统计。一台客户端断开后，其余在线设备继续同步。断线设备在本机续计，恢复连接后自动回组。[下载憩眺](https://github.com/Dump-hack/expanse/releases)
 
 ## 与 Yonder 和 LookAway 对比
 
 | 功能 | Expanse | [原版 Yonder 1.0.13](https://github.com/RMoura98/yonder/blob/v1.0.13/README.md) | [LookAway 2.5.2](https://lookaway.com/changelog/) |
 | --- | --- | --- | --- |
-| 价格 | **免费**，含双 Mac 局域网协同 | 免费 | 官网独立版一次性购买，[单台 19 美元，双台 29 美元](https://lookaway.com/pricing/) |
+| 价格 | **免费**，含多设备局域网协同 | 免费 | 官网独立版一次性购买，[单台 19 美元，双台 29 美元](https://lookaway.com/pricing/) |
 | 源码 | **开源（MIT）** | 开源（MIT） | 闭源 |
 | Windows | 可从源码构建 Windows 11 ARM64 和 x64 版本。[构建方法](CONTRIBUTING.md#build-windows-arm64-and-x64-installers-on-macos) | Windows 10 和 11 | [即将推出](https://lookaway.com/pricing/) |
 | Linux | 暂无发布版本 | AppImage、DEB、RPM | — |
@@ -28,7 +28,7 @@
 | 统计 | 每日屏幕评分、屏幕时间、休息记录、每周对比、连续达标天数、年度热力图，支持 CSV / Markdown / JSON 导出 | 每日屏幕评分、屏幕时间、休息记录、每周对比、连续达标天数、年度热力图，支持 CSV / Markdown / JSON 导出 | 屏幕评分、屏幕时间、休息记录，以及按 App 和网站统计的用量。[统计说明](https://lookaway.com/docs/stats/) |
 | iPhone / iPad 配套应用 | — | — | [LookAway Mirror](https://lookaway.com/docs/mobile-sync/) |
 | macOS 分发 | 自签名 DMG。[首次打开说明](#首次打开憩眺) | macOS 公证待完成（[#6](https://github.com/RMoura98/yonder/issues/6)） | 官网 DMG、Homebrew、Mac App Store 和 Setapp。[安装指南](https://lookaway.com/docs/installation/) |
-| **双 Mac 局域网共享协同** | **两台 Mac 共享工作与休息计时及统计**，断开连接时各自续计，恢复后自动回组 | 每台设备独立计时，统计保存在本机。 | 通过互联网把 Mac 的休息同步到 iPhone 或 iPad。[LookAway Mirror](https://lookaway.com/docs/mobile-sync/) |
+| **多设备局域网协同** | **最多 21 台 Mac 和 Windows 电脑共享工作与休息计时及统计**，断线时在本机续计，恢复后自动回组 | 每台设备独立计时，统计保存在本机。 | 通过互联网把 Mac 的休息同步到 iPhone 或 iPad。[LookAway Mirror](https://lookaway.com/docs/mobile-sync/) |
 | **完整托盘卡片** | 一张菜单栏卡片内有**「当前」、详细统计和月历**，并可用 **+1、+5、+15 分钟**延长下一次休息的倒计时。 | 基础托盘弹窗显示倒计时、今日概览和快捷操作。 | [Quick Look](https://lookaway.com/blog/2026/04/07/lookaway-20-screen-score-liquid-glass-and-more/) 显示当前时段、屏幕评分和快捷操作。 |
 
 ## 主要功能
@@ -49,7 +49,13 @@ cd expanse
 ./scripts/build-app.sh dev
 ```
 
-打开构建完成后输出的 `Expanse.app`。需要双机同步时，在设置中进入「设备同步」完成配对。配对时请让两台 Mac 处于同一局域网。
+打开构建完成后输出的 `Expanse.app`。Windows 可按设备架构构建 ARM64 或 x64 安装包。[Windows 构建方法](CONTRIBUTING.md#build-windows-arm64-and-x64-installers-on-macos)
+
+## 连接设备
+
+1. 将各台电脑接入同一局域网。在负责共享计时的电脑上打开「设置 → 设备同步」，选择「创建多设备共享组」。憩眺会推荐局域网地址并使用默认端口 17685。设备名称、监听地址和端口可在「高级设置」中修改。
+2. 在主机上点击「复制邀请」。在每台待加入的电脑上选择「加入多设备共享组」，粘贴邀请并提交。如果旧版主机只提供 IP 地址和连接密钥，可展开「手动输入 IP 地址和连接密钥」。
+3. 添加下一台设备时，在主机上点击「生成邀请」，复制新邀请。每条邀请 5 分钟内有效，只能使用一次。主机最多可接入 20 台客户端，撤销单台设备的授权时，其余设备继续同步。
 
 ## macOS 发行签名
 

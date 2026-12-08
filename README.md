@@ -8,13 +8,13 @@
 
 **Expanse is a free, open-source LookAway alternative for macOS.** Set up 20-20-20 eye breaks, longer rests, and posture and blink reminders. Smart Pause holds reminders during calls and other activity you choose, and the menu bar gives you quick control over the next break.
 
-Use Expanse on one Mac, or pair your work and personal Macs with a short-lived key to share work and break timers and statistics over your local network. Each Mac keeps timing if the connection drops and rejoins automatically when it returns. [Download Expanse](https://github.com/Dump-hack/expanse/releases)
+Use Expanse on one computer or share work and break timers and statistics across up to 21 Mac and Windows computers on the same local network. If one client disconnects, the other connected devices stay in sync. The disconnected device keeps timing locally and rejoins automatically. [Download Expanse](https://github.com/Dump-hack/expanse/releases)
 
 ## Comparison with Yonder and LookAway
 
 | Feature | Expanse | [Yonder 1.0.13](https://github.com/RMoura98/yonder/blob/v1.0.13/README.md) | [LookAway 2.5.2](https://lookaway.com/changelog/) |
 | --- | --- | --- | --- |
-| Price | **Free**, including two-Mac LAN collaboration | Free | Standalone license, [US$19 for one device or US$29 for two](https://lookaway.com/pricing/) |
+| Price | **Free**, including multi-device LAN collaboration | Free | Standalone license, [US$19 for one device or US$29 for two](https://lookaway.com/pricing/) |
 | Source | **Open source (MIT)** | Open source (MIT) | Closed source |
 | Windows | Windows 11 builds from source for ARM64 and x64. [Build instructions](CONTRIBUTING.md#build-windows-arm64-and-x64-installers-on-macos) | Windows 10 and 11 | [Coming soon](https://lookaway.com/pricing/) |
 | Linux | No published build | AppImage, DEB, and RPM | — |
@@ -28,7 +28,7 @@ Use Expanse on one Mac, or pair your work and personal Macs with a short-lived k
 | Stats | Daily screen score, screen time, breaks, weekly trends, streaks, yearly heatmap, and CSV / Markdown / JSON export | Daily screen score, screen time, breaks, weekly trends, streaks, yearly heatmap, and CSV / Markdown / JSON export | Screen Score, screen time, breaks, and per-app and website usage. [Stats](https://lookaway.com/docs/stats/) |
 | iPhone / iPad companion | — | — | [LookAway Mirror](https://lookaway.com/docs/mobile-sync/) |
 | macOS distribution | Self-signed DMGs. See [first launch instructions](#open-expanse-for-the-first-time). | macOS notarization pending ([#6](https://github.com/RMoura98/yonder/issues/6)) | Standalone DMG, Homebrew, Mac App Store, and Setapp. [Installation guide](https://lookaway.com/docs/installation/) |
-| **Two-Mac LAN collaboration** | **Shared work and break timers and stats on two Macs**, with local timing while disconnected and automatic rejoins | Each device keeps its own timers and statistics. | Mac-to-iPhone or iPad break sync over the internet. [LookAway Mirror](https://lookaway.com/docs/mobile-sync/) |
+| **Multi-device LAN collaboration** | **One shared timer and activity report for up to 21 Mac and Windows computers**, with local timing while disconnected and automatic rejoins | Each device keeps its own timers and statistics. | Mac-to-iPhone or iPad break sync over the internet. [LookAway Mirror](https://lookaway.com/docs/mobile-sync/) |
 | **Full menu bar card** | **Current, detailed statistics, and a monthly calendar** in one card, with **+1, +5, and +15-minute** controls for the next break countdown. | Basic tray popover with a countdown, daily overview, and quick actions. | [Quick Look](https://lookaway.com/blog/2026/04/07/lookaway-20-screen-score-liquid-glass-and-more/) shows the current session, screen score, and quick actions. |
 
 ## Features
@@ -49,7 +49,13 @@ cd expanse
 ./scripts/build-app.sh dev
 ```
 
-Open the `Expanse.app` path printed by the build. In Settings, open **Device sync** to pair two Macs. Keep both devices on the same local network during pairing.
+Open the `Expanse.app` path printed by the build. For Windows, build an installer for ARM64 or x64. [Windows build instructions](CONTRIBUTING.md#build-windows-arm64-and-x64-installers-on-macos)
+
+## Connect your devices
+
+1. Put all computers on the same local network. On the computer that will keep the shared timer, open **Settings → Device sync** and choose **Create a shared group**. The app chooses a local address and uses the default port 17685. You can change the name, address, or port under **Advanced options**.
+2. Select **Copy invitation** on the host. On each additional computer, open **Join a shared group**, paste the invitation, and submit. If the host supplies an IP address and connection key separately, use the manual entry option.
+3. For each additional computer, select **Create invitation** on the host and copy the new invitation. Every invitation expires after five minutes and can be used once. Up to 20 clients can join the host, and the host can revoke a single device while the others stay connected.
 
 ## macOS release signing
 
