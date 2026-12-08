@@ -18,6 +18,15 @@
   <img src="media/readme/device-sync-en.webp" width="960" alt="Device sync shows three of four computers connected, with an invitation button and the status of each device.">
 </p>
 
+<details>
+<summary>View Device sync in dark mode</summary>
+
+<p align="center">
+  <img src="media/readme/device-sync-en-dark.webp" width="960" alt="Dark mode Device sync page with three of four computers connected and the invitation and device list visible.">
+</p>
+
+</details>
+
 The host can invite or remove individual devices. If a device drops offline, the other connected devices stay in sync. The offline device keeps timing locally and automatically rejoins when it can reach the host again. [Set up a sharing group](#connect-your-devices)
 
 ## Menu bar and system tray card
@@ -27,6 +36,15 @@ The host can invite or remove individual devices. If a device drops offline, the
 <p align="center">
   <img src="media/readme/tray-en.webp" width="1080" alt="Three Expanse tray views side by side: the next break countdown and quick actions, daily screen score and statistics, and a monthly score calendar.">
 </p>
+
+<details>
+<summary>View the tray card in light mode</summary>
+
+<p align="center">
+  <img src="media/readme/tray-en-light.webp" width="1080" alt="Light mode tray card showing the Current, Statistics, and Calendar views.">
+</p>
+
+</details>
 
 - **Current** shows the countdown. Start a break, add 1, 5, or 15 minutes, pause or skip, or start a focus session.
 - **Statistics** shows your daily screen score, break completion, and screen time.

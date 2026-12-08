@@ -18,6 +18,15 @@
   <img src="media/readme/device-sync-zh.webp" width="960" alt="设备同步页显示 4 台电脑中有 3 台在线，以及邀请按钮和各设备的连接状态。">
 </p>
 
+<details>
+<summary>查看深色主题的设备同步页</summary>
+
+<p align="center">
+  <img src="media/readme/device-sync-zh-dark.webp" width="960" alt="深色主题的设备同步页，显示 4 台电脑中有 3 台在线，以及邀请按钮和设备列表。">
+</p>
+
+</details>
+
 主机可以单独邀请或移除设备。某台设备断网时，其余在线设备继续同步。断线设备在本机续计，恢复与主机的连接后会自动回组。[查看共享组设置步骤](#连接设备)
 
 ## 菜单栏与系统托盘卡片
@@ -27,6 +36,15 @@
 <p align="center">
   <img src="media/readme/tray-zh.webp" width="1080" alt="憩眺托盘卡片的三个页面并排展示，分别是休息倒计时和快捷操作、今日屏幕评分和统计，以及月历评分。">
 </p>
+
+<details>
+<summary>查看浅色主题的托盘卡片</summary>
+
+<p align="center">
+  <img src="media/readme/tray-zh-light.webp" width="1080" alt="浅色主题的托盘卡片，依次展示当前、统计和月历。">
+</p>
+
+</details>
 
 - **当前**查看倒计时，可立即休息、加时 1／5／15 分钟、暂停、跳过或开始专注会话。
 - **统计**查看今日屏幕评分、休息达成率和屏幕时间。
