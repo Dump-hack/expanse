@@ -268,12 +268,16 @@ export function createTrayCurrent(root, { onAction, onEmergencyExit, onLayout })
     const state = next?.tray;
     const source = state?.ready ? state.source : null;
     const epoch = state?.ready ? state.context?.epoch : null;
-    const sameAuthority = source != null && authority?.source === source && authority.epoch === epoch;
+    const session = state?.ready ? state.context?.session : null;
+    const sameAuthority = source != null && authority?.source === source &&
+      authority.epoch === epoch && authority.session === session;
     const phaseChanged = !sameAuthority || next?.phase !== snapshot?.phase;
     const targetChanged = state?.context?.cycle_id !== snapshot?.tray?.context?.cycle_id ||
-      state?.context?.session !== snapshot?.tray?.context?.session;
+      state?.context?.break_id !== snapshot?.tray?.context?.break_id ||
+      state?.context?.next_kind !== snapshot?.tray?.context?.next_kind;
     if (phaseChanged) clearRecovery();
-    if (sameAuthority && snapshot?.phase === "paused" && next.phase === "working" && !root.hidden) {
+    if (sameAuthority && snapshot?.tray?.can_act && state?.can_act &&
+        snapshot.phase === "paused" && next.phase === "working" && !root.hidden) {
       showRecovery = true;
       recoveryDiameter = ring.offsetWidth;
       note.style.minHeight = getComputedStyle(note).height;
@@ -284,7 +288,7 @@ export function createTrayCurrent(root, { onAction, onEmergencyExit, onLayout })
         onLayout();
       }, 1500);
     }
-    authority = { source, epoch };
+    authority = { source, epoch, session };
     snapshot = next;
     const data = countdown(snapshot);
     ring.dataset.tone = data.tone;

@@ -282,7 +282,7 @@ function acceptState(next) {
   if ((context || actionTarget) && !sameContext(context, actionTarget?.context)) {
     previousActionTarget = actionTarget;
     actionTarget = context ? { context, extensions: Promise.resolve() } : null;
-    if (noticeOwner) showNotice("");
+    showNotice("");
   }
   const source = next.tray?.ready ? next.tray.source : undefined;
   if (source !== reportSource) {
@@ -359,6 +359,9 @@ const sameContext = (left, right) => left && right &&
   Object.keys(left).every((key) => left[key] === right[key]) &&
   Object.keys(left).length === Object.keys(right).length;
 
+const sameActionAuthority = (left, right) => left && right &&
+  left.source === right.source && left.epoch === right.epoch && left.session === right.session;
+
 function submit(name, arg, options = {}) {
   const target = actionTarget;
   if (!target || !snapshot.tray.can_act || dismissed) return;
@@ -383,7 +386,7 @@ async function perform(request, arg, options) {
     latestAction = request;
     showNotice(t("Processing…"), "pending", 0, request);
     const acknowledged = await requestAction(name, arg, { ...options, trayContext: context });
-    if (dismissed || latestAction !== request || actionTarget?.context.source !== context.source) return;
+    if (dismissed || latestAction !== request || !sameActionAuthority(context, actionTarget?.context)) return;
     await refreshState();
     // An accepted action can advance its own target before its receipt reaches the UI.
     const advanced = target === previousActionTarget && !sameContext(context, acknowledged);
