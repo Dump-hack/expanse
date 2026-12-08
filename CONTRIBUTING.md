@@ -62,7 +62,9 @@ app/src-tauri/src/
   lib.rs                   Tray, windows, commands, global shortcuts, the tick loop
   platform.rs              OS integrations: idle time, smart pause, lock screen, screenshots, tray glyph
   settings.rs, stats.rs    Persisted settings and daily stats
+design-expanse-tray-ui/    Expanse tray card prototype
 website/                   The original Yonder website
+packaging/, Casks/         Upstream Yonder distribution definitions
 ```
 
 A good mental model: `engine.rs` decides **what** should happen, `lib.rs` makes it happen on screen,

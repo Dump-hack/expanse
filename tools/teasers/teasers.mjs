@@ -1,4 +1,4 @@
-// Re-records Yonder's motion teasers from the real UI pages.
+// Re-records Expanse's motion teasers from the real UI pages.
 //
 //   node tools/teasers/teasers.mjs              # all scenes
 //   node tools/teasers/teasers.mjs hero split   # just these

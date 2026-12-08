@@ -19,7 +19,7 @@ const base = (children: ReactNode, size = 20, className?: string, fill = false) 
   </svg>
 );
 
-/** Yonder 标志：一只朝远方、朝上看的眼睛 */
+/** Expanse 标志：一只朝远方、朝上看的眼睛 */
 export const LogoIcon = ({ size = 18, className }: P) => (
   <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden="true">
     <path

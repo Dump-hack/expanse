@@ -74,7 +74,7 @@ export function StatsTab({ selectedDate, today, onSelect, report }: Props) {
               </header>
               <div className="rows">
                 <div className="t-row">
-                  <span className="dot teal" /><span>Yonder 休息</span><b>{day?.breaks_taken ?? 0} 次</b>
+                  <span className="dot teal" /><span>Expanse 休息</span><b>{day?.breaks_taken ?? 0} 次</b>
                 </div>
                 <div className="t-row">
                   <span className="dot teal" /><span>自然休息</span><b>{day?.natural_breaks ?? 0} 次</b>

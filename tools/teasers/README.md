@@ -1,6 +1,6 @@
 # Teaser recorder
 
-The GIFs in the README and the videos on the website are recorded from Yonder's **real UI pages**, not mockups.
+The GIFs in the README and the videos on the website are recorded from Expanse's **real UI pages**, not mockups.
 `stage.html` is a fake desktop that loads the app's actual `app/src/*.html` pages in iframes, with a stand-in for
 the Tauri API (`stub.js`) driven by a scripted timeline (`stage.js`). Headless Chrome records it frame by frame.
 

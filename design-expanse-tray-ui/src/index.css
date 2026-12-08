@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 /* =====================================================================
-   Yonder · 托盘面板设计稿 —— 纯 HTML5 + CSS3（变量 / backdrop-filter / SVG）
+   Expanse · 托盘面板设计稿 —— 纯 HTML5 + CSS3（变量 / backdrop-filter / SVG）
    ===================================================================== */
 
 :root {
@@ -116,30 +116,30 @@ h1, h2, h3, h4, p { margin: 0; }
 .pop[data-calendar="true"] { height: auto; max-height: min(664px, calc(100dvh - 54px)); }
 .pop[data-calendar="true"] .pop-body { display: flex; flex-direction: column; }
 
-.pop[data-calendar-motion] { view-transition-name: yonder-calendar-panel; }
-.pop[data-calendar-motion] .pop-body { view-transition-name: yonder-calendar-content; }
+.pop[data-calendar-motion] { view-transition-name: expanse-calendar-panel; }
+.pop[data-calendar-motion] .pop-body { view-transition-name: expanse-calendar-content; }
 .pop[data-calendar-motion] :is(.stats, .date-text, .back-today, .month-calendar) {
   opacity: 1 !important;
   transform: none !important;
 }
 .pop[data-calendar-motion] :is(.stats, [data-motion-target]) .gauge > svg {
-  view-transition-name: yonder-calendar-arcs;
+  view-transition-name: expanse-calendar-arcs;
 }
 .pop[data-calendar-motion] :is(.stats, [data-motion-target]) .gauge > .g-num {
-  view-transition-name: yonder-calendar-score;
+  view-transition-name: expanse-calendar-score;
 }
 
 ::view-transition { pointer-events: none; }
-::view-transition-group(yonder-calendar-panel),
-::view-transition-group(yonder-calendar-content),
-::view-transition-group(yonder-calendar-arcs),
-::view-transition-group(yonder-calendar-score) {
+::view-transition-group(expanse-calendar-panel),
+::view-transition-group(expanse-calendar-content),
+::view-transition-group(expanse-calendar-arcs),
+::view-transition-group(expanse-calendar-score) {
   animation-duration: 300ms;
   animation-timing-function: cubic-bezier(0.2, 0.75, 0.25, 1);
 }
-::view-transition-group(yonder-calendar-panel),
-::view-transition-group(yonder-calendar-content) { overflow: clip; }
-::view-transition-group(yonder-calendar-panel) { border-radius: 32px; }
+::view-transition-group(expanse-calendar-panel),
+::view-transition-group(expanse-calendar-content) { overflow: clip; }
+::view-transition-group(expanse-calendar-panel) { border-radius: 32px; }
 
 .pop-glow {
   position: absolute; left: 50%; top: 40px; width: 300px; height: 300px; translate: -50% 0; border-radius: 50%; pointer-events: none;

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { Connect, Plugin } from "vite";
 
 // Matches app/src-tauri/tauri.conf.json.
-const profile = join(homedir(), "Library", "Application Support", "io.github.dump-hack.yonder-lan-sync");
+const profile = join(homedir(), "Library", "Application Support", "com.expanse");
 const dayKey = /^\d{4}-\d{2}-\d{2}$/;
 const groupId = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/;
 const dayFields = [
@@ -85,7 +85,7 @@ function isLocalRequest(req: IncomingMessage) {
 }
 
 const serveStats: Connect.NextHandleFunction = async (req, res, next) => {
-  if (req.url?.split("?", 1)[0] !== "/api/yonder-stats") return next();
+  if (req.url?.split("?", 1)[0] !== "/api/expanse-stats") return next();
   res.setHeader("Cache-Control", "no-store");
   if (!isLocalRequest(req)) {
     res.statusCode = 403;
@@ -101,9 +101,9 @@ const serveStats: Connect.NextHandleFunction = async (req, res, next) => {
   res.end(JSON.stringify(await readStats()));
 };
 
-export function yonderStatsPlugin(): Plugin {
+export function expanseStatsPlugin(): Plugin {
   return {
-    name: "yonder-local-stats",
+    name: "expanse-local-stats",
     configureServer(server) {
       server.middlewares.use(serveStats);
     },

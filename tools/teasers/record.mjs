@@ -23,7 +23,7 @@ if (!CHROME) throw new Error("Chrome not found; set CHROME_PATH");
 const PORT = 9333;
 rmSync(outDir, { recursive: true, force: true });
 mkdirSync(outDir, { recursive: true });
-const profile = join(tmpdir(), "yonder-teaser-" + scene);
+const profile = join(tmpdir(), "expanse-teaser-" + scene);
 rmSync(profile, { recursive: true, force: true });
 
 const chrome = spawn(CHROME, [

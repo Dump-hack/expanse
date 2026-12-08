@@ -72,7 +72,7 @@ export default function App() {
     const controller = new AbortController();
     const refresh = async () => {
       try {
-        const response = await fetch("/api/yonder-stats", { cache: "no-store", signal: controller.signal });
+        const response = await fetch("/api/expanse-stats", { cache: "no-store", signal: controller.signal });
         if (response.ok) setReport(await response.json() as LocalStatsReport);
       } catch {
         // Keep the last report while the local preview server is restarting.
@@ -134,7 +134,7 @@ export default function App() {
     { icon: <MoonIcon size={16} />, text: "夜间滤镜", act: () => notify("夜间滤镜已开启（演示）") },
     { icon: <RefreshIcon size={16} />, text: "检查更新", act: () => notify("已是最新版本 ✓") },
     { sep: true },
-    { icon: <PowerIcon size={16} />, text: "退出 Yonder", kbd: "⌘Q", act: () => setOpen(false) },
+    { icon: <PowerIcon size={16} />, text: "退出 Expanse", kbd: "⌘Q", act: () => setOpen(false) },
   ] as any[];
 
   return (
@@ -176,7 +176,7 @@ export default function App() {
             <div
               className={`pop ${open ? "open" : ""}`}
               role="dialog"
-              aria-label="Yonder 托盘面板"
+              aria-label="Expanse 托盘面板"
               data-tab={tab}
               data-calendar={calendarVisible}
               data-calendar-motion={calendarMotionDate !== null || undefined}
@@ -268,9 +268,9 @@ export default function App() {
 
       {/* ---------- 设计说明 ---------- */}
       <aside className="notes">
-        <div className="notes-tag"><LogoIcon size={16} /> Yonder · Tray Popover</div>
+        <div className="notes-tag"><LogoIcon size={16} /> Expanse · Tray Popover</div>
         <h1>托盘面板<br />UI / UX 设计稿</h1>
-        <p className="lead">灵感来自 LookAway 的毛玻璃卡片，换上 Yonder 的「看远方」气质：青色代表休息，琥珀色代表屏幕时间。</p>
+        <p className="lead">灵感来自 LookAway 的毛玻璃卡片，换上 Expanse 的「看远方」气质：青色代表休息，琥珀色代表屏幕时间。</p>
         <ul>
           <li><b>一眼可见</b>菜单栏倒计时 + 环形进度，不点开也知道还剩多久。</li>
           <li><b>一键可达</b>开始休息 / +1 / +5 / +15 分钟，暂停、跳过、专注会话触手可及。</li>

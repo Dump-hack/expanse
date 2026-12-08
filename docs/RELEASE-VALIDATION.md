@@ -138,3 +138,8 @@ ARM64、x64 安装包的 PE 资源均包含 `icons/icon.ico` 的六个图标尺�
 - Apple Silicon 和 Intel 两份 DMG 均核对为 `com.expanse` 1.0.1，挂载后通过镜像、二进制架构和 `Expanse_sign` 签名验证。Intel Mac 实机启动未验证。
 - Windows 11 ARM64 虚拟机依次安装并启动 x64 仿真版和 ARM64 原生版，安装包与主程序均为 1.0.1，可响应的主窗口显示「憩眺」。升级前后设置文件与启动命令一致，最后保留 ARM64 版。两份 Windows 安装包均为未签名的 Release 构建。
 - JavaScript 23 项通过，macOS Rust 266 项通过、4 项既有忽略。四个安装包及通过复核的 `SHA256SUMS.txt` 位于 `dist/expanse-1.0.1/`。
+
+### 2026-12-08 Expanse 开发预览
+
+- macOS 本机的 Vite 托盘原型构建通过。`/api/expanse-stats` 返回预期结构，跨站请求返回 403，非 GET 请求返回 405。
+- 在 macOS 用临时 Chrome 配置运行演示录制器。预览页显示 Expanse，实际 App 页面正常注入测试接口，版本接口返回 1.0.1，成功录制 14 帧。

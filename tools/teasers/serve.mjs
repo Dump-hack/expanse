@@ -1,4 +1,4 @@
-// Static server: "/" -> this folder, "/app/" -> Yonder app/src (HTML gets the Tauri stub injected).
+// Static server: "/" -> this folder, "/app/" -> Expanse app/src (HTML gets the Tauri stub injected).
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";

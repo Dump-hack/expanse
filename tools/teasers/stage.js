@@ -1,4 +1,4 @@
-// Teaser stage: fake desktop + real Yonder pages in iframes, driven by a scripted timeline.
+// Teaser stage: fake desktop + real Expanse pages in iframes, driven by a scripted timeline.
 const W = 1600, H = 1000;
 const scene = new URLSearchParams(location.search).get("scene") || "hero";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
