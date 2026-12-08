@@ -115,6 +115,7 @@ test("multidevice extensions await authority and serialize distinct rapid clicks
   const one = tray.node('[data-add-minutes="1"]');
   const five = tray.node('[data-add-minutes="5"]');
   const take = tray.node('[data-current-action="take_break"]');
+  assert.equal(tray.node(".tray-current-scope").textContent, "Shared timer · 3/4 devices online");
   one.click();
   five.click();
   await afterRequests();
@@ -136,6 +137,7 @@ test("multidevice extensions await authority and serialize distinct rapid clicks
   await afterRequests();
   assert.equal(tray.notice(), "Delayed by 5 minutes");
   assert.equal(tray.node(".tray-current-ring-value").textContent, "960");
+  assert.equal(tray.node(".tray-current-scope").textContent, "Shared timer · 4/4 devices online");
 });
 
 test("a replacement session discards the old receipt and closes a stale pause picker", async () => {
@@ -157,8 +159,10 @@ test("a replacement session discards the old receipt and closes a stale pause pi
   assert.equal(pause.getAttribute("aria-expanded"), "false");
   tray.emit(state({ session: "session-b", connection: "reconnecting", canAct: false }));
   assert.equal(take.disabled, true);
+  assert.equal(tray.node(".tray-current-scope").textContent, "Shared timer reconnecting");
   tray.emit(state({ connection: "temporary_standalone", devices: 1 }));
   assert.equal(take.disabled, false);
+  assert.equal(tray.node(".tray-current-scope").textContent, "Offline · Local timer");
 });
 
 test("timeouts refresh the timer without retrying", async () => {

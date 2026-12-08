@@ -190,6 +190,13 @@
   line-height: 1.15;
 }
 
+.tray-current-scope {
+  margin: 0 0 7px;
+  color: var(--fg2);
+  font-size: 12px;
+  text-align: center;
+}
+
 .tray-current-primary-actions .tray-current-primary {
   color: var(--fg);
   background: var(--btn);

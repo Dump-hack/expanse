@@ -29,6 +29,16 @@ function duration(secs) {
   return t("{h}h {m}m", { h: hours, m: minutes % 60 });
 }
 
+function timerScope(sync) {
+  if (!sync) return "";
+  if (sync.connection === "temporary_standalone") return t("Offline · Local timer");
+  if (sync.connection === "listening") return t("Waiting for a client");
+  if (sync.connection !== "connected") return t("Shared timer reconnecting");
+  const online = sync.devices;
+  const total = sync.total_devices || online;
+  return t("Shared timer · {n}/{total} devices online", { n: online, total });
+}
+
 function countdown(snapshot) {
   if (!snapshot?.tray?.ready) {
     return { tone: "neutral", symbol: "hourglass_top", label: t("Reading timer"), value: EMPTY };
@@ -120,6 +130,7 @@ export function createTrayCurrent(root, { onAction, onEmergencyExit, onLayout })
         </div>
       </div>
       <p class="tray-current-ring-note" hidden></p>
+      <p class="tray-current-scope" hidden></p>
       <div class="tray-current-primary-actions">
         <button type="button" class="tray-current-primary" data-current-action="take_break"></button>
         ${ADD_MINUTES.map((n) => `<button type="button" class="tray-current-add" data-add-minutes="${n}"></button>`).join("")}
@@ -171,6 +182,7 @@ export function createTrayCurrent(root, { onAction, onEmergencyExit, onLayout })
   const ringValue = find(".tray-current-ring-value");
   const ringDetail = find(".tray-current-ring-detail");
   const note = find(".tray-current-ring-note");
+  const scope = find(".tray-current-scope");
   const announcement = find(".tray-current-announcement");
   const take = find('[data-current-action="take_break"]');
   const pause = find('[data-current-action="pause"]');
@@ -306,6 +318,9 @@ export function createTrayCurrent(root, { onAction, onEmergencyExit, onLayout })
     ringDetail.textContent = data.detail || "";
     ringDetail.hidden = !data.detail;
     paintNote(data.note);
+    const scopeLabel = timerScope(snapshot?.sync);
+    scope.hidden = !scopeLabel;
+    scope.textContent = scopeLabel;
 
     const canAct = !!(state?.ready && state?.can_act);
     const paused = state?.ready && snapshot.phase === "paused";
