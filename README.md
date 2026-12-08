@@ -6,9 +6,33 @@
   <img src="app/src-tauri/icons/icon.png" width="200" alt="Expanse app icon">
 </p>
 
-**Expanse is a free, open-source LookAway alternative for macOS.** Set up 20-20-20 eye breaks, longer rests, and posture and blink reminders. Smart Pause holds reminders during calls and other activity you choose, and the menu bar gives you quick control over the next break.
+**Expanse is a free, open-source alternative to LookAway for macOS and Windows.** Set up 20-20-20 eye breaks, longer rests, and posture or blink reminders. Pick up the same break timer when you switch computers, and control it straight from the menu bar or system tray.
 
-Use Expanse on one computer or share work and break timers and statistics across up to 21 Mac and Windows computers on the same local network. If one client disconnects, the other connected devices stay in sync. The disconnected device keeps timing locally and rejoins automatically. [Download Expanse](https://github.com/Dump-hack/expanse/releases)
+[Download Expanse](https://github.com/Dump-hack/expanse/releases) · [LAN sharing group](#multi-device-lan-sharing-group) · [Tray card](#menu-bar-and-system-tray-card)
+
+## Multi-device LAN sharing group
+
+**One break schedule across up to 21 computers.** Create a group on one Mac or Windows PC, then paste an invitation on each additional computer on the same local network. When you switch from your Mac to a Windows PC, you can continue the same work or rest cycle and see the same shared statistics.
+
+<p align="center">
+  <img src="media/readme/device-sync-en.webp" width="960" alt="Device sync shows three of four computers connected, with an invitation button and the status of each device.">
+</p>
+
+The host can invite or remove individual devices. If a device drops offline, the other connected devices stay in sync. The offline device keeps timing locally and automatically rejoins when it can reach the host again. [Set up a sharing group](#connect-your-devices)
+
+## Menu bar and system tray card
+
+**See when your next break is due and act without opening Settings.** Left-click the Expanse icon in the macOS menu bar or Windows system tray to open the card. If you use a sharing group, the card shows how many devices are online and when the timer reconnects or switches to local timing.
+
+<p align="center">
+  <img src="media/readme/tray-en.webp" width="1080" alt="Three Expanse tray views side by side: the next break countdown and quick actions, daily screen score and statistics, and a monthly score calendar.">
+</p>
+
+- **Current** shows the countdown. Start a break, add 1, 5, or 15 minutes, pause or skip, or start a focus session.
+- **Statistics** shows your daily screen score, break completion, and screen time.
+- **Calendar** opens from Statistics so you can browse past days and see each day's score.
+
+*Screenshots show the English interface with example devices and activity.*
 
 ## Comparison with Yonder and LookAway
 
