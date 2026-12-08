@@ -647,6 +647,112 @@ mod tests {
     }
 
     #[test]
+    fn three_devices_keep_independent_edits_regardless_of_delivery_order() {
+        let base = Settings::default();
+        let snapshot = SettingEntries::from_settings(&base, 1, 100);
+        let mut host = base.clone();
+        host.work_mins = 33;
+        let mut first = base.clone();
+        first.break_secs = 45;
+        let mut second = base.clone();
+        second.focus.work_mins = 41;
+        let updates = [
+            edit(&snapshot, &base, &host, 110, "host"),
+            edit(&snapshot, &base, &first, 110, "first-client"),
+            edit(&snapshot, &base, &second, 110, "second-client"),
+        ];
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let mut merged = snapshot.clone();
+            for index in order {
+                assert!(merged.merge_versioned(&updates[index]).unwrap());
+            }
+            let mut settings = base.clone();
+            settings.hooks.on_break_end = "local hook".into();
+            merged.apply_to(&mut settings).unwrap();
+            assert_eq!(
+                (
+                    settings.work_mins,
+                    settings.break_secs,
+                    settings.focus.work_mins
+                ),
+                (33, 45, 41)
+            );
+            assert_eq!(settings.hooks.on_break_end, "local hook");
+            for (index, key) in ["work_mins", "break_secs", "focus.work_mins"]
+                .into_iter()
+                .enumerate()
+            {
+                assert_eq!(merged.version(key), updates[index].version(key));
+            }
+        }
+    }
+
+    #[test]
+    fn two_persisted_offline_queues_converge_with_a_conflicting_host_edit() {
+        let base = Settings::default();
+        let snapshot = SettingEntries::from_settings(&base, 7, 100);
+        let mut host = base.clone();
+        host.work_mins = 35;
+        host.volume = 0.4;
+        let mut first = base.clone();
+        first.work_mins = 45;
+        first.break_secs = 42;
+        let mut second = base.clone();
+        second.work_mins = 55;
+        second.focus.work_mins = 37;
+
+        let mut host_entries = snapshot.clone();
+        host_entries
+            .merge_versioned(&edit(&snapshot, &base, &host, 110, "device-a"))
+            .unwrap();
+        let first_pending = edit(&snapshot, &base, &first, 120, "device-b");
+        let second_pending = edit(&snapshot, &base, &second, 120, "device-c");
+        let storage = tempfile::tempdir().unwrap();
+        let first_path = storage.path().join("first-pending.json");
+        let second_path = storage.path().join("second-pending.json");
+        crate::lan_state::write(&first_path, &first_pending).unwrap();
+        crate::lan_state::write(&second_path, &second_pending).unwrap();
+
+        for paths in [[&first_path, &second_path], [&second_path, &first_path]] {
+            let mut merged = host_entries.clone();
+            for path in paths {
+                let mut pending: SettingEntries = crate::lan_state::read(path).unwrap();
+                pending.retain_newer_than(&merged);
+                assert!(!pending.is_empty());
+                assert!(merged.merge_versioned(&pending).unwrap());
+            }
+            let mut settings = base.clone();
+            merged.apply_to(&mut settings).unwrap();
+            assert_eq!(
+                (
+                    settings.work_mins,
+                    settings.break_secs,
+                    settings.focus.work_mins
+                ),
+                (55, 42, 37)
+            );
+            assert_eq!(settings.volume, 0.4);
+            assert_eq!(
+                merged.version("work_mins"),
+                second_pending.version("work_mins")
+            );
+
+            for path in paths {
+                let mut pending: SettingEntries = crate::lan_state::read(path).unwrap();
+                pending.retain_newer_than(&merged);
+                assert!(pending.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn local_modifications_record_metadata_for_private_and_shared_leaves() {
         let old = Settings::default();
         let mut desired = old.clone();
