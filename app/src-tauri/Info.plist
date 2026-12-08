@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>Expanse connects paired Macs on the local network to synchronize work and break timers.</string>
+  <string>Expanse connects paired devices on the local network to synchronize work and break timers.</string>
 </dict>
 </plist>
