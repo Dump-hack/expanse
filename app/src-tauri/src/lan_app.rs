@@ -1335,6 +1335,10 @@ impl LanApp {
                     } else {
                         let backup = self.group_path(&runtime.group_id, "prejoin-settings.json");
                         settings = Settings::load(&backup);
+                        #[cfg(target_os = "macos")]
+                        {
+                            settings.video_playback_presence = core.settings.video_playback_presence;
+                        }
                         config = lan_state::read::<SettingsFileMetadata>(&backup)
                             .map_err(|error| format!("Cannot restore pre-join settings: {error}"))?.config;
                     }
@@ -1423,6 +1427,8 @@ impl LanApp {
             background,
             sounds,
             css,
+            #[cfg(target_os = "macos")]
+            has_video_playback_preference: true,
         })
     }
 
@@ -1451,6 +1457,12 @@ impl LanApp {
         }
         let st = state(app);
         let mut core = st.core.lock().unwrap();
+        #[cfg(target_os = "macos")]
+        let backup = {
+            let mut backup = backup;
+            backup.preserve_unspecified_playback_preference(&core.settings);
+            backup
+        };
         let desired = backup.settings.clone();
         let changes = setting_entries::changes(&core.settings, &desired);
         setting_assets::restore_backup_assets(&self.dir, &backup, || {
@@ -3564,6 +3576,12 @@ fn apply_local_setting_changes(target: &mut Settings, base: &Settings, desired: 
     }
     for (field, old, new) in [
         (&mut target.onboarded, base.onboarded, desired.onboarded),
+        #[cfg(target_os = "macos")]
+        (
+            &mut target.video_playback_presence,
+            base.video_playback_presence,
+            desired.video_playback_presence,
+        ),
         (
             &mut target.shortcuts_opt_in,
             base.shortcuts_opt_in,
@@ -3813,6 +3831,24 @@ fn validate_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn playback_preference_is_saved_locally_and_omitted_from_shared_settings() {
+        let before = Settings::default();
+        let desired = Settings {
+            video_playback_presence: true,
+            ..before.clone()
+        };
+        let mut local = before.clone();
+        assert!(apply_local_setting_changes(&mut local, &before, &desired));
+        assert!(local.video_playback_presence);
+        assert!(setting_entries::changes(&before, &desired).is_empty());
+        let entries = SettingEntries::from_settings(&desired, 1, 1);
+        assert!(entries.version("video_playback_presence").is_none());
+        assert!(apply_local_setting_changes(&mut local, &desired, &before));
+        assert!(!local.video_playback_presence);
+    }
 
     #[test]
     fn backup_uses_the_effective_settings_and_matching_lan_assets() {

@@ -1504,6 +1504,8 @@ function supportsDeviceSync() {
 }
 
 function renderAll() {
+  // Platform extensions supplied by the native window can mount before the common bindings.
+  document.dispatchEvent(new CustomEvent("expanse-settings-render", { detail: { get, invoke, toast } }));
   const logging = $("#runtimeLogging");
   if (runtimeLoggingAvailable) {
     $("#openLogs").onclick = () => invoke("open_logs_folder");

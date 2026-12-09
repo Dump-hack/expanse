@@ -47,6 +47,18 @@ fn ends(fx: &[Effect]) -> usize {
     count(fx, |e| matches!(e, Effect::EndBreak { .. }))
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn viewing_activity_does_not_look_like_typing_when_a_break_is_due() {
+    let mut settings = test_settings();
+    settings.wait_while_typing = true;
+    let mut c = core(settings);
+    tick_n(&mut c, 59, 3);
+    let viewing = TickIdle { input: Some(900), effective: Some(0), natural: Some(0) };
+    assert_eq!(starts(&c.tick_with_idle(viewing, None)), 1);
+    assert_eq!(c.e.typing_wait, 0);
+}
+
 #[test]
 fn a_wall_clock_jump_into_a_planned_break_window_does_not_start_it() {
     let mut core = planned_break_core();
@@ -126,10 +138,11 @@ fn a_planned_break_can_start_after_an_offline_recross_of_a_skipped_window() {
     let mut offline = core(host.settings.clone());
     offline.resume_offline(Some(&host.offline_cadence()), &host.snapshot(), jumped * 1_000, Duration::ZERO);
     assert_eq!(offline.e.planned_clock_skips.len(), 1);
-    assert_eq!(starts(&offline.tick_inner(0, None, jumped + 1, None, true, 1, None)), 0);
-    assert_eq!(starts(&offline.tick_inner(0, None, due - 1, None, true, 1, None)), 0);
+    let active = || TickIdle::from_input(Some(0));
+    assert_eq!(starts(&offline.tick_inner(active(), None, jumped + 1, None, 1, None)), 0);
+    assert_eq!(starts(&offline.tick_inner(active(), None, due - 1, None, 1, None)), 0);
     assert!(offline.e.planned_clock_skips.is_empty());
-    assert_eq!(starts(&offline.tick_inner(0, None, due, None, true, 1, None)), 1);
+    assert_eq!(starts(&offline.tick_inner(active(), None, due, None, 1, None)), 1);
     assert_eq!(offline.e.brk.as_ref().unwrap().kind, "planned");
 }
 

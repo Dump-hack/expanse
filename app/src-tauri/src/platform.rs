@@ -117,18 +117,14 @@ pub fn idle_secs() -> u64 {
 }
 
 #[cfg(target_os = "macos")]
-pub fn idle_secs() -> u64 {
+pub(crate) fn observed_idle_secs() -> Option<u64> {
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
         fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
     }
     // kCGEventSourceStateCombinedSessionState = 0, kCGAnyInputEventType = ~0
     let s = unsafe { CGEventSourceSecondsSinceLastEventType(0, u32::MAX) };
-    if s.is_finite() && s > 0.0 {
-        s as u64
-    } else {
-        0
-    }
+    (s.is_finite() && s >= 0.0 && s < u64::MAX as f64).then(|| s as u64)
 }
 
 /// Parse `gdbus call` output such as `(uint64 1234,)` or `(uint32 1234,)`

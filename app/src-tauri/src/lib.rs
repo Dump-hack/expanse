@@ -21,6 +21,8 @@ mod tray_backdrop;
 #[cfg(windows)]
 #[path = "tray_backdrop_windows.rs"]
 mod tray_backdrop;
+#[cfg(target_os = "macos")]
+mod video_presence;
 mod wayland_idle;
 
 use engine::{Core, Effect, Snapshot};
@@ -124,6 +126,8 @@ struct BreakWins {
 struct AppState {
     core: Mutex<Core>,
     lan: lan_app::LanApp,
+    #[cfg(target_os = "macos")]
+    video_presence: video_presence::Controller,
     paths: Paths,
     /// Serializes local attachment edits with settings backup and restore.
     settings_assets: Mutex<()>,
@@ -221,7 +225,9 @@ fn open_settings(app: &AppHandle) {
     // No native title bar: macOS keeps its traffic lights over the sidebar,
     // Windows/Linux get window controls drawn by the page itself.
     #[cfg(target_os = "macos")]
-    let builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
+    let builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .initialization_script(include_str!("video_presence/settings.js"));
     #[cfg(not(target_os = "macos"))]
     let builder = builder.decorations(false).shadow(true);
     let _ = builder
@@ -2134,6 +2140,24 @@ fn relabel_tray(app: &AppHandle) {
 
 // ------------------------------------------------------ screen recording permission
 
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn video_playback_presence_status(app: AppHandle) -> &'static str {
+    let st = state(&app);
+    let enabled = st.core.lock().unwrap().settings.video_playback_presence;
+    st.video_presence.status(enabled)
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn open_video_playback_accessibility_settings() -> Result<(), String> {
+    std::process::Command::new("/usr/bin/open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
 /// Where the settings window was when Expanse asked for Screen Recording permission.
 /// macOS then offers to "Quit & Reopen" Expanse, and the window comes back here.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -2320,6 +2344,11 @@ fn spawn_ticker(app: AppHandle) {
             next += cadence;
             if next <= now { next = now + cadence; }
             frame += 1;
+            #[cfg(target_os = "macos")]
+            let observed_idle = platform::observed_idle_secs();
+            #[cfg(target_os = "macos")]
+            let idle = observed_idle.unwrap_or(0);
+            #[cfg(not(target_os = "macos"))]
             let idle = platform::idle_secs();
             let settings = state(&app).core.lock().unwrap().settings.clone();
             let on_break = state(&app).core.lock().unwrap().e.brk.is_some();
@@ -2347,13 +2376,22 @@ fn spawn_ticker(app: AppHandle) {
                 _ => lan_state::Protection::App,
             });
             if state(&app).lan.tick(&app, idle, protection) {
+                #[cfg(target_os = "macos")]
+                state(&app).video_presence.restrict_for_lan();
                 if on_break && frame % 2 == 0 { sync_break_windows(&app); }
                 continue;
             }
             let reason = hold.map(|h| h.0.text(lang));
             with_core(&app, |c| {
                 c.e.smart_fullscreen = fullscreen_only;
-                c.tick(idle, reason)
+                #[cfg(target_os = "macos")]
+                {
+                    state(&app).video_presence.tick(c, observed_idle, reason)
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    c.tick(idle, reason)
+                }
             });
             if on_break && frame % 2 == 0 {
                 sync_break_windows(&app);
@@ -2619,6 +2657,8 @@ pub fn run() {
             app.manage(AppState {
                 core: Mutex::new(core),
                 lan,
+                #[cfg(target_os = "macos")]
+                video_presence: video_presence::Controller::new(),
                 paths,
                 settings_assets: Mutex::new(()),
                 evening: Mutex::new(evening::Controller::default()),
@@ -2707,6 +2747,10 @@ pub fn run() {
             open_logs_folder,
             screen_access,
             request_screen_access,
+            #[cfg(target_os = "macos")]
+            video_playback_presence_status,
+            #[cfg(target_os = "macos")]
+            open_video_playback_accessibility_settings,
             take_resume
         ])
         .build(tauri::generate_context!())

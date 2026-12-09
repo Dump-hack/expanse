@@ -58,7 +58,7 @@ A3 在哔哩哔哩普通窗口与全屏验证了 AX 时间线。视频完全遮�
 
 #### 3.1.2 当前能实现的范围
 
-**当前已有哔哩哔哩 macOS 单机的只读开发轨迹。** 在 macOS 15.7.3（24G419）arm64 和哔哩哔哩 1.17.1（1.17.1.4421）上，开发进程用已有辅助功能授权跟踪视频时间。另一次对照用已有录屏授权观察到已知遮挡。AX 命中与窗口元数据联合验证尚未完成，正式计时仍按现有输入规则。 [实测环境与轨迹](Expanse_Video_Playback_Presence_Acceptance_Record.md)
+**macOS 单机增强已进入开发版验收。** 在 macOS 15.7.3（24G419）arm64 和哔哩哔哩 1.17.1（1.17.1.4421）上，开发进程用已有辅助功能授权跟踪视频时间。另一次对照用已有录屏授权观察到已知遮挡。开发版已接入 AX 与窗口元数据检测，并通过仅在 Mac 提供的本机开关启用。开关默认关闭。实机支持范围以独立验收记录为准。 [实测环境与轨迹](Expanse_Video_Playback_Presence_Acceptance_Record.md)
 
 | 场景 | 已验证的能力 | 首版单机验收口径 |
 | --- | --- | --- |
@@ -88,8 +88,8 @@ A3 在哔哩哔哩普通窗口与全屏验证了 AX 时间线。视频完全遮�
 ### 3.3 按目标系统编译和打包
 
 - **Rust 后端**按目标系统使用 `#[cfg(target_os = "macos")]` 编译播放探测、FFI、证据状态、监听注册、专用设置字段及 Tauri 接口和注册项。新增依赖和本功能若需的 Tauri capability 声明也按目标隔离。Windows 和其他非 macOS 构建在编译期排除专用实现与链接依赖。使用 Tauri/Cargo 的构建目标区分本机编译与交叉编译产物。 [现有目标依赖](../app/src-tauri/Cargo.toml#L58) · [现有 macOS HAL 模块](../app/src-tauri/src/platform.rs#L728) · [现有 Tauri capability](../app/src-tauri/capabilities/default.json)
-- **设置资源**目前由 Tauri 的 `frontendDist` 从共享 `app/src` 递归嵌入。按实际目标 triple 和 dev/release 配置生成独立的前端资源目录，只有 macOS 目标合入模板、翻译、专用绑定和能力提示。生成步骤不原地改写共享目录。目录隔离须覆盖不清理的连续构建和现有并行入口。可以使用 Tauri hook 提供的 `TAURI_ENV_TARGET_TRIPLE` 和 `TAURI_ENV_DEBUG`，不依赖构建宿主系统。`TAURI_ENV_DEBUG` 按字符串判断，`true` 为 debug，`false` 或未设置按 release 路径处理，按锁定 CLI 的实际环境验证。同目标同配置可能并行时隔离每次构建的工作目录或串行生成。实际 `frontendDist` 配置覆盖、临时 ACL、额外打包资源和缓存也按构建隔离。验收同时检查生成清单、实际 `frontendDist`、最终内嵌资源和安装后的设置页。清单覆盖模板、翻译、JS 和存在时的 source map，核对命令注册与链接配置。 [现有前端资源配置](../app/src-tauri/tauri.conf.json#L6) · [Tauri 资源嵌入规则](https://v2.tauri.app/reference/config/#frontenddist) · [Tauri 构建目标环境](https://v2.tauri.app/reference/environment-variables/#tauri-cli-hook-commands)
-- **构建入口**现有 macOS 本地 dev 使用 `tauri build --debug`，因此资源生成需覆盖 `tauri build` 的 debug 和 release，同时使 `npm run dev` 的 `tauri dev` 热更新入口使用同一目标规则。验收覆盖本地 Mac 两种架构、Windows 两种交叉目标及适用的发布工作流。若发布 macOS Universal，核对两个切片。正式构建依照项目约定在明确要求后执行。 [前端命令](../app/package.json#L7) · [macOS 本地构建](../scripts/build-app.sh#L194) · [macOS 正式入口](../scripts/release-macos.sh#L85) · [Windows 交叉编译](../scripts/build-windows-cross.sh#L44) · [CI 发布目标](../.github/workflows/release.yml#L15)
+- **设置资源** Tauri 继续嵌入共享 `app/src`。专用设置脚本放在 `app/src-tauri/src/video_presence/`，由 macOS 目标通过 `include_str!` 嵌入并随设置窗口初始化。脚本包含开关、翻译和能力提示。各目标共用设置页渲染事件，构建时不需要改写共享资产或生成目录。验收检查程序及安装包内的实际资源、命令注册、链接和安装后的设置页。 [共享前端配置](../app/src-tauri/tauri.conf.json#L6) · [macOS 设置脚本](../app/src-tauri/src/video_presence/settings.js)
+- **构建入口** `tauri dev` 和 `tauri build` 的 debug、release 均由 Rust 的目标系统条件选择专用资源。验收覆盖本地 Mac 两种架构、Windows 两种交叉目标及适用的发布工作流。若发布 macOS Universal，核对两个切片。正式构建依照项目约定在明确要求后执行。 [前端命令](../app/package.json#L7) · [macOS 本地构建](../scripts/build-app.sh#L194) · [macOS 正式入口](../scripts/release-macos.sh#L85) · [Windows 交叉编译](../scripts/build-windows-cross.sh#L44) · [CI 发布目标](../.github/workflows/release.yml#L15)
 - 共用计时引擎和 LAN 活动摘要继续用于现有跨平台协同。Windows 本机活动仍取原有输入和系统状态。同组 Mac 可按 §4.5 提交有效活动摘要，Windows 主机按既有协同规则处理。Mac 本机保存开关并计算能力状态，两者均不随 LAN 配置下发。 [现有平台采样入口](../app/src-tauri/src/lib.rs#L2308) · [现有活动摘要](../app/src-tauri/src/lan_state.rs#L50)
 
 ## 4. 计时与协同设计
@@ -106,7 +106,7 @@ A3 在哔哩哔哩普通窗口与全屏验证了 AX 时间线。视频完全遮�
 
 播放与可见性证据按会话代次、播放器进程实例、窗口生命周期、实际播放器容器及其可观察的播放代次关联。进度回退或异常跳转、总时长变化、播放器容器或时间节点重建、已观察到的换片、窗口或进程退出及 ID 重用，均废弃旧证据并建立新基线。取得新鲜连续推进与可见性后才恢复覆盖。可用公开的临时媒体会话标识辅助归因。对哔哩哔哩支持的 `AXObserver` 通知逐项实测。属性变化和节点销毁等通知可加快重新观察，属性变化本身不刷新许可。通知缺失时保留低频轮询。 [现有窗口元数据入口](../app/src-tauri/src/platform.rs#L544) · [Apple AX 通知注册](https://developer.apple.com/documentation/applicationservices/1462089-axobserveraddnotification)
 
-播放代次表示可观察到的连续播放。同一已确认可见的播放容器内，若同总时长换片没有暴露切换信号，时间线仍持续产生合理且新鲜的推进，可继续判为观看。这种情况的验收只断言观看计时正确。首版遇到多个无法分辨的播放器或窗口候选时记为未知。后台播放器的进度不能和可见首页的窗口证据组合。若后续验证支持多实例，最后一个有效许可退出才建立全局空闲锚点。
+播放代次表示可观察到的连续播放。哔哩哔哩 1.17.1 在进度推进和整秒重复时都可能替换当前时间的文本节点。同一窗口的播放器容器、时间行、分隔符和总时长节点仍相同时，读取该位置的新文本并沿用原代次。只有合理推进的值才续期。同一已确认可见的播放容器内，若同总时长换片没有暴露切换信号，时间线仍持续产生合理且新鲜的推进，可继续判为观看。这种情况的验收只断言观看计时正确。首版遇到多个无法分辨的播放器或窗口候选时记为未知。后台播放器的进度不能和可见首页的窗口证据组合。若后续验证支持多实例，最后一个有效许可退出才建立全局空闲锚点。
 
 每条观察保留实例身份、会话和来源代次、同来源可排序序号、实际观察时刻及结论（确认播放、确认停止、未知）。观察时刻取信号实际取得的本机单调时间。查询跨过锁屏、切源、播放器退出等边界，或结果重复、与当前代次不符、比最近接受结果更旧、到消费时已失效，均不得重新开启或续期。同一代次内迟到的播放结果不能覆盖更新的停止结果。退出后，再次开启覆盖须有退出边界之后取得的新证据。
 
@@ -125,7 +125,7 @@ A3 在哔哩哔哩普通窗口与全屏验证了 AX 时间线。视频完全遮�
 
 `spawn_ticker` 每轮先处理会话和证据截止、归并新鲜观察并确定退出锚点，再取同一份本机活动结果交给单机引擎或 LAN。若该轮在离开阈值或自然休息阈值边界已经确认新播放，先应用这次有效活动，再由引擎分类和记账。之前已合法入账的自然休息保留，迟到观察不能回填历史时长。当前 ticker 跳过错过的周期，正常工作分支每轮只推进一秒。保留进行中休息、手动暂停、办公时间、到点休息和智能暂停的原有处理顺序。 [计时入口](../app/src-tauri/src/lib.rs#L2308) · [引擎处理顺序](../app/src-tauri/src/engine.rs#L1070) · [工作及专注累计](../app/src-tauri/src/engine.rs#L1175) · [打字等待](../app/src-tauri/src/engine.rs#L1246)
 
-现有 macOS `idle_secs()` 将未通过检查的样本折成 0，单机 `Core::tick` 默认收到已确认的 `idle`。当前引擎用同一个值处理离开、自然休息和打字等待。阶段 B 须在 macOS 集成路径分开表达下表三项，保留旧入口和现有 LAN 权威计时语义。 [输入空闲实现](../app/src-tauri/src/platform.rs#L119) · [当前引擎入口](../app/src-tauri/src/engine.rs#L1012) · [离开与自然休息分支](../app/src-tauri/src/engine.rs#L1149) · [打字等待](../app/src-tauri/src/engine.rs#L1246)
+原空闲入口将未通过检查的样本折成 0，并使用同一个空闲值处理离开、自然休息和打字等待。macOS 单机增强路径分开表达下表三项。旧入口和现有 LAN 权威计时保留原语义。 [输入空闲实现](../app/src-tauri/src/platform.rs#L119) · [当前引擎入口](../app/src-tauri/src/engine.rs#L1023) · [离开与自然休息分支](../app/src-tauri/src/engine.rs#L1163) · [打字等待](../app/src-tauri/src/engine.rs#L1265)
 
 | 计时输入 | 用途及更新规则 |
 | --- | --- |
@@ -202,7 +202,7 @@ A3 在哔哩哔哩普通窗口与全屏验证了 AX 时间线。视频完全遮�
 | V15 | 联机人为控制不同设备原始输入空闲为 1、58、59、60、70 和 600 秒，设备仍有效活跃。交换主机角色，另测两个远端同值 | 近期真实输入触发原有打字等待。58 秒在 59 秒之前，59 秒及以上有序平局。本机和远端的提示音归属符合 §4.4。 |
 | V16 | Mac 作主机与客户端分别保存开关并重启。测观看 600 秒后关闭、规则失配或窗口退出，以及 Mac 备份经 Windows 导入再导出后读回 Mac | 保留明确关闭偏好和本次观看截止，避免按旧输入时长立即自然休息。联机受限提示和主机权威计时一致。Windows 忽略并省略字段，Mac 读回缺字段时保留当前选择。 |
 | V17 | 反复注册和移除监听、切换输出、音频服务重启、旧回调晚到、输入接口返回无效值 | 无崩溃、悬空回调上下文或监听累积。异常输入不触发打字等待或单独确认自然休息。 |
-| V18 | 按既有入口验证 macOS Intel、Apple 芯片及 Windows x64、ARM64 的 dev 和获准的 release。测 Mac→Windows 和 Windows→Mac 不清理构建、实际并行入口、hook 的 `true`、`false`、缺省值及 Universal 双切片（如发布） | 核对生成清单、构建目标、配置与缓存、实际链接、命令注册、ACL、最终内嵌及额外资源和安装后的设置页。仅 macOS 有专用后端、依赖、设置和资源。Linux 等实际发布的非 macOS 目标做同类排除检查。 |
+| V18 | 按既有入口验证 macOS Intel、Apple 芯片及 Windows x64、ARM64 的 dev 和获准的 release。测 Mac→Windows 和 Windows→Mac 不清理构建、实际并行入口及 Universal 双切片（如发布） | 核对构建目标、实际链接、命令注册、ACL、最终内嵌及额外资源和安装后的设置页。仅 macOS 有专用后端、依赖、设置和资源。Linux 等实际发布的非 macOS 目标做同类排除检查。 |
 
 ### 量化验收与阶段放行
 
@@ -220,4 +220,4 @@ E 按 V11 的 Intel 和 Apple 芯片实测基线确定资源预算。记录测�
 
 PoC 每轮记录 macOS 版本、build 与架构，播放器版本，探针版本，窗口、目标显示器和输出路由，实际权限，真实状态标注，来源与代次、序号及观察时刻，识别与退出理由、到期时间、误判次数及检测延迟。正式集成另记真实输入、有效离开空闲、连续确认空闲、倒计时、统计前后值和协同角色。结果区分通过、失败、未验证和不适用，并附原因。每轮验证完成后更新独立验收记录。
 
-本次修订依据 V4 技术复审、现有代码、A3 实机轨迹及后续公开 API 方案。AX 命中、亮屏锁屏及 20 分钟观察属于待验证项。单机计时、统计、正式 App 授权和 LAN 均有独立验收条件。 [阶段 A3 验收记录](Expanse_Video_Playback_Presence_Acceptance_Record.md)
+本次修订依据 V4 技术复审、现有代码、A3 实机轨迹及后续开发版结果。Apple 芯片 Mac 的 B 站普通窗口和全屏已取得 AX 命中、跨 15 分钟单机计时、暂停和恢复的实机证据。兼容性、更多音量与会话组合及 LAN 仍按各自验收条件验证。 [实机验收记录](Expanse_Video_Playback_Presence_Acceptance_Record.md)

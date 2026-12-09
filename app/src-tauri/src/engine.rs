@@ -342,6 +342,18 @@ impl SavedState {
     }
 }
 
+pub(crate) struct TickIdle {
+    pub(crate) input: Option<u64>,
+    pub(crate) effective: Option<u64>,
+    pub(crate) natural: Option<u64>,
+}
+
+impl TickIdle {
+    pub(crate) fn from_input(input: Option<u64>) -> Self {
+        Self { input, effective: input, natural: input }
+    }
+}
+
 pub struct Core {
     pub settings: Settings,
     pub stats: Stats,
@@ -1010,7 +1022,12 @@ impl Core {
     // ---------------------------------------------------------------- tick
 
     pub fn tick(&mut self, idle: u64, smart: Option<String>) -> Vec<Effect> {
-        self.tick_inner(idle, smart, now_epoch(), None, true, 1, None)
+        self.tick_inner(TickIdle::from_input(Some(idle)), smart, now_epoch(), None, 1, None)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn tick_with_idle(&mut self, idle: TickIdle, smart: Option<String>) -> Vec<Effect> {
+        self.tick_inner(idle, smart, now_epoch(), None, 1, None)
     }
 
     #[cfg(test)]
@@ -1029,11 +1046,10 @@ impl Core {
     ) -> Vec<Effect> {
         self.group_now = Some(monotonic_time);
         self.tick_inner(
-            idle.unwrap_or(AWAY_SECS),
+            TickIdle::from_input(idle),
             smart,
             monotonic_time,
             Some(end_utc),
-            idle.is_some(),
             break_step,
             planned_clock_secs,
         )
@@ -1041,11 +1057,10 @@ impl Core {
 
     fn tick_inner(
         &mut self,
-        idle: u64,
+        idle: TickIdle,
         smart: Option<String>,
         now: i64,
         group_end_utc: Option<i64>,
-        confirmed: bool,
         break_step: u64,
         planned_clock_secs: Option<i64>,
     ) -> Vec<Effect> {
@@ -1148,7 +1163,9 @@ impl Core {
 
         // Idle handling: away for long enough counts as a natural break.
         let reset_after = self.settings.idle_reset_mins.max(1) as u64 * 60;
-        if confirmed && idle >= reset_after && !(group && self.e.smart_reason.is_some()) {
+        if idle.natural.is_some_and(|seconds| seconds >= reset_after)
+            && !(group && self.e.smart_reason.is_some())
+        {
             if !self.e.natural_counted && self.e.work_secs > 0 {
                 self.e.natural_counted = true;
                 self.day_at(now_epoch()).natural_breaks += 1;
@@ -1163,9 +1180,9 @@ impl Core {
             self.hide_prebreak(&mut fx);
             return fx;
         }
-        self.e.away = idle >= AWAY_SECS;
+        self.e.away = idle.effective.unwrap_or(AWAY_SECS) >= AWAY_SECS;
         if self.e.away {
-            if group {
+            if group || idle.effective.is_none() {
                 self.hide_prebreak(&mut fx);
             }
             return fx;
@@ -1248,7 +1265,7 @@ impl Core {
             // keys never stop, so typing would only hold it up again.
             if self.settings.wait_while_typing
                 && !self.e.hold_overdue
-                && idle < 2
+                && idle.input.is_some_and(|seconds| seconds < 2)
                 && self.e.typing_wait < MAX_TYPING_WAIT
             {
                 self.e.typing_wait += 1;
