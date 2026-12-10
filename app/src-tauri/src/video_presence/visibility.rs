@@ -16,6 +16,13 @@ use core_graphics::window::{
 const BOUNDS_TOLERANCE: f64 = 2.0;
 const MAX_WINDOWS: isize = 512;
 
+macro_rules! log_visibility {
+    ($($arg:tt)*) => {
+        #[cfg(debug_assertions)]
+        crate::log_debug!($($arg)*);
+    };
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Rect {
     pub x: f64,
@@ -92,7 +99,7 @@ pub(super) enum Visibility {
     Unknown,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Window {
     id: u32,
     pid: i32,
@@ -111,8 +118,14 @@ fn windows(on_screen_only: bool) -> Option<Vec<Window>> {
         } else {
             0
         };
-    let list = copy_window_info(options, kCGNullWindowID)?;
+    let Some(list) = copy_window_info(options, kCGNullWindowID) else {
+        log_visibility!(
+            "video presence visibility: reason=cg_list_unavailable onscreen_only={on_screen_only}"
+        );
+        return None;
+    };
     if list.len() > MAX_WINDOWS {
+        log_visibility!("video presence visibility: reason=cg_list_limit count={} limit={MAX_WINDOWS} onscreen_only={on_screen_only}", list.len());
         return None;
     }
     // Framework-owned dictionary keys, retained for the duration of parsing.
@@ -214,9 +227,11 @@ fn classify(
     mut hit_test: impl FnMut(f64, f64) -> Hit,
 ) -> Visibility {
     if target.alpha == 0.0 {
+        log_visibility!("video presence visibility: reason=target_transparent window={target:?}");
         return Visibility::Invisible;
     }
     if target.alpha < 1.0 {
+        log_visibility!("video presence visibility: reason=target_translucent window={target:?}");
         return Visibility::Unknown;
     }
 
@@ -238,19 +253,34 @@ fn classify(
         // must also agree before treating the clip as fully covered.
         Hit::Other
     } else {
+        log_visibility!(
+            "video presence visibility: reason=partial_or_translucent_cover target_id={} overlapping_windows={:?}",
+            target.id,
+            above.iter().filter(|window| window.alpha > 0.0 && video.intersection(window.bounds).is_some()).take(8).collect::<Vec<_>>()
+        );
         return Visibility::Unknown;
     };
     const GRID: [f64; 3] = [1.0 / 6.0, 0.5, 5.0 / 6.0];
-    for row in GRID {
-        for column in GRID {
-            if hit_test(video.x + video.width * column, video.y + video.height * row) != expected {
+    for (_row_index, row) in GRID.into_iter().enumerate() {
+        for (_column_index, column) in GRID.into_iter().enumerate() {
+            let x = video.x + video.width * column;
+            let y = video.y + video.height * row;
+            let actual = hit_test(x, y);
+            if actual != expected {
+                log_visibility!("video presence visibility: reason=grid_hit_mismatch target_id={} row={} column={} x={x:.1} y={y:.1} expected={expected:?} actual={actual:?}", target.id, _row_index + 1, _column_index + 1);
                 return Visibility::Unknown;
             }
         }
     }
     match expected {
         Hit::Target => Visibility::Visible(target.id),
-        _ => Visibility::Invisible,
+        _ => {
+            log_visibility!(
+                "video presence visibility: reason=fully_covered target_id={} verified_hits=9",
+                target.id
+            );
+            Visibility::Invisible
+        }
     }
 }
 
@@ -260,13 +290,16 @@ pub(super) fn check(
     pid: i32,
     hit_test: impl FnMut(f64, f64) -> Hit,
 ) -> Visibility {
-    if !window_bounds.is_valid()
-        || !video_bounds.is_valid()
-        || !window_bounds.contains(video_bounds, BOUNDS_TOLERANCE)
-    {
+    if !window_bounds.is_valid() || !video_bounds.is_valid() {
+        log_visibility!("video presence visibility: reason=invalid_ax_bounds pid={pid}");
+        return Visibility::Unknown;
+    }
+    if !window_bounds.contains(video_bounds, BOUNDS_TOLERANCE) {
+        log_visibility!("video presence visibility: reason=player_outside_ax_window pid={pid} tolerance={BOUNDS_TOLERANCE}");
         return Visibility::Unknown;
     }
     let Ok(display_ids) = CGDisplay::active_displays() else {
+        log_visibility!("video presence visibility: reason=display_enumeration_failed pid={pid}");
         return Visibility::Unknown;
     };
     let mut intersecting = display_ids.into_iter().filter_map(|id| {
@@ -275,18 +308,26 @@ pub(super) fn check(
         bounds.intersection(video_bounds).map(|_| (display, bounds))
     });
     let Some((display, display_bounds)) = intersecting.next() else {
+        log_visibility!("video presence visibility: reason=no_display_intersection pid={pid}");
         return Visibility::Unknown;
     };
-    if intersecting.next().is_some() || !display_bounds.contains(video_bounds, 0.0) {
+    let multiple_displays = intersecting.next().is_some();
+    if multiple_displays || !display_bounds.contains(video_bounds, 0.0) {
+        log_visibility!("video presence visibility: reason=player_outside_one_display pid={pid} multiple_displays={multiple_displays} display_bounds={display_bounds:?}");
         return Visibility::Unknown;
     }
     if display.is_asleep() {
+        log_visibility!("video presence visibility: reason=display_asleep pid={pid}");
         return Visibility::Invisible;
     }
     if !display.is_active() {
+        log_visibility!("video presence visibility: reason=display_inactive pid={pid}");
         return Visibility::Unknown;
     }
     let Some(ordered) = windows(true) else {
+        log_visibility!(
+            "video presence visibility: reason=cg_onscreen_metadata_unavailable pid={pid}"
+        );
         return Visibility::Unknown;
     };
     if !ordered
@@ -294,14 +335,28 @@ pub(super) fn check(
         .any(|window| window.matches(pid, window_bounds))
     {
         let Some(all) = windows(false) else {
+            log_visibility!(
+                "video presence visibility: reason=cg_all_metadata_unavailable pid={pid}"
+            );
             return Visibility::Unknown;
         };
         let mut matching = all
             .iter()
             .filter(|window| window.matches(pid, window_bounds));
         return match (matching.next(), matching.next()) {
-            (Some(window), None) if !window.on_screen => Visibility::Invisible,
-            _ => Visibility::Unknown,
+            (Some(window), None) if !window.on_screen => {
+                log_visibility!(
+                    "video presence visibility: reason=matched_window_offscreen window={window:?}"
+                );
+                Visibility::Invisible
+            }
+            _ => {
+                log_visibility!(
+                    "video presence visibility: reason=no_unique_onscreen_cg_match pid={pid} tolerance={BOUNDS_TOLERANCE} same_pid_cg_windows={:?}",
+                    all.iter().filter(|window| window.pid == pid).take(8).collect::<Vec<_>>()
+                );
+                Visibility::Unknown
+            }
         };
     }
     classify_candidates(&ordered, window_bounds, video_bounds, pid, hit_test)
@@ -323,7 +378,30 @@ fn classify_candidates(
         return Visibility::Unknown;
     };
     if !first.bounds.contains(video_bounds, BOUNDS_TOLERANCE) {
+        log_visibility!("video presence visibility: reason=player_outside_cg_candidate window={first:?} tolerance={BOUNDS_TOLERANCE}");
         return Visibility::Unknown;
+    }
+    #[cfg(debug_assertions)]
+    {
+        let back_index = matches.last().unwrap().0;
+        log_visibility!(
+            "video presence visibility order: pid={pid} front_index={first_index} back_index={back_index} candidates={:?}",
+            matches.iter().map(|(index, window)| (*index, window.id, window.alpha, window.bounds)).collect::<Vec<_>>()
+        );
+        for (index, window) in ordered.iter().enumerate().take(back_index) {
+            if !window.matches(pid, window_bounds) && window.alpha > 0.0 {
+                if let Some(intersection) = video_bounds.intersection(window.bounds) {
+                    let band = if index < first_index {
+                        "above_front_candidate"
+                    } else {
+                        "between_candidates"
+                    };
+                    log_visibility!(
+                        "video presence visibility order: overlap_index={index} band={band} window={window:?} intersection={intersection:?}"
+                    );
+                }
+            }
+        }
     }
     if matches.len() == 1 {
         return classify(first, &ordered[..first_index], video_bounds, hit_test);
@@ -338,6 +416,7 @@ fn classify_candidates(
             || !window.on_screen
             || !window.bounds.contains(video_bounds, BOUNDS_TOLERANCE)
     }) {
+        log_visibility!("video presence visibility: reason=unsuitable_same_geometry_candidates pid={pid} candidates={:?}", matches.iter().take(8).map(|(_, window)| window).collect::<Vec<_>>());
         return Visibility::Unknown;
     }
     let last_index = matches.last().unwrap().0;

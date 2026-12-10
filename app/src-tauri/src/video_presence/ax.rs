@@ -770,8 +770,8 @@ fn hit(
     pid: i32,
     window: &CFType,
     player: &CFType,
-    x: f64,
-    y: f64,
+    (x, y): (f64, f64),
+    record: impl FnOnce(&'static str, i32),
 ) -> Hit {
     let mut value = ptr::null();
     let status = unsafe {
@@ -779,35 +779,45 @@ fn hit(
     };
     let value = owned(value).filter(is_element);
     let Some(value) = value.filter(|_| status == AX_SUCCESS) else {
+        record("invalid_or_failed_ax_hit", status);
         return Hit::Unknown;
     };
     let mut owner = 0;
-    if unsafe { AXUIElementGetPid(value.as_CFTypeRef(), &mut owner) } != AX_SUCCESS || owner <= 0 {
+    let pid_status = unsafe { AXUIElementGetPid(value.as_CFTypeRef(), &mut owner) };
+    if pid_status != AX_SUCCESS || owner <= 0 {
+        record("ax_hit_pid_unavailable", pid_status);
         return Hit::Unknown;
     }
     if owner != pid {
+        record("different_pid", owner);
         return Hit::Other;
     }
     // Never query the window or ancestry of another app.
     let Some(hit_window) = query.element(&value, "AXWindow") else {
+        record("ax_hit_window_unavailable", owner);
         return Hit::Unknown;
     };
     if hit_window != *window {
+        record("different_ax_window", owner);
         return Hit::Other;
     }
     let mut node = value;
     for _ in 0..=MAX_DEPTH {
         if node == *player {
+            record("player_ancestor", owner);
             return Hit::Target;
         }
         if node == *window {
+            record("same_window_outside_player", owner);
             return Hit::Other;
         }
         let Some(parent) = query.element(&node, "AXParent") else {
+            record("ax_hit_parent_unavailable", owner);
             return Hit::Unknown;
         };
         node = parent;
     }
+    record("ax_hit_parent_depth_limit", owner);
     Hit::Unknown
 }
 
@@ -1006,11 +1016,17 @@ impl Reader {
         }
         candidate.reading = fresh;
         let Some(window_bounds) = query.bounds(&candidate.window) else {
+            #[cfg(debug_assertions)]
+            crate::log_debug!("video presence AX visibility input: pid={pid} position_s={} duration_s={} reason=ax_window_geometry_unavailable", candidate.reading.position, candidate.reading.duration);
             return Sample::Unknown(Unconfirmed::WindowGeometryUnavailable);
         };
         let Some(video_bounds) = query.bounds(&candidate.reading.player) else {
+            #[cfg(debug_assertions)]
+            crate::log_debug!("video presence AX visibility input: pid={pid} position_s={} duration_s={} window={window_bounds:?} reason=ax_player_geometry_unavailable", candidate.reading.position, candidate.reading.duration);
             return Sample::Unknown(Unconfirmed::WindowGeometryUnavailable);
         };
+        #[cfg(debug_assertions)]
+        let mut last_hit = None;
         let result = visibility::check(window_bounds, video_bounds, pid, |x, y| {
             hit(
                 query,
@@ -1018,10 +1034,25 @@ impl Reader {
                 pid,
                 &candidate.window,
                 &candidate.reading.player,
-                x,
-                y,
+                (x, y),
+                |detail, status_or_pid| {
+                    #[cfg(debug_assertions)]
+                    {
+                        last_hit = Some((detail, status_or_pid));
+                    }
+                    #[cfg(not(debug_assertions))]
+                    let _ = (detail, status_or_pid);
+                },
             )
         });
+        #[cfg(debug_assertions)]
+        if !matches!(result, Visibility::Visible(_)) {
+            crate::log_debug!(
+                "video presence AX visibility input: pid={pid} position_s={} duration_s={} window={window_bounds:?} player={video_bounds:?} result={result:?} last_ax_hit={last_hit:?}",
+                candidate.reading.position,
+                candidate.reading.duration
+            );
+        }
         match result {
             Visibility::Invisible => Sample::Invisible,
             Visibility::Unknown => Sample::Unknown(Unconfirmed::VisibilityUnknown),
