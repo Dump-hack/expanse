@@ -177,3 +177,11 @@ ARM64、x64 安装包的 PE 资源均包含 `icons/icon.ico` 的六个图标尺�
 - 本轮构建输入与 `80abbea` 的 `app/` 和 `scripts/` 一致。相对 `89e044f` 的构建输入差异 SHA-256 为 `81024b04f22e86437da4c38fca5756b535be28dc6aeb77142fda53f7da8db072`。构建时 JavaScript 42 项、Rust 280 项通过，4 项既有 Rust 测试按配置跳过。
 - Apple Silicon 和 Intel 两份 DMG 均通过镜像完整性校验，挂载后核对 `com.expanse`、1.0.1 版本、主程序架构及 `Expanse_sign` 签名。Windows ARM64 和 x64 安装包均通过 NSIS 完整性校验，解包后核对安装器及主程序版本与主程序 PE 架构。两份 EXE 均未附加 Authenticode 签名。
 - 产物和通过复核的 `SHA256SUMS.txt` 位于 `dist/expanse-1.0.1-save-as/`。本轮使用隔离开发版验证交互，正式安装包完成结构、版本和签名状态检查。 [v1.0.1 变更日志](CHANGELOG-v1.0.1.md)
+
+### 2026-12-10 视频保活分支的 arm64 正式打包
+
+- 输入为 `codex/feat-video-playback-presence` 的 `ab5020e`，另修复 `video_presence/ax.rs` 三处调试日志在 release 中引用不可用宏的问题：仅新增 `debug_assertions` 条件，检测逻辑保持原实现。首次 release 编译复现 E0433，修复后同一标准入口成功生成 `1.0.1 / com.expanse / arm64` 的 release App。视频检测相关 debug 回归 27 项通过。
+- 系统钥匙串授权完成后，使用原有 `Expanse_sign` 身份签名，公开基准为 `system-signing-identity-com.expanse`。App 严格验签、固定叶证书指纹、`com.expanse` 指定要求和 Hardened Runtime 均校验通过。随后封装 DMG，镜像完整性、只读挂载后的包内 App 验签及主程序逐字节比对通过，挂载已卸载。未更改钥匙串信任或访问设置。
+- 构建、初次失败、修复补丁和回归日志在 `app/src-tauri/target/release-20261210-ab5020e/`。既有视频功能待补测项保持原验收状态。
+
+- 产物：`dist/expanse-1.0.1-arm64-video-presence-20261210/Expanse_1.0.1_arm64_release.dmg`，3,666,075 字节，SHA-256 为 `1905eeac6f36ad1b1d8ff5087bc96a764908d8d21ce1b49d54b1308d29cd56a4`。同目录 `SHA256SUMS.txt` 在最终交付路径复核通过。此包为自签名正式构建，未作 Apple 公证；本轮覆盖构建、签名和镜像内容验证，未覆盖安装正式 App，视频功能仍保留既有待补测范围。构建修复和本记录作为同一项 release 编译修复提交。

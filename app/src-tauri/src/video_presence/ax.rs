@@ -211,6 +211,7 @@ fn request_accessibility(application: &CFType, _pid: i32, attribute: &str) -> i3
         AXUIElementSetMessagingTimeout(application.as_CFTypeRef(), IPC_TIMEOUT_SECONDS);
         status
     };
+    #[cfg(debug_assertions)]
     crate::log_debug!(
         "video presence AX activation: pid={_pid} attribute={attribute} status={status}"
     );
@@ -604,6 +605,7 @@ fn discover(query: &Queries, window: &CFType) -> Result<Located, Unconfirmed> {
     while let Some(mut visit) = pending.pop() {
         count += 1;
         if count > MAX_NODES {
+            #[cfg(debug_assertions)]
             crate::log_debug!(
                 "video presence AX discovery: node limit visited={count} max={MAX_NODES}"
             );
@@ -680,6 +682,7 @@ fn discover(query: &Queries, window: &CFType) -> Result<Located, Unconfirmed> {
             return Ok(located);
         }
     }
+    #[cfg(debug_assertions)]
     if branch_limited {
         crate::log_debug!("video presence AX discovery: depth/children limit visited={count} max_depth={MAX_DEPTH} max_children={MAX_CHILDREN_PER_NODE}");
     }
