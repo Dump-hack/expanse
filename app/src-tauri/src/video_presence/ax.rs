@@ -821,6 +821,27 @@ fn hit(
     Hit::Unknown
 }
 
+fn focused_window_anchor(
+    query: &Queries,
+    application: &CFType,
+    window: &CFType,
+    pid: i32,
+) -> visibility::WindowAnchor {
+    let active = objc2::rc::autoreleasepool(|_| unsafe {
+        let app: *mut AnyObject =
+            msg_send![class!(NSRunningApplication), runningApplicationWithProcessIdentifier: pid];
+        if app.is_null() {
+            return false;
+        }
+        let terminated: bool = msg_send![app, isTerminated];
+        let active: bool = msg_send![app, isActive];
+        active && !terminated
+    });
+    let selected_is_focused =
+        query.element(application, "AXFocusedWindow").as_ref() == Some(window);
+    visibility::WindowAnchor::from_focus(active, selected_is_focused)
+}
+
 struct Candidate {
     window: CFType,
     path: PathToClock,
@@ -1027,7 +1048,8 @@ impl Reader {
         };
         #[cfg(debug_assertions)]
         let mut last_hit = None;
-        let result = visibility::check(window_bounds, video_bounds, pid, |x, y| {
+        let anchor = focused_window_anchor(query, application, &candidate.window, pid);
+        let result = visibility::check(window_bounds, video_bounds, pid, anchor, |x, y| {
             hit(
                 query,
                 system,
@@ -1045,6 +1067,17 @@ impl Reader {
                 },
             )
         });
+        // Reject a positive sample if the foreground/focus evidence used to
+        // narrow the CG envelope changed while its nine points were checked.
+        if matches!(result, Visibility::Visible(_))
+            && anchor == visibility::WindowAnchor::FocusedForeground
+            && focused_window_anchor(query, application, &candidate.window, pid) != anchor
+        {
+            #[cfg(debug_assertions)]
+            crate::log_debug!("video presence visibility: reason=foreground_anchor_changed_during_sample pid={pid}");
+            self.cg_window = None;
+            return Sample::Unknown(Unconfirmed::VisibilityUnknown);
+        }
         #[cfg(debug_assertions)]
         if !matches!(result, Visibility::Visible(_)) {
             crate::log_debug!(

@@ -99,6 +99,22 @@ pub(super) enum Visibility {
     Unknown,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WindowAnchor {
+    Unresolved,
+    FocusedForeground,
+}
+
+impl WindowAnchor {
+    pub(super) fn from_focus(active: bool, selected_is_focused: bool) -> Self {
+        if active && selected_is_focused {
+            Self::FocusedForeground
+        } else {
+            Self::Unresolved
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Window {
     id: u32,
@@ -288,6 +304,7 @@ pub(super) fn check(
     window_bounds: Rect,
     video_bounds: Rect,
     pid: i32,
+    anchor: WindowAnchor,
     hit_test: impl FnMut(f64, f64) -> Hit,
 ) -> Visibility {
     if !window_bounds.is_valid() || !video_bounds.is_valid() {
@@ -359,7 +376,7 @@ pub(super) fn check(
             }
         };
     }
-    classify_candidates(&ordered, window_bounds, video_bounds, pid, hit_test)
+    classify_candidates(&ordered, window_bounds, video_bounds, pid, anchor, hit_test)
 }
 
 fn classify_candidates(
@@ -367,6 +384,7 @@ fn classify_candidates(
     window_bounds: Rect,
     video_bounds: Rect,
     pid: i32,
+    anchor: WindowAnchor,
     hit_test: impl FnMut(f64, f64) -> Hit,
 ) -> Visibility {
     let matches: Vec<_> = ordered
@@ -420,10 +438,15 @@ fn classify_candidates(
         return Visibility::Unknown;
     }
     let last_index = matches.last().unwrap().0;
-    // Preserve every non-group window above ANY possible candidate, including
-    // overlays between the siblings. Matching siblings are resolved by the AX
-    // checks; they cannot be treated as independent opaque covers as well.
-    let above: Vec<Window> = ordered[..last_index]
+    // Active app + exact AX focused-window identity anchors the selected
+    // player to the front candidate. Nine exact player hits remain mandatory.
+    // Without that evidence, retain the conservative group envelope.
+    let cover_boundary = match anchor {
+        WindowAnchor::FocusedForeground => first_index,
+        WindowAnchor::Unresolved => last_index,
+    };
+    log_visibility!("video presence visibility anchor: mode={anchor:?} pid={pid} front_index={first_index} back_index={last_index} cover_boundary={cover_boundary}");
+    let above: Vec<Window> = ordered[..cover_boundary]
         .iter()
         .filter(|window| !window.matches(pid, window_bounds))
         .cloned()
@@ -431,7 +454,10 @@ fn classify_candidates(
     // This number is only a continuity token for the candidate group. It is
     // never asserted to be the CG ID of the selected AX player or used for a
     // native window operation. Keep it stable across sibling z-order changes.
-    let association_token = matches.iter().map(|(_, window)| window.id).min().unwrap();
+    let association_token = match anchor {
+        WindowAnchor::FocusedForeground => first.id,
+        WindowAnchor::Unresolved => matches.iter().map(|(_, window)| window.id).min().unwrap(),
+    };
     let representative = Window {
         id: association_token,
         ..first.clone()
@@ -528,10 +554,17 @@ mod tests {
         let back = window(14993, VIDEO.x, VIDEO.width, 1.0);
         let mut hits = 0;
         assert_eq!(
-            classify_candidates(&[front, back], VIDEO, VIDEO, 1, |_, _| {
-                hits += 1;
-                Hit::Target
-            }),
+            classify_candidates(
+                &[front, back],
+                VIDEO,
+                VIDEO,
+                1,
+                WindowAnchor::Unresolved,
+                |_, _| {
+                    hits += 1;
+                    Hit::Target
+                }
+            ),
             Visibility::Visible(14993)
         );
         assert_eq!(hits, 9);
@@ -549,6 +582,7 @@ mod tests {
                     VIDEO,
                     VIDEO,
                     1,
+                    WindowAnchor::Unresolved,
                     |_, _| answer,
                 ),
                 Visibility::Unknown
@@ -564,6 +598,7 @@ mod tests {
                 VIDEO,
                 VIDEO,
                 1,
+                WindowAnchor::Unresolved,
                 |_, _| {
                     hits += 1;
                     if hits == 9 {
@@ -583,9 +618,14 @@ mod tests {
         let back = window(14993, VIDEO.x, VIDEO.width, 1.0);
         let partial_cover = window(9, VIDEO.x, VIDEO.width / 2.0, 1.0);
         assert_eq!(
-            classify_candidates(&[front, partial_cover, back], VIDEO, VIDEO, 1, |_, _| {
-                Hit::Target
-            }),
+            classify_candidates(
+                &[front, partial_cover, back],
+                VIDEO,
+                VIDEO,
+                1,
+                WindowAnchor::Unresolved,
+                |_, _| { Hit::Target }
+            ),
             Visibility::Unknown
         );
         let front = window(14995, VIDEO.x, VIDEO.width, 1.0);
@@ -593,9 +633,14 @@ mod tests {
         let mut full_cover = window(9, VIDEO.x, VIDEO.width, 1.0);
         full_cover.pid = 2;
         assert_eq!(
-            classify_candidates(&[front, full_cover, back], VIDEO, VIDEO, 1, |_, _| {
-                Hit::Other
-            }),
+            classify_candidates(
+                &[front, full_cover, back],
+                VIDEO,
+                VIDEO,
+                1,
+                WindowAnchor::Unresolved,
+                |_, _| { Hit::Other }
+            ),
             Visibility::Invisible
         );
     }
@@ -611,6 +656,7 @@ mod tests {
                 VIDEO,
                 VIDEO,
                 1,
+                WindowAnchor::Unresolved,
                 |_, _| Hit::Target,
             ),
             Visibility::Unknown
@@ -629,10 +675,201 @@ mod tests {
                     VIDEO,
                     VIDEO,
                     1,
+                    WindowAnchor::Unresolved,
                     |_, _| Hit::Target,
                 ),
                 Visibility::Visible(14993)
             );
         }
+    }
+
+    #[test]
+    fn focused_player_ignores_rear_windows_between_same_size_siblings() {
+        let front = window(17050, VIDEO.x, VIDEO.width, 1.0);
+        let back = window(17048, VIDEO.x, VIDEO.width, 1.0);
+        let mut rear = window(13047, VIDEO.x, VIDEO.width / 2.0, 1.0);
+        rear.pid = 2;
+        let mut calls = 0;
+        assert_eq!(
+            classify_candidates(
+                &[front, rear, back],
+                VIDEO,
+                VIDEO,
+                1,
+                WindowAnchor::FocusedForeground,
+                |_, _| {
+                    calls += 1;
+                    Hit::Target
+                }
+            ),
+            Visibility::Visible(17050)
+        );
+        assert_eq!(calls, 9);
+    }
+
+    #[test]
+    fn foreground_anchor_still_rejects_front_partial_and_full_covers() {
+        for hit in [Hit::Target, Hit::Other, Hit::Unknown] {
+            let front = window(17050, VIDEO.x, VIDEO.width, 1.0);
+            let back = window(17048, VIDEO.x, VIDEO.width, 1.0);
+            let mut cover = window(99, VIDEO.x, VIDEO.width / 2.0, 1.0);
+            cover.pid = 2;
+            assert_eq!(
+                classify_candidates(
+                    &[cover, front, back],
+                    VIDEO,
+                    VIDEO,
+                    1,
+                    WindowAnchor::FocusedForeground,
+                    |_, _| hit
+                ),
+                Visibility::Unknown
+            );
+        }
+        let front = window(17050, VIDEO.x, VIDEO.width, 1.0);
+        let back = window(17048, VIDEO.x, VIDEO.width, 1.0);
+        let mut cover = window(99, VIDEO.x, VIDEO.width, 1.0);
+        cover.pid = 2;
+        assert_eq!(
+            classify_candidates(
+                &[cover, front, back],
+                VIDEO,
+                VIDEO,
+                1,
+                WindowAnchor::FocusedForeground,
+                |_, _| Hit::Other
+            ),
+            Visibility::Invisible
+        );
+    }
+
+    #[test]
+    fn focused_group_cannot_pass_with_a_wrong_or_missing_ax_hit() {
+        for bad in [Hit::Other, Hit::Unknown] {
+            let front = window(17050, VIDEO.x, VIDEO.width, 1.0);
+            let back = window(17048, VIDEO.x, VIDEO.width, 1.0);
+            let mut calls = 0;
+            assert_eq!(
+                classify_candidates(
+                    &[front, back],
+                    VIDEO,
+                    VIDEO,
+                    1,
+                    WindowAnchor::FocusedForeground,
+                    |_, _| {
+                        calls += 1;
+                        if calls == 9 {
+                            bad
+                        } else {
+                            Hit::Target
+                        }
+                    }
+                ),
+                Visibility::Unknown
+            );
+        }
+    }
+    #[test]
+    fn foreground_anchor_requires_both_activity_and_the_exact_selected_focus() {
+        assert_eq!(
+            WindowAnchor::from_focus(true, true),
+            WindowAnchor::FocusedForeground
+        );
+        assert_eq!(
+            WindowAnchor::from_focus(false, true),
+            WindowAnchor::Unresolved
+        );
+        assert_eq!(
+            WindowAnchor::from_focus(true, false),
+            WindowAnchor::Unresolved
+        );
+        assert_eq!(
+            WindowAnchor::from_focus(false, false),
+            WindowAnchor::Unresolved
+        );
+    }
+    #[test]
+    fn recorded_180753_foreground_order_is_not_a_rear_cover() {
+        let bounds = Rect {
+            x: 0.0,
+            y: 38.0,
+            width: 1512.0,
+            height: 944.0,
+        };
+        let video = Rect {
+            x: 1.0,
+            y: 87.0,
+            width: 1131.0,
+            height: 894.0,
+        };
+        let make = |id, pid, bounds| Window {
+            id,
+            pid,
+            layer: 0,
+            bounds,
+            alpha: 1.0,
+            on_screen: true,
+        };
+        let ordered = [
+            make(17050, 17121, bounds),
+            make(
+                19100,
+                54177,
+                Rect {
+                    x: 61.0,
+                    y: 83.0,
+                    width: 715.0,
+                    height: 692.0,
+                },
+            ),
+            make(
+                13047,
+                57706,
+                Rect {
+                    x: 940.0,
+                    y: 55.0,
+                    width: 480.0,
+                    height: 864.0,
+                },
+            ),
+            make(
+                13055,
+                57706,
+                Rect {
+                    x: 0.0,
+                    y: 482.0,
+                    width: 54.0,
+                    height: 54.0,
+                },
+            ),
+            make(17048, 17121, bounds),
+        ];
+        assert_eq!(
+            classify_candidates(
+                &ordered,
+                bounds,
+                video,
+                17121,
+                WindowAnchor::Unresolved,
+                |_, _| Hit::Target
+            ),
+            Visibility::Unknown
+        );
+        let mut hits = 0;
+        assert_eq!(
+            classify_candidates(
+                &ordered,
+                bounds,
+                video,
+                17121,
+                WindowAnchor::FocusedForeground,
+                |_, _| {
+                    hits += 1;
+                    Hit::Target
+                }
+            ),
+            Visibility::Visible(17050)
+        );
+        assert_eq!(hits, 9);
     }
 }
