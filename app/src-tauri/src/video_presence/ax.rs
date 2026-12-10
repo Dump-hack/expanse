@@ -822,24 +822,56 @@ fn hit(
 }
 
 fn focused_window_anchor(
-    query: &Queries,
+    _query: &Queries,
     application: &CFType,
     window: &CFType,
     pid: i32,
+    _stage: &'static str,
 ) -> visibility::WindowAnchor {
-    let active = objc2::rc::autoreleasepool(|_| unsafe {
-        let app: *mut AnyObject =
-            msg_send![class!(NSRunningApplication), runningApplicationWithProcessIdentifier: pid];
-        if app.is_null() {
-            return false;
-        }
-        let terminated: bool = msg_send![app, isTerminated];
-        let active: bool = msg_send![app, isActive];
-        active && !terminated
-    });
-    let selected_is_focused =
-        query.element(application, "AXFocusedWindow").as_ref() == Some(window);
-    visibility::WindowAnchor::from_focus(active, selected_is_focused)
+    let (application_found, application_terminated, reported_active) = objc2::rc::autoreleasepool(
+        |_| unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSRunningApplication), runningApplicationWithProcessIdentifier: pid];
+            if app.is_null() {
+                return (false, false, false);
+            }
+            let terminated: bool = msg_send![app, isTerminated];
+            let active: bool = msg_send![app, isActive];
+            (true, terminated, active)
+        },
+    );
+    let active = application_found && !application_terminated && reported_active;
+    // Read once, just as Queries::element did, but preserve the AX status for
+    // diagnostics so "no focus" and "focus query failed" are distinguishable.
+    let name = CFString::new("AXFocusedWindow");
+    let mut value = ptr::null();
+    let _focus_read_status = unsafe {
+        AXUIElementCopyAttributeValue(
+            application.as_CFTypeRef(),
+            name.as_concrete_TypeRef(),
+            &mut value,
+        )
+    };
+    let focused =
+        owned(value).filter(|value| _focus_read_status == AX_SUCCESS && is_element(value));
+    let selected_is_focused = focused.as_ref() == Some(window);
+    let anchor = visibility::WindowAnchor::from_focus(active, selected_is_focused);
+    #[cfg(debug_assertions)]
+    {
+        let focus_state = if _focus_read_status != AX_SUCCESS {
+            "read_failed"
+        } else if focused.is_none() {
+            "missing_or_invalid_type"
+        } else if selected_is_focused {
+            "matches_player_window"
+        } else {
+            "different_window"
+        };
+        crate::log_debug!(
+            "video presence foreground evidence: stage={_stage} pid={pid} application_found={application_found} application_terminated={application_terminated} reported_active={reported_active} effective_active={active} focus_read_status={_focus_read_status} focused_present={} focused_matches_player={selected_is_focused} focus_state={focus_state} mode={anchor:?}",
+            focused.is_some()
+        );
+    }
+    anchor
 }
 
 struct Candidate {
@@ -1048,7 +1080,13 @@ impl Reader {
         };
         #[cfg(debug_assertions)]
         let mut last_hit = None;
-        let anchor = focused_window_anchor(query, application, &candidate.window, pid);
+        let anchor = focused_window_anchor(
+            query,
+            application,
+            &candidate.window,
+            pid,
+            "before_visibility",
+        );
         let result = visibility::check(window_bounds, video_bounds, pid, anchor, |x, y| {
             hit(
                 query,
@@ -1071,7 +1109,13 @@ impl Reader {
         // narrow the CG envelope changed while its nine points were checked.
         if matches!(result, Visibility::Visible(_))
             && anchor == visibility::WindowAnchor::FocusedForeground
-            && focused_window_anchor(query, application, &candidate.window, pid) != anchor
+            && focused_window_anchor(
+                query,
+                application,
+                &candidate.window,
+                pid,
+                "after_visibility",
+            ) != anchor
         {
             #[cfg(debug_assertions)]
             crate::log_debug!("video presence visibility: reason=foreground_anchor_changed_during_sample pid={pid}");
