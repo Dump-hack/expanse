@@ -18,16 +18,16 @@ const BUNDLE_ID: &str = "com.bilibili.bilibiliPC";
 const BUNDLE_PATH: &str = "/Applications/哔哩哔哩.app";
 const EXECUTABLE_PATH: &str = "/Applications/哔哩哔哩.app/Contents/MacOS/哔哩哔哩";
 const PLAYER_LABEL: &str = "哔哩哔哩播放器";
-const IPC_TIMEOUT_SECONDS: f32 = 0.04;
+const IPC_TIMEOUT_SECONDS: f32 = 2.0;
 const ACTIVATION_TIMEOUT_SECONDS: f32 = 0.25;
 const AX_RETRY: Duration = Duration::from_secs(15);
 const MAX_WINDOWS: usize = 8;
 const KNOWN_CLOCK_PATH: &[usize] = &[0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 9, 3, 0];
 const AX_PREPARATION: Duration = Duration::from_secs(3);
-const MAX_DEPTH: usize = 32;
-const MAX_NODES: usize = 1024;
+const MAX_DEPTH: usize = 60;
+const MAX_NODES: usize = 12_000;
 const CHILD_PAGE_SIZE: usize = 40;
-const MAX_CHILDREN_PER_NODE: usize = 4 * CHILD_PAGE_SIZE;
+const MAX_CHILDREN_PER_NODE: usize = MAX_NODES;
 
 const AX_SUCCESS: i32 = 0;
 const AX_CANNOT_COMPLETE: i32 = -25204;
@@ -216,6 +216,19 @@ fn request_accessibility(application: &CFType, _pid: i32, attribute: &str) -> i3
         "video presence AX activation: pid={_pid} attribute={attribute} status={status}"
     );
     status
+}
+
+fn needs_accessibility_recovery(sample: &Sample) -> bool {
+    // A finite traversal limit is not evidence that renderer accessibility is
+    // disabled. Re-enabling cannot fix the size of an already-exposed tree.
+    matches!(
+        sample,
+        Sample::Unknown(
+            Unconfirmed::AxTreeUnavailable
+                | Unconfirmed::WindowRootMissing
+                | Unconfirmed::AxChildrenUnavailable
+        )
+    )
 }
 
 struct RunningPlayer {
@@ -441,7 +454,9 @@ impl Queries {
     }
 
     fn player(&self, node: &CFType) -> bool {
-        self.matches(node, "AXRole", "AXGroup") && self.matches(node, "AXDescription", PLAYER_LABEL)
+        self.matches(node, "AXRole", "AXGroup")
+            && (self.matches(node, "AXDescription", PLAYER_LABEL)
+                || self.matches(node, "AXTitle", PLAYER_LABEL))
     }
 
     fn time(&self, node: &CFType) -> Option<u64> {
@@ -531,9 +546,9 @@ struct PathToClock {
     player_depth: usize,
 }
 
-struct Located {
+struct Located<R = Reading> {
     path: PathToClock,
-    reading: Reading,
+    reading: R,
 }
 
 fn read_path(query: &Queries, window: &CFType, path: &PathToClock) -> Option<Reading> {
@@ -585,11 +600,61 @@ fn known_clock(query: &Queries, window: &CFType) -> Option<Located> {
     })
 }
 
-fn discover(query: &Queries, window: &CFType) -> Result<Located, Unconfirmed> {
-    struct Visit {
-        node: CFType,
+#[derive(Clone, Copy)]
+enum DiscoveryRole {
+    Other,
+    WebArea,
+    Player,
+}
+
+trait DiscoveryTree {
+    type Node: Clone + PartialEq;
+    type Reading;
+    fn child_count(&self, node: &Self::Node) -> Option<usize>;
+    fn role(&self, node: &Self::Node) -> DiscoveryRole;
+    fn children(&self, node: &Self::Node, offset: usize, count: usize) -> Option<Vec<Self::Node>>;
+    fn progress(&self, node: Self::Node, player: Self::Node) -> Option<Self::Reading>;
+}
+
+impl DiscoveryTree for Queries {
+    type Node = CFType;
+    type Reading = Reading;
+    fn child_count(&self, node: &CFType) -> Option<usize> {
+        self.array_count(node, "AXChildren")
+    }
+    fn role(&self, node: &CFType) -> DiscoveryRole {
+        let role = self
+            .attribute(node, "AXRole")
+            .and_then(CFType::downcast_into::<CFString>);
+        match role {
+            Some(role) if role == CFString::new("AXWebArea") => DiscoveryRole::WebArea,
+            Some(role)
+                if role == CFString::new("AXGroup")
+                    && (self.matches(node, "AXDescription", PLAYER_LABEL)
+                        || self.matches(node, "AXTitle", PLAYER_LABEL)) =>
+            {
+                DiscoveryRole::Player
+            }
+            _ => DiscoveryRole::Other,
+        }
+    }
+
+    fn children(&self, node: &CFType, offset: usize, count: usize) -> Option<Vec<CFType>> {
+        Queries::children(self, node, offset, count)
+    }
+    fn progress(&self, node: CFType, player: CFType) -> Option<Reading> {
+        Queries::progress(self, node, player)
+    }
+}
+
+fn discover<T: DiscoveryTree>(
+    query: &T,
+    window: &T::Node,
+) -> Result<Located<T::Reading>, Unconfirmed> {
+    struct Visit<N> {
+        node: N,
         path: Vec<usize>,
-        player: Option<(usize, CFType)>,
+        player: Option<(usize, N)>,
     }
     let mut pending = vec![Visit {
         node: window.clone(),
@@ -598,11 +663,18 @@ fn discover(query: &Queries, window: &CFType) -> Result<Located, Unconfirmed> {
     }];
     let mut found = None;
     let mut count = 0;
+    let mut seen = Vec::new();
     let mut web_area_exposed = false;
     let mut unreadable_children = false;
     let mut branch_limited = false;
     let mut player_incomplete = false;
     while let Some(mut visit) = pending.pop() {
+        // AX objects form a graph in practice. Like the successful Swift
+        // probe, count unique objects (CFEqual for CFType), not repeated edges.
+        if seen.contains(&visit.node) {
+            continue;
+        }
+        seen.push(visit.node.clone());
         count += 1;
         if count > MAX_NODES {
             #[cfg(debug_assertions)]
@@ -611,7 +683,7 @@ fn discover(query: &Queries, window: &CFType) -> Result<Located, Unconfirmed> {
             );
             return Err(Unconfirmed::AxBudgetExhausted);
         }
-        let Some(children_count) = query.array_count(&visit.node, "AXChildren") else {
+        let Some(children_count) = query.child_count(&visit.node) else {
             unreadable_children = true;
             player_incomplete |= visit.player.is_some();
             continue;
@@ -620,17 +692,12 @@ fn discover(query: &Queries, window: &CFType) -> Result<Located, Unconfirmed> {
             continue;
         }
         if visit.player.is_none() {
-            let role = query
-                .attribute(&visit.node, "AXRole")
-                .and_then(CFType::downcast_into::<CFString>);
-            if let Some(role) = role {
-                if role == CFString::new("AXWebArea") {
-                    web_area_exposed = true;
-                } else if role == CFString::new("AXGroup")
-                    && query.matches(&visit.node, "AXDescription", PLAYER_LABEL)
-                {
-                    visit.player = Some((visit.path.len(), visit.node.clone()));
+            match query.role(&visit.node) {
+                DiscoveryRole::WebArea => web_area_exposed = true,
+                DiscoveryRole::Player => {
+                    visit.player = Some((visit.path.len(), visit.node.clone()))
                 }
+                DiscoveryRole::Other => {}
             }
         }
         if children_count >= 5 {
@@ -845,15 +912,7 @@ impl Reader {
                 retry_at: Instant::now() + AX_RETRY,
             };
         }
-        let unavailable = matches!(
-            result,
-            Sample::Unknown(
-                Unconfirmed::AxTreeUnavailable
-                    | Unconfirmed::WindowRootMissing
-                    | Unconfirmed::AxBudgetExhausted
-                    | Unconfirmed::AxChildrenUnavailable
-            )
-        );
+        let unavailable = needs_accessibility_recovery(&result);
         if unavailable && self.activation.observe_unavailable(Instant::now()) {
             return Sample::Preparing;
         }
@@ -1101,5 +1160,129 @@ mod tests {
         assert!(!failed_fallback.observe_unavailable(now));
         assert!(failed_fallback.observe_unavailable(now + super::AX_RETRY));
         assert!(failed_fallback.manual_due(now + super::AX_RETRY));
+    }
+    // These fixtures call the production discovery algorithm, not a second
+    // implementation or only a constant assertion.
+    struct TreeFixture {
+        children: Vec<Vec<usize>>,
+        players: Vec<usize>,
+        clocks: Vec<usize>,
+    }
+    impl super::DiscoveryTree for TreeFixture {
+        type Node = usize;
+        type Reading = usize;
+        fn child_count(&self, node: &usize) -> Option<usize> {
+            Some(self.children[*node].len())
+        }
+        fn role(&self, node: &usize) -> super::DiscoveryRole {
+            if self.players.contains(node) {
+                super::DiscoveryRole::Player
+            } else {
+                super::DiscoveryRole::WebArea
+            }
+        }
+        fn children(&self, node: &usize, offset: usize, count: usize) -> Option<Vec<usize>> {
+            Some(self.children[*node].get(offset..offset + count)?.to_vec())
+        }
+        fn progress(&self, node: usize, _player: usize) -> Option<usize> {
+            self.clocks.contains(&node).then_some(node)
+        }
+    }
+
+    #[test]
+    fn a_clock_survives_a_window_with_more_than_1024_nodes() {
+        let mut tree = TreeFixture {
+            children: vec![vec![]; 1508],
+            players: vec![1],
+            clocks: vec![2],
+        };
+        tree.children[0] = std::iter::once(1).chain(8..108).collect();
+        tree.children[1] = vec![2];
+        tree.children[2] = vec![3, 4, 5, 6, 7];
+        // A broad shallow recommendations tree discards an already-found
+        // clock when total visits reach 1025, without hitting depth/page caps.
+        for i in 8..108 {
+            let start = 108 + (i - 8) * 14;
+            tree.children[i] = (start..start + 14).collect();
+        }
+        assert!(super::discover(&tree, &0).is_ok());
+    }
+
+    #[test]
+    fn a_player_can_have_more_than_160_children() {
+        let mut tree = TreeFixture {
+            children: vec![vec![]; 507],
+            players: vec![1],
+            clocks: vec![501],
+        };
+        tree.children[0] = vec![1];
+        tree.children[1] = (2..=501).collect();
+        tree.children[501] = vec![502, 503, 504, 505, 506];
+        let located = super::discover(&tree, &0).expect("late clock after child 160");
+        assert_eq!(located.reading, 501);
+    }
+
+    #[test]
+    fn repeated_edges_and_cycles_do_not_consume_the_node_budget() {
+        let mut tree = TreeFixture {
+            children: vec![vec![]; 10],
+            players: vec![1],
+            clocks: vec![2],
+        };
+        tree.children[0] = vec![1];
+        tree.children[1] = vec![0, 2, 2];
+        tree.children[2] = vec![3, 4, 5, 6, 7];
+        let located =
+            super::discover(&tree, &0).expect("cycle and duplicate clock are the same AX nodes");
+        assert_eq!(located.reading, 2);
+    }
+
+    #[test]
+    fn different_clocks_remain_ambiguous() {
+        let mut tree = TreeFixture {
+            children: vec![vec![]; 14],
+            players: vec![1],
+            clocks: vec![2, 8],
+        };
+        tree.children[0] = vec![1];
+        tree.children[1] = vec![2, 8];
+        tree.children[2] = vec![3, 4, 5, 6, 7];
+        tree.children[8] = vec![9, 10, 11, 12, 13];
+        assert!(matches!(
+            super::discover(&tree, &0),
+            Err(super::Unconfirmed::TimelineAmbiguous)
+        ));
+    }
+    #[test]
+    fn traversal_limits_do_not_trigger_accessibility_reactivation() {
+        assert!(!super::needs_accessibility_recovery(
+            &super::Sample::Unknown(super::Unconfirmed::AxBudgetExhausted)
+        ));
+        assert!(!super::needs_accessibility_recovery(
+            &super::Sample::Unknown(super::Unconfirmed::TimelineMissing)
+        ));
+        assert!(super::needs_accessibility_recovery(
+            &super::Sample::Unknown(super::Unconfirmed::AxTreeUnavailable)
+        ));
+    }
+
+    #[test]
+    fn genuinely_oversized_unique_trees_still_have_a_finite_bound() {
+        let groups = super::MAX_NODES / 100 + 1;
+        let leaves = groups * 100;
+        let mut tree = TreeFixture {
+            children: vec![vec![]; 1 + groups + leaves],
+            players: vec![],
+            clocks: vec![],
+        };
+        tree.children[0] = (1..=groups).collect();
+        for group in 0..groups {
+            let start = 1 + groups + group * 100;
+            tree.children[group + 1] = (start..start + 100).collect();
+        }
+        assert!(matches!(
+            super::discover(&tree, &0),
+            Err(super::Unconfirmed::AxBudgetExhausted)
+        ));
     }
 }
