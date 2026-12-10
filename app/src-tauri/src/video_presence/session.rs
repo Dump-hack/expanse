@@ -3,20 +3,16 @@ use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
-use objc2::rc::Retained;
-use objc2::{class, msg_send};
 use objc2_app_kit::{
     NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidWakeNotification,
     NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification,
     NSWorkspaceSessionDidBecomeActiveNotification, NSWorkspaceSessionDidResignActiveNotification,
     NSWorkspaceWillSleepNotification,
 };
-use objc2_foundation::{ns_string, NSNotificationCenter, NSNotificationName, NSOperationQueue};
+use objc2_foundation::{NSNotificationCenter, NSNotificationName, NSOperationQueue};
 
 #[derive(Clone, Copy)]
 pub(super) enum Event {
-    Unlocked,
-    Locked,
     Departed,
     Returned,
     Sleeping,
@@ -35,7 +31,6 @@ pub(super) enum State {
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Gate {
-    lock_notification: Option<bool>,
     session_away: bool,
     system_sleeping: bool,
 }
@@ -43,24 +38,16 @@ pub(super) struct Gate {
 impl Gate {
     pub(super) fn note(&mut self, event: Event) {
         match event {
-            Event::Locked => self.lock_notification = Some(true),
-            Event::Unlocked => self.lock_notification = Some(false),
-            Event::Departed => {
-                self.session_away = true;
-                self.lock_notification = None;
-            }
+            Event::Departed => self.session_away = true,
             Event::Returned => self.session_away = false,
-            Event::Sleeping => {
-                self.system_sleeping = true;
-                self.lock_notification = None;
-            }
+            Event::Sleeping => self.system_sleeping = true,
             Event::Waking => self.system_sleeping = false,
             Event::DisplaySleeping | Event::DisplayWaking | Event::SpaceChanged => {}
         }
     }
 
     pub(super) fn known_inactive(self) -> bool {
-        self.system_sleeping || self.session_away || self.lock_notification == Some(true)
+        self.system_sleeping || self.session_away
     }
 
     pub(super) fn query(self) -> State {
@@ -88,27 +75,21 @@ impl Gate {
         };
         let on_console = flag("kCGSSessionOnConsoleKey");
         let logged_in = flag("kCGSessionLoginDoneKey");
-        // This field and the distributed notification names are runtime hints
-        // on macOS. Missing data is not affirmative evidence of an unlock.
-        let lock_field = flag("CGSSessionScreenIsLocked");
-        self.evaluate(on_console, logged_in, lock_field)
+        self.evaluate(on_console, logged_in)
     }
 
     fn evaluate(
         self,
         on_console: Option<bool>,
         logged_in: Option<bool>,
-        lock_field: Option<bool>,
     ) -> State {
         if self.known_inactive()
             || on_console == Some(false)
             || logged_in == Some(false)
-            || lock_field == Some(true)
         {
             State::Inactive
         } else if on_console == Some(true)
             && logged_in == Some(true)
-            && (lock_field == Some(false) || self.lock_notification == Some(false))
         {
             State::Interactive
         } else {
@@ -163,21 +144,6 @@ pub(super) fn watch(note: impl Fn(Event) + Clone + Send + 'static) {
     for (name, event) in names {
         add(&center, name, event, note.clone());
     }
-    // NSDistributedNotificationCenter derives from NSNotificationCenter.
-    let distributed: Retained<NSNotificationCenter> =
-        unsafe { msg_send![class!(NSDistributedNotificationCenter), defaultCenter] };
-    add(
-        &distributed,
-        ns_string!("com.apple.screenIsLocked"),
-        Event::Locked,
-        note.clone(),
-    );
-    add(
-        &distributed,
-        ns_string!("com.apple.screenIsUnlocked"),
-        Event::Unlocked,
-        note,
-    );
 }
 
 #[cfg(test)]
@@ -185,38 +151,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_lock_state_requires_unlock_and_a_confirmed_console() {
-        let mut gate = Gate::default();
-        assert_eq!(gate.evaluate(Some(true), Some(true), None), State::Unknown);
-        gate.note(Event::Unlocked);
-        assert_eq!(gate.evaluate(None, Some(true), None), State::Unknown);
-        assert_eq!(
-            gate.evaluate(Some(true), Some(true), None),
-            State::Interactive
-        );
-        assert_eq!(
-            gate.evaluate(Some(true), Some(true), Some(true)),
-            State::Inactive
-        );
-        gate.note(Event::Locked);
-        assert_eq!(
-            gate.evaluate(Some(true), Some(true), Some(false)),
-            State::Inactive
-        );
+    fn cold_start_uses_login_and_console_without_an_unlock_event() {
+        let gate = Gate::default();
+        assert_eq!(gate.evaluate(Some(true), Some(true)), State::Interactive);
+        assert_eq!(gate.evaluate(None, Some(true)), State::Unknown);
+        assert_eq!(gate.evaluate(Some(false), Some(true)), State::Inactive);
     }
 
     #[test]
-    fn waking_or_returning_cannot_reuse_an_earlier_unlock_hint() {
+    fn waking_or_returning_rechecks_the_console_session() {
         let mut gate = Gate::default();
         for (inactive, resume) in [
             (Event::Sleeping, Event::Waking),
             (Event::Departed, Event::Returned),
         ] {
-            gate.note(Event::Unlocked);
             gate.note(inactive);
-            assert_eq!(gate.evaluate(Some(true), Some(true), None), State::Inactive);
+            assert_eq!(gate.evaluate(Some(true), Some(true)), State::Inactive);
             gate.note(resume);
-            assert_eq!(gate.evaluate(Some(true), Some(true), None), State::Unknown);
+            assert_eq!(gate.evaluate(None, Some(true)), State::Unknown);
+            assert_eq!(gate.evaluate(Some(true), Some(true)), State::Interactive);
         }
     }
 }

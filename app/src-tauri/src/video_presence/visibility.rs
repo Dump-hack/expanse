@@ -92,6 +92,7 @@ pub(super) enum Visibility {
     Unknown,
 }
 
+#[derive(Clone)]
 struct Window {
     id: u32,
     pid: i32,
@@ -288,14 +289,10 @@ pub(super) fn check(
     let Some(ordered) = windows(true) else {
         return Visibility::Unknown;
     };
-    let mut matches = ordered
+    if !ordered
         .iter()
-        .enumerate()
-        .filter(|(_, window)| window.matches(pid, window_bounds));
-    let Some((index, target)) = matches.next() else {
-        // Absence can also mean the window moved between the AX and CG reads.
-        // Only report invisibility if the equivalent CoreGraphics window is
-        // explicitly off-screen.
+        .any(|window| window.matches(pid, window_bounds))
+    {
         let Some(all) = windows(false) else {
             return Visibility::Unknown;
         };
@@ -306,11 +303,61 @@ pub(super) fn check(
             (Some(window), None) if !window.on_screen => Visibility::Invisible,
             _ => Visibility::Unknown,
         };
+    }
+    classify_candidates(&ordered, window_bounds, video_bounds, pid, hit_test)
+}
+
+fn classify_candidates(
+    ordered: &[Window],
+    window_bounds: Rect,
+    video_bounds: Rect,
+    pid: i32,
+    hit_test: impl FnMut(f64, f64) -> Hit,
+) -> Visibility {
+    let matches: Vec<_> = ordered
+        .iter()
+        .enumerate()
+        .filter(|(_, window)| window.matches(pid, window_bounds))
+        .collect();
+    let Some(&(first_index, first)) = matches.first() else {
+        return Visibility::Unknown;
     };
-    if matches.next().is_some() || !target.bounds.contains(video_bounds, BOUNDS_TOLERANCE) {
+    if !first.bounds.contains(video_bounds, BOUNDS_TOLERANCE) {
         return Visibility::Unknown;
     }
-    classify(target, &ordered[..index], video_bounds, hit_test)
+    if matches.len() == 1 {
+        return classify(first, &ordered[..first_index], video_bounds, hit_test);
+    }
+
+    // Bilibili can expose separate home/player CG windows with equal geometry.
+    // Geometry cannot identify their individual CG IDs. Positive evidence must
+    // instead come from hit_test, whose caller checks both the exact AXWindow
+    // and ancestry through the selected player (not merely a matching PID).
+    if matches.iter().any(|(_, window)| {
+        window.alpha != 1.0
+            || !window.on_screen
+            || !window.bounds.contains(video_bounds, BOUNDS_TOLERANCE)
+    }) {
+        return Visibility::Unknown;
+    }
+    let last_index = matches.last().unwrap().0;
+    // Preserve every non-group window above ANY possible candidate, including
+    // overlays between the siblings. Matching siblings are resolved by the AX
+    // checks; they cannot be treated as independent opaque covers as well.
+    let above: Vec<Window> = ordered[..last_index]
+        .iter()
+        .filter(|window| !window.matches(pid, window_bounds))
+        .cloned()
+        .collect();
+    // This number is only a continuity token for the candidate group. It is
+    // never asserted to be the CG ID of the selected AX player or used for a
+    // native window operation. Keep it stable across sibling z-order changes.
+    let association_token = matches.iter().map(|(_, window)| window.id).min().unwrap();
+    let representative = Window {
+        id: association_token,
+        ..first.clone()
+    };
+    classify(&representative, &above, video_bounds, hit_test)
 }
 
 #[cfg(test)]
@@ -394,5 +441,119 @@ mod tests {
             classify(&target, &[opaque], VIDEO, |_, _| Hit::Target),
             Visibility::Unknown
         );
+    }
+
+    #[test]
+    fn same_geometry_siblings_use_exact_ax_player_hits() {
+        let front = window(14995, VIDEO.x, VIDEO.width, 1.0);
+        let back = window(14993, VIDEO.x, VIDEO.width, 1.0);
+        let mut hits = 0;
+        assert_eq!(
+            classify_candidates(&[front, back], VIDEO, VIDEO, 1, |_, _| {
+                hits += 1;
+                Hit::Target
+            }),
+            Visibility::Visible(14993)
+        );
+        assert_eq!(hits, 9);
+    }
+
+    #[test]
+    fn same_geometry_homepage_or_unknown_hits_cannot_confirm_playback() {
+        for answer in [Hit::Other, Hit::Unknown] {
+            assert_eq!(
+                classify_candidates(
+                    &[
+                        window(14995, VIDEO.x, VIDEO.width, 1.0),
+                        window(14993, VIDEO.x, VIDEO.width, 1.0)
+                    ],
+                    VIDEO,
+                    VIDEO,
+                    1,
+                    |_, _| answer,
+                ),
+                Visibility::Unknown
+            );
+        }
+        let mut hits = 0;
+        assert_eq!(
+            classify_candidates(
+                &[
+                    window(14995, VIDEO.x, VIDEO.width, 1.0),
+                    window(14993, VIDEO.x, VIDEO.width, 1.0)
+                ],
+                VIDEO,
+                VIDEO,
+                1,
+                |_, _| {
+                    hits += 1;
+                    if hits == 9 {
+                        Hit::Other
+                    } else {
+                        Hit::Target
+                    }
+                },
+            ),
+            Visibility::Unknown
+        );
+    }
+
+    #[test]
+    fn overlays_between_matching_siblings_are_not_discarded() {
+        let front = window(14995, VIDEO.x, VIDEO.width, 1.0);
+        let back = window(14993, VIDEO.x, VIDEO.width, 1.0);
+        let partial_cover = window(9, VIDEO.x, VIDEO.width / 2.0, 1.0);
+        assert_eq!(
+            classify_candidates(&[front, partial_cover, back], VIDEO, VIDEO, 1, |_, _| {
+                Hit::Target
+            }),
+            Visibility::Unknown
+        );
+        let front = window(14995, VIDEO.x, VIDEO.width, 1.0);
+        let back = window(14993, VIDEO.x, VIDEO.width, 1.0);
+        let mut full_cover = window(9, VIDEO.x, VIDEO.width, 1.0);
+        full_cover.pid = 2;
+        assert_eq!(
+            classify_candidates(&[front, full_cover, back], VIDEO, VIDEO, 1, |_, _| {
+                Hit::Other
+            }),
+            Visibility::Invisible
+        );
+    }
+
+    #[test]
+    fn transparent_ambiguous_sibling_is_not_a_positive_match() {
+        assert_eq!(
+            classify_candidates(
+                &[
+                    window(14995, VIDEO.x, VIDEO.width, 1.0),
+                    window(14993, VIDEO.x, VIDEO.width, 0.5)
+                ],
+                VIDEO,
+                VIDEO,
+                1,
+                |_, _| Hit::Target,
+            ),
+            Visibility::Unknown
+        );
+    }
+
+    #[test]
+    fn sibling_reordering_keeps_the_group_continuity_token() {
+        for ids in [[14993, 14995], [14995, 14993]] {
+            assert_eq!(
+                classify_candidates(
+                    &[
+                        window(ids[0], VIDEO.x, VIDEO.width, 1.0),
+                        window(ids[1], VIDEO.x, VIDEO.width, 1.0)
+                    ],
+                    VIDEO,
+                    VIDEO,
+                    1,
+                    |_, _| Hit::Target,
+                ),
+                Visibility::Visible(14993)
+            );
+        }
     }
 }

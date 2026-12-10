@@ -2346,10 +2346,10 @@ fn spawn_ticker(app: AppHandle) {
             frame += 1;
             #[cfg(target_os = "macos")]
             let observed_idle = platform::observed_idle_secs();
-            #[cfg(target_os = "macos")]
-            let idle = observed_idle.unwrap_or(0);
             #[cfg(not(target_os = "macos"))]
             let idle = platform::idle_secs();
+            #[cfg(not(target_os = "macos"))]
+            let observed_idle = Some(idle);
             let settings = state(&app).core.lock().unwrap().settings.clone();
             let on_break = state(&app).core.lock().unwrap().e.brk.is_some();
             let hold = if on_break && state(&app).lan.is_standalone() {
@@ -2375,9 +2375,7 @@ fn spawn_ticker(app: AppHandle) {
                 "a fullscreen app is running" if *fullscreen => lan_state::Protection::Fullscreen,
                 _ => lan_state::Protection::App,
             });
-            if state(&app).lan.tick(&app, idle, protection) {
-                #[cfg(target_os = "macos")]
-                state(&app).video_presence.restrict_for_lan();
+            if state(&app).lan.tick(&app, observed_idle, protection) {
                 if on_break && frame % 2 == 0 { sync_break_windows(&app); }
                 continue;
             }

@@ -21,7 +21,7 @@ use uuid::Uuid;
 type Result<T> = std::result::Result<T, String>;
 const LIFETIME: Duration = Duration::from_secs(300);
 pub(super) const MAX_MESSAGE: usize = 256 * 1024;
-pub(super) const PROTOCOL_VERSION: u16 = 4;
+pub(super) const PROTOCOL_VERSION: u16 = 5;
 const LOCAL_CREDENTIAL_VERSION: u8 = 1;
 pub(super) const REPAIR_REQUIRED: &str = "This group needs a new connection key after upgrading.";
 const QUEUE: usize = 64;

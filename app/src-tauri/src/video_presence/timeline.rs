@@ -101,7 +101,13 @@ impl Timeline {
         self.exit.is_some()
     }
 
-    pub(super) fn interrupt_idle(&mut self) {
+    pub(super) fn active_until(&self) -> Option<Instant> {
+        self.expires.or_else(|| self.exit.map(|exit| {
+            exit + Duration::from_secs(crate::engine::AWAY_SECS)
+        }))
+    }
+
+    fn interrupt_idle(&mut self) {
         self.continuity = IdleContinuity::Unknown;
     }
 

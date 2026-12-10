@@ -296,9 +296,49 @@ fn state_log_line(event: &'static str, reason: &'static str, elapsed: Duration, 
 #[derive(Default)]
 struct HostClient {
     activity: Option<(Instant, DeviceStatus)>,
+    video_request: Option<(Uuid, Instant)>,
+    video_activity: Option<(Instant, Instant)>,
     sent_config: Option<u64>,
     ready_config: Option<u64>,
     upload: Option<IncomingAsset>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct VideoActivityRequest {
+    id: Uuid,
+    enabled: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct VideoActivityReply {
+    request: Uuid,
+    valid_ms: u64,
+}
+
+impl HostClient {
+    fn accept_activity(&mut self, at: Instant, status: DeviceStatus) {
+        if self.activity.is_some_and(|(seen, _)| at < seen) {
+            return;
+        }
+        if matches!(status.presence, Presence::Locked | Presence::Sleeping | Presence::Excluded) {
+            self.video_request = None;
+            self.video_activity = None;
+        }
+        self.activity = Some((at, status));
+    }
+
+    fn accept_video_activity(&mut self, at: Instant, reply: VideoActivityReply) {
+        let Some((request, sent)) = self.video_request else { return };
+        if request != reply.request || at < sent || at.duration_since(sent) >= MISSED_DEVICE_STATUS {
+            return;
+        }
+        self.video_request = None;
+        // The client samples after receiving the request. Count from the earlier
+        // host send time so queue and transit delays cannot extend the permit.
+        let lifetime = Duration::from_millis(reply.valid_ms).min(MISSED_DEVICE_STATUS);
+        let until = sent + lifetime;
+        self.video_activity = (at < until).then_some((at, until));
+    }
 }
 
 struct Runtime {
@@ -515,8 +555,18 @@ impl Runtime {
     }
 
     fn fresh_client(&self, session: Option<Uuid>, now: Instant, limit: Duration) -> Option<DeviceStatus> {
-        let (seen, activity) = self.clients.get(&session?)?.activity?;
-        (now.saturating_duration_since(seen) < limit).then_some(activity)
+        let client = self.clients.get(&session?)?;
+        let (seen, mut activity) = client.activity?;
+        if now.saturating_duration_since(seen) >= limit {
+            return None;
+        }
+        if client.video_activity.is_some_and(|(sampled, until)| {
+            now < until && (activity.presence == Presence::Idle
+                || (activity.presence == Presence::Unknown && sampled >= seen))
+        }) {
+            activity.presence = Presence::Active(engine::AWAY_SECS - 1);
+        }
+        Some(activity)
     }
 
     fn member_activity<'a>(&'a self, status: &'a lan::LanStatus, now: Instant) -> impl Iterator<Item = (Option<Uuid>, DeviceStatus)> + Clone + 'a {
@@ -587,15 +637,26 @@ impl Runtime {
             || self.replica.as_ref().and_then(|u| u.snapshot.break_id), |group| group.break_id)
     }
 
-    fn sample_local_activity(&mut self, screen: Option<(bool, bool)>, idle: u64, protection: Option<Protection>, now: Instant) {
+    fn sample_local_activity(
+        &mut self,
+        screen: Option<(bool, bool)>,
+        input: Option<u64>,
+        video_active: bool,
+        protection: Option<Protection>,
+        now: Instant,
+    ) {
         let presence = if !self.participating {
             Presence::Excluded
         } else {
             match screen {
                 Some((_, true)) => Presence::Sleeping,
                 Some((true, _)) => Presence::Locked,
-                Some(_) if idle < engine::AWAY_SECS => Presence::Active(idle),
-                Some(_) => Presence::Idle,
+                Some(_) => match input {
+                    Some(idle) if idle < engine::AWAY_SECS => Presence::Active(idle),
+                    _ if video_active => Presence::Active(engine::AWAY_SECS - 1),
+                    Some(_) => Presence::Idle,
+                    None => Presence::Unknown,
+                },
                 None => Presence::Unknown,
             }
         };
@@ -1335,10 +1396,6 @@ impl LanApp {
                     } else {
                         let backup = self.group_path(&runtime.group_id, "prejoin-settings.json");
                         settings = Settings::load(&backup);
-                        #[cfg(target_os = "macos")]
-                        {
-                            settings.video_playback_presence = core.settings.video_playback_presence;
-                        }
                         config = lan_state::read::<SettingsFileMetadata>(&backup)
                             .map_err(|error| format!("Cannot restore pre-join settings: {error}"))?.config;
                     }
@@ -1427,8 +1484,6 @@ impl LanApp {
             background,
             sounds,
             css,
-            #[cfg(target_os = "macos")]
-            has_video_playback_preference: true,
         })
     }
 
@@ -1457,12 +1512,6 @@ impl LanApp {
         }
         let st = state(app);
         let mut core = st.core.lock().unwrap();
-        #[cfg(target_os = "macos")]
-        let backup = {
-            let mut backup = backup;
-            backup.preserve_unspecified_playback_preference(&core.settings);
-            backup
-        };
         let desired = backup.settings.clone();
         let changes = setting_entries::changes(&core.settings, &desired);
         setting_assets::restore_backup_assets(&self.dir, &backup, || {
@@ -2683,7 +2732,50 @@ impl LanApp {
         Ok(())
     }
 
-    pub fn tick(&self, app: &AppHandle, idle: u64, protection: Option<Protection>) -> bool {
+    fn request_video_activity(&self, runtime: &mut Runtime, status: &lan::LanStatus, enabled: bool, now: Instant) {
+        for session in status.members.iter().filter_map(|member| member.session) {
+            let client = runtime.clients.entry(session).or_default();
+            // After the preference is turned off, already active clients can
+            // still report the remaining idle grace from their last playback.
+            if !enabled && !client.video_activity.is_some_and(|(_, until)| now < until) {
+                continue;
+            }
+            if client.video_request.is_some_and(|(_, sent)| now.saturating_duration_since(sent) < MISSED_DEVICE_STATUS) {
+                continue;
+            }
+            let request = VideoActivityRequest { id: Uuid::new_v4(), enabled };
+            let sent = Instant::now();
+            if self.network.send_for_session(session, "VIDEO_ACTIVITY_REQUEST", json!(request)).is_ok() {
+                client.video_request = Some((request.id, sent));
+            }
+        }
+    }
+
+    fn reply_video_activity(&self, app: &AppHandle, request: VideoActivityRequest, session: Uuid) {
+        #[cfg(not(target_os = "macos"))]
+        let valid_ms = { let _ = app; 0 };
+        #[cfg(target_os = "macos")]
+        let valid_ms = {
+            let runtime = self.runtime.lock().unwrap();
+            if runtime.active_client() && runtime.participating
+                && self.network.session_id() == Some(session)
+                && platform::sync_screen_state() == Some((false, false))
+            {
+                let st = state(app);
+                let enabled = request.enabled && st.core.lock().unwrap().settings.video_playback_presence;
+                st.video_presence.lan_activity(enabled, platform::observed_idle_secs())
+                    .map_or(0, |until| {
+                        until.saturating_duration_since(Instant::now()).min(MISSED_DEVICE_STATUS).as_millis() as u64
+                    })
+            } else {
+                0
+            }
+        };
+        let reply = VideoActivityReply { request: request.id, valid_ms };
+        let _ = self.network.send_for_session(session, "VIDEO_ACTIVITY_REPLY", json!(reply));
+    }
+
+    pub fn tick(&self, app: &AppHandle, input: Option<u64>, protection: Option<Protection>) -> bool {
         let mut runtime = self.runtime.lock().unwrap();
         if runtime.role == "standalone" {
             return false;
@@ -2698,7 +2790,18 @@ impl LanApp {
             }
         }
         let screen = runtime.participating.then(platform::sync_screen_state).flatten();
-        runtime.sample_local_activity(screen, idle, protection, now);
+        let st = state(app);
+        let video_enabled = st.core.lock().unwrap().settings.video_playback_presence;
+        #[cfg(target_os = "macos")]
+        let video_active = if runtime.role == "host" && runtime.temporary.is_none() && screen == Some((false, false)) {
+            st.video_presence.lan_activity(video_enabled, input).is_some()
+        } else {
+            st.video_presence.set_enabled(video_enabled);
+            false
+        };
+        #[cfg(not(target_os = "macos"))]
+        let video_active = false;
+        runtime.sample_local_activity(screen, input, video_active, protection, now);
         #[cfg(debug_assertions)]
         if runtime.diagnostics.inherited_overlay.is_some_and(|(_, deadline)| now >= deadline) {
             runtime.finish_overlay_log("known_deadline");
@@ -2769,6 +2872,7 @@ impl LanApp {
         if runtime.temporary.is_some() {
             return false;
         }
+        self.request_video_activity(&mut runtime, &status, video_enabled, now);
         if runtime.host_gap(&status, now) {
             #[cfg(debug_assertions)]
             if runtime.diagnostics.start_gap() {
@@ -2776,6 +2880,7 @@ impl LanApp {
                 super::log_info!("lan state: projection_started reason=peer_status_gap role=host elapsed_ms={age}");
             }
             runtime.incomplete = true;
+            runtime.clock = PresenceClock::new();
             runtime.sound_session = None;
             drop(runtime);
             self.present(app, Vec::new());
@@ -3186,15 +3291,28 @@ impl LanApp {
         }
         let active_role = self.runtime.lock().unwrap().role.clone();
         match (active_role.as_str(), kind) {
+            ("client", "VIDEO_ACTIVITY_REQUEST") => {
+                if let Ok(request) = serde_json::from_value(payload) {
+                    self.reply_video_activity(app, request, receipt.session);
+                }
+            }
+            ("host", "VIDEO_ACTIVITY_REPLY") => {
+                if let Ok(reply) = serde_json::from_value(payload) {
+                    let mut runtime = self.runtime.lock().unwrap();
+                    if self.network.session_peer(receipt.session).is_some() {
+                        if let Some(client) = runtime.clients.get_mut(&receipt.session) {
+                            client.accept_video_activity(receipt.at, reply);
+                        }
+                    }
+                }
+            }
             ("host", "DEVICE_STATUS") => {
                 if let Ok(status) = serde_json::from_value(payload) {
                     let mut runtime = self.runtime.lock().unwrap();
                     if self.network.session_peer(receipt.session).is_some() {
                         let client = runtime.clients.entry(receipt.session).or_default();
-                        if client.activity.is_none_or(|(last, _)| receipt.at >= last) {
-                            client.activity = Some((receipt.at, status));
-                            runtime.last_peer_status = Some(runtime.last_peer_status.map_or(receipt.at, |last| last.max(receipt.at)));
-                        }
+                        client.accept_activity(receipt.at, status);
+                        runtime.last_peer_status = Some(runtime.last_peer_status.map_or(receipt.at, |last| last.max(receipt.at)));
                     }
                 }
             }
@@ -3576,12 +3694,6 @@ fn apply_local_setting_changes(target: &mut Settings, base: &Settings, desired: 
     }
     for (field, old, new) in [
         (&mut target.onboarded, base.onboarded, desired.onboarded),
-        #[cfg(target_os = "macos")]
-        (
-            &mut target.video_playback_presence,
-            base.video_playback_presence,
-            desired.video_playback_presence,
-        ),
         (
             &mut target.shortcuts_opt_in,
             base.shortcuts_opt_in,
@@ -3832,22 +3944,80 @@ fn validate_action(
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn playback_preference_is_saved_locally_and_omitted_from_shared_settings() {
-        let before = Settings::default();
-        let desired = Settings {
-            video_playback_presence: true,
-            ..before.clone()
-        };
-        let mut local = before.clone();
-        assert!(apply_local_setting_changes(&mut local, &before, &desired));
-        assert!(local.video_playback_presence);
-        assert!(setting_entries::changes(&before, &desired).is_empty());
-        let entries = SettingEntries::from_settings(&desired, 1, 1);
-        assert!(entries.version("video_playback_presence").is_none());
-        assert!(apply_local_setting_changes(&mut local, &desired, &before));
-        assert!(!local.video_playback_presence);
+    fn peer_playback_counts_once_and_expires_from_the_host_request_time() {
+        let mut runtime = Runtime::new();
+        let (session, request) = (Uuid::new_v4(), Uuid::new_v4());
+        let now = Instant::now();
+        let later = |ms| now + Duration::from_millis(ms);
+        let idle = DeviceStatus { presence: Presence::Idle, protection: None };
+        let mut client = HostClient { video_request: Some((request, now)), ..HostClient::default() };
+        client.accept_activity(later(250), idle);
+        client.accept_video_activity(later(1200), VideoActivityReply { request, valid_ms: 2000 });
+        client.accept_video_activity(later(1400), VideoActivityReply { request, valid_ms: 3000 });
+        runtime.clients.insert(session, client);
+
+        let video = runtime.fresh_client(Some(session), later(1999), MISSED_DEVICE_STATUS).unwrap();
+        assert!(matches!(video.presence, Presence::Active(59)));
+        let mut clock = PresenceClock::new();
+        let (sample, protection, _) = clock.sample(later(1999), video, [video]);
+        assert_eq!(sample, Some(59));
+        let mut core = Core::new(Settings::default(), Stats::default());
+        core.tick_group(sample, protection.map(|_| "test".into()), 1, 1);
+        assert_eq!(core.e.work_secs, 1);
+
+        let expired = runtime.fresh_client(Some(session), later(2000), MISSED_DEVICE_STATUS).unwrap();
+        assert!(matches!(expired.presence, Presence::Idle));
+        assert!(runtime.fresh_client(Some(Uuid::new_v4()), later(1999), MISSED_DEVICE_STATUS).is_none());
+    }
+
+    #[test]
+    fn screen_invalidation_cancels_an_in_flight_video_reply() {
+        let mut runtime = Runtime::new();
+        let now = Instant::now();
+        let (session, request) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut client = HostClient { video_request: Some((request, now)), ..HostClient::default() };
+        let then = now + Duration::from_secs(1);
+        client.accept_activity(now, DeviceStatus { presence: Presence::Locked, protection: None });
+        client.accept_video_activity(then, VideoActivityReply { request, valid_ms: 3000 });
+        client.accept_activity(then, DeviceStatus { presence: Presence::Idle, protection: None });
+        runtime.clients.insert(session, client);
+        assert!(matches!(runtime.fresh_client(Some(session), then, MISSED_DEVICE_STATUS).unwrap().presence, Presence::Idle));
+
+        runtime.sample_local_activity(Some((false, false)), Some(80), true, None, then);
+        assert!(matches!(runtime.activity.presence, Presence::Active(59)));
+        runtime.sample_local_activity(Some((false, false)), Some(1), true, None, then);
+        assert!(matches!(runtime.activity.presence, Presence::Active(1)));
+        runtime.sample_local_activity(Some((true, false)), Some(1), true, None, then);
+        assert!(matches!(runtime.activity.presence, Presence::Locked));
+    }
+
+    #[test]
+    fn playback_preference_is_versioned_and_merges_with_offline_settings_after_restart() {
+        let base = Settings::default();
+        let mut host = SettingEntries::from_settings(&base, 1, 100);
+        let online = Settings { video_playback_presence: true, ..base.clone() };
+        let enabled = host.version_changes(setting_entries::changes(&base, &online), 101, "host").unwrap();
+        host.merge_versioned(&enabled).unwrap();
+        let mut client = base.clone();
+        host.apply_to(&mut client).unwrap();
+        assert!(client.video_playback_presence);
+
+        let offline = Settings { video_playback_presence: false, ..client.clone() };
+        let pending = host.version_changes(setting_entries::changes(&client, &offline), 102, "client").unwrap();
+        let group = GroupSettings { entries: host.clone(), pending, ..GroupSettings::default() };
+        let restored: GroupSettings = serde_json::from_value(json!(group)).unwrap();
+        let host_edit = Settings { theme: "dark".into(), ..client.clone() };
+        let theme = host.version_changes(setting_entries::changes(&client, &host_edit), 103, "host").unwrap();
+        host.merge_versioned(&theme).unwrap();
+        host.merge_versioned(&restored.pending).unwrap();
+        host.apply_to(&mut client).unwrap();
+        assert!(!client.video_playback_presence);
+        assert_eq!(client.theme, "dark");
+        let version = host.version("video_playback_presence").unwrap();
+        assert_eq!(version.revision, 3);
+        assert_eq!(version.writer_device_id, "client");
+        assert!(!host.merge_versioned(&enabled).unwrap());
     }
 
     #[test]
@@ -3858,6 +4028,7 @@ mod tests {
         let mut settings = Settings::default();
         settings.work_mins = 41;
         settings.tray_countdown = false;
+        settings.video_playback_presence = true;
         settings.sound = "file:bell".into();
         settings.custom_sounds.push(crate::settings::CustomSound {
             id: "bell".into(),
@@ -4450,7 +4621,7 @@ mod tests {
             let now = Instant::now();
             let deadline = now + Duration::from_secs(30);
             runtime.shown = Some((7, deadline));
-            runtime.sample_local_activity(Some((false, false)), 0, None, now);
+            runtime.sample_local_activity(Some((false, false)), Some(0), false, None, now);
             assert!(matches!(runtime.peer_device_status().presence, Presence::Excluded));
             assert!(runtime.observed_active.is_empty());
 
@@ -4478,7 +4649,7 @@ mod tests {
         runtime.temporary = Some(OfflineMode::Disconnected);
         let now = Instant::now();
         runtime.shown = Some((7, now + Duration::from_secs(30)));
-        runtime.sample_local_activity(Some((true, false)), 0, None, now);
+        runtime.sample_local_activity(Some((true, false)), Some(0), false, None, now);
         assert!(matches!(runtime.peer_device_status().presence, Presence::Excluded));
         runtime.temporary = None;
         assert!(matches!(runtime.peer_device_status().presence, Presence::Locked));

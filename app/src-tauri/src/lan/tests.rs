@@ -519,6 +519,35 @@ fn missing_local_credential_preserves_trust_and_a_delayed_retry_cannot_restore_a
 }
 
 #[test]
+fn video_activity_challenge_and_reply_use_the_authenticated_connection() {
+    let fixture = Fixture::new();
+    let (host, _) = host_and_port(&fixture);
+    let client = fixture.lan("client");
+    client.pair("127.0.0.1".into(), host.status().connection_key.unwrap()).unwrap();
+    until(|| host.status().online && client.status().online);
+
+    let host_session = host.session_id().unwrap();
+    let client_session = client.session_id().unwrap();
+    let id = Uuid::new_v4();
+    let request = json!({"id": id, "enabled": true});
+    let reply = json!({"request": id, "valid_ms": 2000});
+    assert!(client.send("VIDEO_ACTIVITY_REQUEST", request.clone()).is_err());
+    assert!(host.send("VIDEO_ACTIVITY_REPLY", reply.clone()).is_err());
+    host.send_for_session(host_session, "VIDEO_ACTIVITY_REQUEST", request.clone()).unwrap();
+    until(|| client.drain().into_iter().any(|event| match event {
+        LanEvent::Message { session, kind, payload, .. } =>
+            session == client_session && kind == "VIDEO_ACTIVITY_REQUEST" && payload == request,
+        _ => false,
+    }));
+    client.send_for_session(client_session, "VIDEO_ACTIVITY_REPLY", reply.clone()).unwrap();
+    until(|| host.drain().into_iter().any(|event| match event {
+        LanEvent::Message { session, kind, payload, .. } =>
+            session == host_session && kind == "VIDEO_ACTIVITY_REPLY" && payload == reply,
+        _ => false,
+    }));
+}
+
+#[test]
 fn live_screen_controls_are_authenticated_bidirectional_and_never_replayed_after_reconnect() {
     let f = Fixture::new();
     let (host, port) = host_and_port(&f);

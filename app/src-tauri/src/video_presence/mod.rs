@@ -6,7 +6,7 @@ mod visibility;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::engine::{Core, Effect};
+use crate::engine::{Core, Effect, TickIdle, AWAY_SECS};
 
 use self::ax::Sample;
 use self::timeline::{Position, Timeline};
@@ -16,7 +16,6 @@ const CADENCE: Duration = Duration::from_secs(1);
 #[derive(Default)]
 struct State {
     running: bool,
-    lan_restricted: bool,
     worker_failed: bool,
     generation: u64,
     gate: session::Gate,
@@ -36,7 +35,7 @@ impl State {
         generation: u64,
         session: session::State,
         sample: Option<Sample>,
-        at: Instant,
+        _started_at: Instant,
         now: Instant,
     ) {
         if !self.running || self.generation != generation {
@@ -48,9 +47,9 @@ impl State {
             return;
         }
         match sample {
-            Some(Sample::Visible(progress)) if now.duration_since(at) < CADENCE => {
+            Some(Sample::Visible(progress)) => {
                 self.timeline.observe(
-                    at,
+                    progress.observed_at,
                     now,
                     Position {
                         source: progress.source,
@@ -59,8 +58,12 @@ impl State {
                     },
                 );
             }
-            Some(Sample::Missing | Sample::Invisible | Sample::Untrusted) => {
+            Some(Sample::Missing | Sample::Preparing | Sample::Invisible | Sample::Untrusted) => {
                 self.timeline.invalidate(now);
+            }
+            Some(Sample::Unknown(reason)) => {
+                let _ = reason;
+                self.timeline.expire(now);
             }
             _ => self.timeline.expire(now),
         }
@@ -77,6 +80,8 @@ pub(crate) struct Controller(Arc<Shared>);
 
 impl Controller {
     pub(crate) fn new() -> Self {
+        #[cfg(debug_assertions)]
+        ax::log_trust_identity();
         let shared = Arc::new(Shared::default());
         let reader = shared.clone();
         if std::thread::Builder::new()
@@ -96,30 +101,25 @@ impl Controller {
         Self(shared)
     }
 
-    pub(crate) fn restrict_for_lan(&self) {
+    pub(crate) fn set_enabled(&self, enabled: bool) {
         let mut state = self.0.state.lock().unwrap();
-        if state.running {
-            state.running = false;
-            state.invalidate(Instant::now());
+        self.update_running(&mut state, enabled, Instant::now());
+    }
+
+    fn update_running(&self, state: &mut State, enabled: bool, now: Instant) {
+        let running = enabled && !state.worker_failed;
+        if state.running != running {
+            state.running = running;
+            state.invalidate(now);
             self.0.wake.notify_one();
         }
-        if !state.lan_restricted {
-            state.timeline.interrupt_idle();
-        }
-        state.lan_restricted = true;
     }
 
     pub(crate) fn status(&self, enabled: bool) -> &'static str {
         if !enabled {
             return "disabled";
         }
-        let state = self.0.state.lock().unwrap();
-        let (restricted, failed) = (state.lan_restricted, state.worker_failed);
-        drop(state);
-        if restricted {
-            return "lan_restricted";
-        }
-        if failed {
+        if self.0.state.lock().unwrap().worker_failed {
             return "unavailable";
         }
         if !ax::trusted() {
@@ -143,24 +143,43 @@ impl Controller {
     ) -> Vec<Effect> {
         let mut state = self.0.state.lock().unwrap();
         let now = Instant::now();
-        let enabled = core.settings.video_playback_presence && !state.worker_failed;
-        state.lan_restricted = false;
-        if state.running != enabled {
-            state.running = enabled;
-            state.invalidate(now);
-            self.0.wake.notify_one();
-        }
-        let has_exit = state.timeline.relevant_after_exit();
-        let suspended = (enabled || has_exit)
-            && (state.gate.known_inactive() || state.session == Some(session::State::Inactive))
-            || (enabled && has_exit && state.session == Some(session::State::Unknown));
-        if !enabled && !suspended && !state.timeline.relevant_after_exit() {
-            return core.tick(input.unwrap_or(0), reason);
-        }
+        self.update_running(&mut state, core.settings.video_playback_presence, now);
         // Notifications and sampled invalidations share this lock with the
         // engine submission. No cross-process calls or effects run under it.
-        let idle = state.timeline.idle(now, input, suspended);
-        core.tick_with_idle(idle, reason)
+        match state.playback_idle(now, input) {
+            Some(idle) => core.tick_with_idle(idle, reason),
+            None => core.tick(input.unwrap_or(0), reason),
+        }
+    }
+
+    pub(crate) fn lan_activity(&self, enabled: bool, input: Option<u64>) -> Option<Instant> {
+        let mut state = self.0.state.lock().unwrap();
+        let now = Instant::now();
+        self.update_running(&mut state, enabled, now);
+        state.lan_activity(now, input)
+    }
+}
+
+impl State {
+    fn playback_idle(&mut self, now: Instant, input: Option<u64>) -> Option<TickIdle> {
+        let has_exit = self.timeline.relevant_after_exit();
+        if !self.running && !has_exit {
+            return None;
+        }
+        let suspended = self.gate.known_inactive()
+            || self.session == Some(session::State::Inactive)
+            || (self.running && has_exit && self.session == Some(session::State::Unknown));
+        Some(self.timeline.idle(now, input, suspended))
+    }
+
+    fn lan_activity(&mut self, now: Instant, input: Option<u64>) -> Option<Instant> {
+        let idle = self.playback_idle(now, input)?;
+        if !idle.effective.is_some_and(|age| age < AWAY_SECS) {
+            return None;
+        }
+        // Keep a fresh permit ready as the peer's real input becomes idle.
+        // The aggregator still prefers any recent real input over playback.
+        self.timeline.active_until().filter(|until| *until > now)
     }
 }
 
@@ -185,19 +204,20 @@ fn observe(shared: Arc<Shared>) {
             session
         };
         #[cfg(debug_assertions)]
-        let observation = match &sample {
-            None => "session gated",
-            Some(Sample::Untrusted) => "accessibility unavailable",
-            Some(Sample::Missing) => "supported player unavailable",
-            Some(Sample::Unknown) => "player or window unconfirmed",
-            Some(Sample::Invisible) => "video not visible",
-            Some(Sample::Visible(_)) => "visible progress",
+        let (observation, reason) = match &sample {
+            None => ("session gated", None),
+            Some(Sample::Untrusted) => ("accessibility unavailable", None),
+            Some(Sample::Missing) => ("supported player unavailable", None),
+            Some(Sample::Preparing) => ("preparing player accessibility", None),
+            Some(Sample::Unknown(reason)) => ("player or window unconfirmed", Some(*reason)),
+            Some(Sample::Invisible) => ("video not visible", None),
+            Some(Sample::Visible(_)) => ("visible progress", None),
         };
         let mut state = shared.state.lock().unwrap();
         let now = Instant::now();
         state.accept(generation, session, sample, at, now);
         #[cfg(debug_assertions)]
-        let diagnostic = (session, observation, state.timeline.watching(now));
+        let diagnostic = (session, observation, state.timeline.watching(now), reason);
         let delay = CADENCE.saturating_sub(now.duration_since(at));
         drop(
             shared
@@ -211,7 +231,7 @@ fn observe(shared: Arc<Shared>) {
         if last_diagnostic != Some(diagnostic) {
             last_diagnostic = Some(diagnostic);
             crate::log_debug!(
-                "video presence: session={session:?}, {observation}, permit={}",
+                "video presence: session={session:?}, {observation}, permit={}, reason={reason:?}",
                 diagnostic.2
             );
         }
@@ -232,6 +252,7 @@ mod tests {
         let at = |position| start + Duration::from_secs(position);
         let sample = |position| {
             Some(Sample::Visible(ax::Progress {
+                observed_at: at(position),
                 source: 1,
                 position,
                 duration: 300,
@@ -265,5 +286,105 @@ mod tests {
             );
             assert_eq!(state.timeline.watching(at(position)), position == 7);
         }
+    }
+
+    #[test]
+    fn accessibility_preparation_revokes_the_previous_playing_permit() {
+        let start = Instant::now();
+        let mut state = State {
+            running: true,
+            ..State::default()
+        };
+        for position in 0..=2 {
+            let at = start + Duration::from_secs(position);
+            state.accept(
+                0,
+                session::State::Interactive,
+                Some(Sample::Visible(ax::Progress {
+                    observed_at: at,
+                    source: 1,
+                    position,
+                    duration: 300,
+                })),
+                at,
+                at,
+            );
+        }
+        let after_restart = start + Duration::from_secs(3);
+        assert!(state.timeline.watching(after_restart));
+        state.accept(
+            0,
+            session::State::Interactive,
+            Some(Sample::Preparing),
+            after_restart,
+            after_restart,
+        );
+        assert!(!state.timeline.watching(after_restart));
+    }
+
+    #[test]
+    fn lan_keeps_playback_evidence_across_the_input_threshold_and_exit_grace() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut state = State {
+            running: true,
+            ..State::default()
+        };
+        for position in 0..=2 {
+            state.accept(
+                0,
+                session::State::Interactive,
+                Some(Sample::Visible(ax::Progress {
+                    observed_at: at(position),
+                    source: 1,
+                    position,
+                    duration: 900,
+                })),
+                at(position),
+                at(position),
+            );
+        }
+        assert_eq!(state.lan_activity(at(2), Some(1)), Some(at(7)));
+        assert_eq!(state.lan_activity(at(2), Some(600)), Some(at(7)));
+        assert_eq!(state.lan_activity(at(66), Some(664)), Some(at(67)));
+        assert_eq!(state.lan_activity(at(67), Some(665)), None);
+    }
+    #[test]
+    fn slow_polling_accepts_fresh_reads_but_does_not_refresh_old_positions() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut state = State {
+            running: true,
+            ..State::default()
+        };
+        for second in 0..=2 {
+            let observed_at = at(second + 3);
+            state.accept(
+                0,
+                session::State::Interactive,
+                Some(Sample::Visible(ax::Progress {
+                    observed_at,
+                    source: 1,
+                    position: second,
+                    duration: 300,
+                })),
+                at(second),
+                observed_at,
+            );
+        }
+        assert!(state.timeline.watching(at(5)));
+        state.accept(
+            0,
+            session::State::Interactive,
+            Some(Sample::Visible(ax::Progress {
+                observed_at: at(5),
+                source: 1,
+                position: 3,
+                duration: 300,
+            })),
+            at(5),
+            at(11),
+        );
+        assert!(!state.timeline.watching(at(11)));
     }
 }

@@ -159,6 +159,7 @@ const SHARED_ROOTS: &[&str] = &[
     "volume",
     "haptics",
     "idle_reset_mins",
+    "video_playback_presence",
     "smart",
     "office_hours",
     "planned",

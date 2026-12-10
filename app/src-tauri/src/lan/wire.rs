@@ -236,11 +236,11 @@ pub(super) fn allowed(role: &str, kind: &str) -> bool {
     match role {
         "host" => matches!(
             kind,
-            "STATE_SNAPSHOT" | "STATE_EVENT" | "CONFIG_UPDATE" | "STATS_SYNC" | "ACTION_RESULT" | "ASSET_CHUNK"
+            "STATE_SNAPSHOT" | "STATE_EVENT" | "CONFIG_UPDATE" | "STATS_SYNC" | "ACTION_RESULT" | "ASSET_CHUNK" | "VIDEO_ACTIVITY_REQUEST"
         ),
         "client" => matches!(
             kind,
-            "DEVICE_STATUS" | "ACTION_REQUEST" | "CONFIG_UPDATE" | "CONFIG_READY" | "RESYNC_REQUEST" | "ASSET_REQUEST" | "ASSET_UPLOAD"
+            "DEVICE_STATUS" | "ACTION_REQUEST" | "CONFIG_UPDATE" | "CONFIG_READY" | "RESYNC_REQUEST" | "ASSET_REQUEST" | "ASSET_UPLOAD" | "VIDEO_ACTIVITY_REPLY"
         ),
         _ => false,
     }

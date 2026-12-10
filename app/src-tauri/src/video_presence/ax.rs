@@ -1,4 +1,4 @@
-//! Bounded, read-only Accessibility queries for the validated Bilibili build.
+//! Bounded Accessibility activation and playback queries for Bilibili.
 
 use super::visibility::{self, Hit, Rect, Visibility};
 use core_foundation::array::{CFArray, CFArrayRef};
@@ -19,12 +19,20 @@ const BUNDLE_PATH: &str = "/Applications/哔哩哔哩.app";
 const EXECUTABLE_PATH: &str = "/Applications/哔哩哔哩.app/Contents/MacOS/哔哩哔哩";
 const PLAYER_LABEL: &str = "哔哩哔哩播放器";
 const IPC_TIMEOUT_SECONDS: f32 = 0.04;
-const SAMPLE_BUDGET: Duration = Duration::from_millis(700);
-const MAX_DEPTH: usize = 19;
-const MAX_NODES: usize = 260;
-const MAX_CHILDREN: usize = 40;
+const ACTIVATION_TIMEOUT_SECONDS: f32 = 0.25;
+const AX_RETRY: Duration = Duration::from_secs(15);
+const MAX_WINDOWS: usize = 8;
+const KNOWN_CLOCK_PATH: &[usize] = &[0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 9, 3, 0];
+const AX_PREPARATION: Duration = Duration::from_secs(3);
+const MAX_DEPTH: usize = 32;
+const MAX_NODES: usize = 1024;
+const CHILD_PAGE_SIZE: usize = 40;
+const MAX_CHILDREN_PER_NODE: usize = 4 * CHILD_PAGE_SIZE;
 
 const AX_SUCCESS: i32 = 0;
+const AX_CANNOT_COMPLETE: i32 = -25204;
+const AX_ATTRIBUTE_UNSUPPORTED: i32 = -25205;
+const AX_NO_VALUE: i32 = -25212;
 const AX_POINT: u32 = 1;
 const AX_SIZE: u32 = 2;
 
@@ -35,6 +43,8 @@ extern "C" {
     fn AXUIElementCreateSystemWide() -> CFTypeRef;
     fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
     fn AXUIElementSetMessagingTimeout(element: CFTypeRef, timeout_seconds: f32) -> i32;
+    fn AXUIElementSetAttributeValue(element: CFTypeRef, name: CFStringRef, value: CFTypeRef)
+        -> i32;
     fn AXUIElementCopyAttributeValue(
         element: CFTypeRef,
         name: CFStringRef,
@@ -67,15 +77,56 @@ pub(super) fn trusted() -> bool {
     unsafe { AXIsProcessTrusted() != 0 }
 }
 
+#[cfg(debug_assertions)]
+pub(super) fn log_trust_identity() {
+    use objc2::rc::Retained;
+    use objc2_foundation::NSString;
+
+    if !crate::logger::verbose() {
+        return;
+    }
+    objc2::rc::autoreleasepool(|_| {
+        // NSBundle describes the running .app, including QA overrides to its plist.
+        let bundle: Retained<AnyObject> = unsafe { msg_send![class!(NSBundle), mainBundle] };
+        let bundle_id: Option<Retained<NSString>> =
+            unsafe { msg_send![&*bundle, bundleIdentifier] };
+        let bundle_path: Retained<NSString> = unsafe { msg_send![&*bundle, bundlePath] };
+        let executable = std::env::current_exe().ok();
+        crate::log_debug!(
+            "video presence AX identity: pid={} bundle={:?} path={:?} executable={executable:?} trusted={}",
+            std::process::id(),
+            bundle_id.as_deref(),
+            &*bundle_path,
+            trusted(),
+        );
+    });
+}
+
 pub(super) enum Sample {
     Untrusted,
     Missing,
-    Unknown,
+    Preparing,
+    Unknown(Unconfirmed),
     Invisible,
     Visible(Progress),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Unconfirmed {
+    AmbiguousProcess,
+    AxConnection,
+    WindowRootMissing,
+    AxBudgetExhausted,
+    AxChildrenUnavailable,
+    AxTreeUnavailable,
+    TimelineMissing,
+    TimelineAmbiguous,
+    WindowGeometryUnavailable,
+    VisibilityUnknown,
+}
+
 pub(super) struct Progress {
+    pub(super) observed_at: Instant,
     pub(super) source: u64,
     pub(super) position: u64,
     pub(super) duration: u64,
@@ -85,6 +136,85 @@ pub(super) struct Progress {
 struct Process {
     pid: i32,
     launched_at: f64,
+}
+
+#[derive(Default)]
+enum Activation {
+    #[default]
+    New,
+    RetryManual {
+        retry_at: Instant,
+    },
+    Manual {
+        fallback_at: Instant,
+    },
+    Fallback,
+    Complete {
+        retry_at: Instant,
+    },
+}
+
+impl Activation {
+    fn manual_due(&self, now: Instant) -> bool {
+        matches!(self, Self::New)
+            || matches!(self, Self::RetryManual { retry_at } if now >= *retry_at)
+    }
+
+    fn after_manual(now: Instant, status: i32) -> Self {
+        if status == AX_CANNOT_COMPLETE {
+            Self::RetryManual {
+                retry_at: now + AX_PREPARATION,
+            }
+        } else {
+            // Unsupported/NotImplemented can be reported AFTER applying the flag.
+            Self::Manual {
+                fallback_at: now + AX_PREPARATION,
+            }
+        }
+    }
+
+    fn fallback_due(&self, now: Instant) -> bool {
+        matches!(self, Self::Manual { fallback_at } if now >= *fallback_at)
+    }
+
+    fn recovery_due(&self, now: Instant) -> bool {
+        matches!(self, Self::Complete { retry_at } if now >= *retry_at)
+    }
+
+    fn observe_unavailable(&mut self, now: Instant) -> bool {
+        if self.fallback_due(now) {
+            // Queue the write for the next fresh sample budget; an exhausted
+            // discovery scan must not starve activation forever.
+            *self = Self::Fallback;
+        } else if self.recovery_due(now) {
+            *self = Self::New;
+        }
+        matches!(
+            self,
+            Self::New | Self::Manual { .. } | Self::RetryManual { .. } | Self::Fallback
+        )
+    }
+}
+
+fn request_accessibility(application: &CFType, _pid: i32, attribute: &str) -> i32 {
+    let name = CFString::new(attribute);
+    let value = CFBoolean::true_value();
+    // Startup activation needs a longer IPC timeout than ordinary polling.
+    // Change this application element only, then restore its polling timeout.
+    let status = unsafe {
+        AXUIElementSetMessagingTimeout(application.as_CFTypeRef(), ACTIVATION_TIMEOUT_SECONDS);
+        let status = AXUIElementSetAttributeValue(
+            application.as_CFTypeRef(),
+            name.as_concrete_TypeRef(),
+            value.as_CFTypeRef(),
+        );
+        AXUIElementSetMessagingTimeout(application.as_CFTypeRef(), IPC_TIMEOUT_SECONDS);
+        status
+    };
+    crate::log_debug!(
+        "video presence AX activation: pid={_pid} attribute={attribute} status={status}"
+    );
+    status
 }
 
 struct RunningPlayer {
@@ -152,10 +282,9 @@ fn is_supported(executable: &Path) -> bool {
     let Some(info) = value.as_dictionary() else {
         return false;
     };
-    let field = |name: &str| info.get(name).and_then(plist::Value::as_string);
-    field("CFBundleIdentifier") == Some(BUNDLE_ID)
-        && field("CFBundleShortVersionString") == Some("1.17.1")
-        && field("CFBundleVersion") == Some("1.17.1.4421")
+    info.get("CFBundleIdentifier")
+        .and_then(plist::Value::as_string)
+        == Some(BUNDLE_ID)
 }
 
 fn owned(value: CFTypeRef) -> Option<CFType> {
@@ -166,19 +295,12 @@ fn is_element(value: &CFType) -> bool {
     value.type_of() == unsafe { AXUIElementGetTypeID() }
 }
 
-struct Queries {
-    deadline: Instant,
-}
+// Traversal is bounded by node/depth/page counts and per-message IPC
+// timeouts. There is deliberately no whole-sample wall-clock deadline.
+struct Queries;
 
 impl Queries {
-    fn open(&self) -> bool {
-        Instant::now() < self.deadline
-    }
-
     fn attribute(&self, node: &CFType, name: &str) -> Option<CFType> {
-        if !self.open() {
-            return None;
-        }
         let name = CFString::new(name);
         let mut value = ptr::null();
         let result = unsafe {
@@ -203,9 +325,6 @@ impl Queries {
     }
 
     fn array_count(&self, node: &CFType, attribute: &str) -> Option<usize> {
-        if !self.open() {
-            return None;
-        }
         let name = CFString::new(attribute);
         let mut count = 0;
         let error = unsafe {
@@ -215,9 +334,11 @@ impl Queries {
                 &mut count,
             )
         };
-        (error == AX_SUCCESS)
-            .then(|| usize::try_from(count).ok())
-            .flatten()
+        match error {
+            AX_SUCCESS => usize::try_from(count).ok(),
+            AX_ATTRIBUTE_UNSUPPORTED | AX_NO_VALUE => Some(0),
+            _ => None,
+        }
     }
 
     fn elements(
@@ -227,7 +348,7 @@ impl Queries {
         offset: usize,
         count: usize,
     ) -> Option<Vec<CFType>> {
-        if !self.open() || count > MAX_CHILDREN {
+        if count > CHILD_PAGE_SIZE {
             return None;
         }
         let attr = CFString::new(attribute);
@@ -265,16 +386,27 @@ impl Queries {
         self.elements(node, "AXChildren", offset, count)
     }
 
-    fn window(&self, application: &CFType) -> Option<CFType> {
-        self.element(application, "AXFocusedWindow")
-            .or_else(|| self.element(application, "AXMainWindow"))
-            .or_else(|| {
-                // Bilibili can lose both attributes when it isn't active.
-                // A single exposed window is still subject to player and CG checks.
-                (self.array_count(application, "AXWindows")? == 1)
-                    .then(|| self.elements(application, "AXWindows", 0, 1)?.pop())
-                    .flatten()
-            })
+    fn windows(&self, application: &CFType) -> Option<Vec<CFType>> {
+        let mut result = Vec::new();
+        for attribute in ["AXFocusedWindow", "AXMainWindow"] {
+            if let Some(window) = self.element(application, attribute) {
+                if !result.contains(&window) {
+                    result.push(window);
+                }
+            }
+        }
+        if let Some(count) = self.array_count(application, "AXWindows") {
+            if count > MAX_WINDOWS {
+                return None;
+            }
+            // Failure to enumerate is not proof that cached windows are current.
+            for window in self.elements(application, "AXWindows", 0, count)? {
+                if !result.contains(&window) {
+                    result.push(window);
+                }
+            }
+        }
+        Some(result)
     }
 
     fn bounds(&self, node: &CFType) -> Option<Rect> {
@@ -334,8 +466,10 @@ impl Queries {
             return None;
         }
         let position = self.time(position_node)?;
+        let observed_at = Instant::now();
         let duration = self.time(duration_node)?;
         (duration > 0 && position <= duration).then(|| Reading {
+            observed_at,
             player,
             clock,
             separator_node: separator.clone(),
@@ -370,6 +504,7 @@ fn parse_time(value: &str) -> Option<u64> {
 }
 
 struct Reading {
+    observed_at: Instant,
     player: CFType,
     clock: CFType,
     separator_node: CFType,
@@ -412,7 +547,44 @@ fn read_path(query: &Queries, window: &CFType, path: &PathToClock) -> Option<Rea
     query.progress(node, player?)
 }
 
-fn discover(query: &Queries, window: &CFType) -> Option<Located> {
+fn choose_window<T: PartialEq>(
+    windows: &[T],
+    cached: Option<&T>,
+    cursor: &mut usize,
+) -> Option<usize> {
+    if let Some(index) =
+        cached.and_then(|cached| windows.iter().position(|window| window == cached))
+    {
+        return Some(index);
+    }
+    if windows.is_empty() {
+        return None;
+    }
+    let index = *cursor % windows.len();
+    *cursor = (index + 1) % windows.len();
+    Some(index)
+}
+
+fn known_clock(query: &Queries, window: &CFType) -> Option<Located> {
+    let mut node = window.clone();
+    let mut player = None;
+    for (depth, &index) in KNOWN_CLOCK_PATH.iter().enumerate() {
+        node = query.children(&node, index, 1)?.pop()?;
+        if query.player(&node) {
+            player = Some((depth + 1, node.clone()));
+        }
+    }
+    let (player_depth, player) = player?;
+    Some(Located {
+        path: PathToClock {
+            children: KNOWN_CLOCK_PATH.to_vec(),
+            player_depth,
+        },
+        reading: query.progress(node, player)?,
+    })
+}
+
+fn discover(query: &Queries, window: &CFType) -> Result<Located, Unconfirmed> {
     struct Visit {
         node: CFType,
         path: Vec<usize>,
@@ -425,23 +597,45 @@ fn discover(query: &Queries, window: &CFType) -> Option<Located> {
     }];
     let mut found = None;
     let mut count = 0;
+    let mut web_area_exposed = false;
+    let mut unreadable_children = false;
+    let mut branch_limited = false;
+    let mut player_incomplete = false;
     while let Some(mut visit) = pending.pop() {
         count += 1;
-        if count > MAX_NODES || !query.open() {
-            return None;
+        if count > MAX_NODES {
+            crate::log_debug!(
+                "video presence AX discovery: node limit visited={count} max={MAX_NODES}"
+            );
+            return Err(Unconfirmed::AxBudgetExhausted);
         }
-        let children_count = query.array_count(&visit.node, "AXChildren").unwrap_or(0);
+        let Some(children_count) = query.array_count(&visit.node, "AXChildren") else {
+            unreadable_children = true;
+            player_incomplete |= visit.player.is_some();
+            continue;
+        };
         if children_count == 0 {
             continue;
         }
-        if visit.player.is_none() && query.player(&visit.node) {
-            visit.player = Some((visit.path.len(), visit.node.clone()));
+        if visit.player.is_none() {
+            let role = query
+                .attribute(&visit.node, "AXRole")
+                .and_then(CFType::downcast_into::<CFString>);
+            if let Some(role) = role {
+                if role == CFString::new("AXWebArea") {
+                    web_area_exposed = true;
+                } else if role == CFString::new("AXGroup")
+                    && query.matches(&visit.node, "AXDescription", PLAYER_LABEL)
+                {
+                    visit.player = Some((visit.path.len(), visit.node.clone()));
+                }
+            }
         }
         if children_count >= 5 {
             if let Some((depth, player)) = &visit.player {
                 if let Some(reading) = query.progress(visit.node.clone(), player.clone()) {
                     if found.is_some() {
-                        return None;
+                        return Err(Unconfirmed::TimelineAmbiguous);
                     }
                     found = Some(Located {
                         path: PathToClock {
@@ -453,25 +647,51 @@ fn discover(query: &Queries, window: &CFType) -> Option<Located> {
                 }
             }
         }
-        if children_count > MAX_CHILDREN || visit.path.len() >= MAX_DEPTH {
-            return None;
+        if visit.path.len() >= MAX_DEPTH || children_count > MAX_CHILDREN_PER_NODE {
+            branch_limited = true;
+            player_incomplete |= visit.player.is_some();
         }
-        for (index, child) in query
-            .children(&visit.node, 0, children_count)?
-            .into_iter()
-            .enumerate()
-            .rev()
-        {
-            let mut path = visit.path.clone();
-            path.push(index);
-            pending.push(Visit {
-                node: child,
-                path,
-                player: visit.player.clone(),
-            });
+        if visit.path.len() >= MAX_DEPTH {
+            continue;
+        }
+        let scan_count = children_count.min(MAX_CHILDREN_PER_NODE);
+        for offset in (0..scan_count).step_by(CHILD_PAGE_SIZE).rev() {
+            let size = (scan_count - offset).min(CHILD_PAGE_SIZE);
+            let Some(children) = query.children(&visit.node, offset, size) else {
+                unreadable_children = true;
+                player_incomplete |= visit.player.is_some();
+                continue;
+            };
+            for (index, child) in children.into_iter().enumerate().rev() {
+                let mut path = visit.path.clone();
+                path.push(offset + index);
+                pending.push(Visit {
+                    node: child,
+                    path,
+                    player: visit.player.clone(),
+                });
+            }
         }
     }
-    found
+    // Unrelated branches may be truncated, but the recognized player must be
+    // fully searched to rule out a conflicting clock within that player.
+    if !player_incomplete {
+        if let Some(located) = found {
+            return Ok(located);
+        }
+    }
+    if branch_limited {
+        crate::log_debug!("video presence AX discovery: depth/children limit visited={count} max_depth={MAX_DEPTH} max_children={MAX_CHILDREN_PER_NODE}");
+    }
+    Err(if branch_limited {
+        Unconfirmed::AxBudgetExhausted
+    } else if unreadable_children {
+        Unconfirmed::AxChildrenUnavailable
+    } else if web_area_exposed {
+        Unconfirmed::TimelineMissing
+    } else {
+        Unconfirmed::AxTreeUnavailable
+    })
 }
 
 fn hit(
@@ -483,9 +703,6 @@ fn hit(
     x: f64,
     y: f64,
 ) -> Hit {
-    if !query.open() {
-        return Hit::Unknown;
-    }
     let mut value = ptr::null();
     let status = unsafe {
         AXUIElementCopyElementAtPosition(system.as_CFTypeRef(), x as f32, y as f32, &mut value)
@@ -533,6 +750,8 @@ struct Candidate {
 pub(super) struct Reader {
     system: Option<CFType>,
     process: Option<(Process, bool)>,
+    activation: Activation,
+    window_cursor: usize,
     candidate: Option<Candidate>,
     cg_window: Option<u32>,
     source: u64,
@@ -543,6 +762,8 @@ impl Reader {
         Self {
             system: None,
             process: None,
+            activation: Activation::default(),
+            window_cursor: 0,
             candidate: None,
             cg_window: None,
             source: 0,
@@ -557,25 +778,27 @@ impl Reader {
     pub(super) fn sample(&mut self) -> Sample {
         if !trusted() {
             self.reset();
-            self.process = None;
+            self.activation = Activation::default();
             return Sample::Untrusted;
         }
-        let deadline = Instant::now() + SAMPLE_BUDGET;
+        let query = Queries;
         let target = match running_player() {
             Ok(Some(target)) => target,
-            result => {
+            Ok(None) => {
                 self.reset();
                 self.process = None;
-                return if result.is_ok() {
-                    Sample::Missing
-                } else {
-                    Sample::Unknown
-                };
+                return Sample::Missing;
+            }
+            Err(()) => {
+                self.reset();
+                return Sample::Unknown(Unconfirmed::AmbiguousProcess);
             }
         };
         if self.process.map(|(process, _)| process) != Some(target.process) {
             self.reset();
             self.process = Some((target.process, is_supported(&target.executable)));
+            self.activation = Activation::default();
+            self.window_cursor = 0;
         }
         if !self.process.is_some_and(|(_, supported)| supported) {
             return Sample::Missing;
@@ -592,26 +815,88 @@ impl Reader {
                 }) == AX_SUCCESS
             });
         }
-        let result = self.read_player(target.process.pid, &Queries { deadline });
+        if self.system.is_none() {
+            return Sample::Unknown(Unconfirmed::AxConnection);
+        }
+        let pid = target.process.pid;
+        let Some(application) = owned(unsafe { AXUIElementCreateApplication(pid) }) else {
+            return Sample::Unknown(Unconfirmed::AxConnection);
+        };
+        if self.activation.manual_due(Instant::now()) {
+            let status = request_accessibility(&application, pid, "AXManualAccessibility");
+            self.activation = Activation::after_manual(Instant::now(), status);
+            return Sample::Preparing;
+        }
+
+        if matches!(self.activation, Activation::Fallback) {
+            request_accessibility(&application, pid, "AXEnhancedUserInterface");
+            self.activation = Activation::Complete {
+                retry_at: Instant::now() + AX_RETRY,
+            };
+            return Sample::Preparing;
+        }
+
+        let result = self.read_player(pid, &query, &application);
+        if self.candidate.is_some() {
+            self.activation = Activation::Complete {
+                retry_at: Instant::now() + AX_RETRY,
+            };
+        }
+        let unavailable = matches!(
+            result,
+            Sample::Unknown(
+                Unconfirmed::AxTreeUnavailable
+                    | Unconfirmed::WindowRootMissing
+                    | Unconfirmed::AxBudgetExhausted
+                    | Unconfirmed::AxChildrenUnavailable
+            )
+        );
+        if unavailable && self.activation.observe_unavailable(Instant::now()) {
+            return Sample::Preparing;
+        }
         if matches!(result, Sample::Invisible) {
             self.reset();
         }
         result
     }
 
-    fn read_player(&mut self, pid: i32, query: &Queries) -> Sample {
-        let Some(system) = self.system.as_ref().filter(|_| query.open()) else {
-            return Sample::Unknown;
+    fn read_player(&mut self, pid: i32, query: &Queries, application: &CFType) -> Sample {
+        let Some(system) = self.system.as_ref() else {
+            return Sample::Unknown(Unconfirmed::AxConnection);
         };
-        let Some(application) = owned(unsafe { AXUIElementCreateApplication(pid) }) else {
-            return Sample::Unknown;
-        };
-        let window = query.window(&application);
-        let Some(window) = window.filter(|window| query.matches(window, "AXRole", "AXWindow"))
-        else {
+        let windows = query.windows(application).unwrap_or_default();
+        let cached_window = self.candidate.as_ref().map(|candidate| &candidate.window);
+        let Some(index) = choose_window(&windows, cached_window, &mut self.window_cursor) else {
             self.reset();
-            return Sample::Unknown;
+            return Sample::Unknown(Unconfirmed::WindowRootMissing);
         };
+        let mut window = windows[index].clone();
+        if self.candidate.is_none() {
+            // The successful standalone Swift probe tries this validated path
+            // before a general scan. Test every exposed window, not just home.
+            let mut known = None;
+            for candidate_window in &windows {
+                if let Some(located) = known_clock(query, candidate_window) {
+                    if known.is_some() {
+                        return Sample::Unknown(Unconfirmed::TimelineAmbiguous);
+                    }
+                    known = Some(Candidate {
+                        window: candidate_window.clone(),
+                        path: located.path,
+                        reading: located.reading,
+                    });
+                }
+            }
+            if let Some(candidate) = known {
+                window = candidate.window.clone();
+                self.cg_window = None;
+                self.candidate = Some(candidate);
+            }
+        }
+        if !query.matches(&window, "AXRole", "AXWindow") {
+            self.reset();
+            return Sample::Unknown(Unconfirmed::WindowRootMissing);
+        }
         if query
             .attribute(&window, "AXMinimized")
             .and_then(CFType::downcast_into::<CFBoolean>)
@@ -623,32 +908,46 @@ impl Reader {
         let mut changed = false;
         let previous = self.candidate.take();
         let cached = previous.filter(|candidate| candidate.window == window);
-        self.candidate = cached
-            .and_then(|cached| {
-                let reading = read_path(query, &window, &cached.path)?;
-                changed = !reading.same_source_as(&cached.reading);
-                Some(Candidate { reading, ..cached })
-            })
-            .or_else(|| {
+        let candidate = match cached.and_then(|cached| {
+            let reading = read_path(query, &window, &cached.path)?;
+            changed = !reading.same_source_as(&cached.reading);
+            Some(Candidate { reading, ..cached })
+        }) {
+            Some(cached) => cached,
+            None => {
                 changed = true;
-                let located = discover(query, &window)?;
-                Some(Candidate {
+                let located = match discover(query, &window) {
+                    Ok(located) => located,
+                    Err(reason) => {
+                        self.cg_window = None;
+                        return Sample::Unknown(reason);
+                    }
+                };
+                Candidate {
                     window,
                     path: located.path,
                     reading: located.reading,
-                })
-            });
+                }
+            }
+        };
         if changed {
             self.cg_window = None;
         }
-        let Some(candidate) = &self.candidate else {
-            return Sample::Unknown;
+        let candidate = self.candidate.insert(candidate);
+        // A cold traversal may take several seconds. Re-read the located path
+        // now; never publish the position collected earlier in the traversal.
+        let Some(fresh) = read_path(query, &candidate.window, &candidate.path) else {
+            return Sample::Unknown(Unconfirmed::TimelineMissing);
         };
+        if !fresh.same_source_as(&candidate.reading) {
+            self.cg_window = None;
+        }
+        candidate.reading = fresh;
         let Some(window_bounds) = query.bounds(&candidate.window) else {
-            return Sample::Unknown;
+            return Sample::Unknown(Unconfirmed::WindowGeometryUnavailable);
         };
         let Some(video_bounds) = query.bounds(&candidate.reading.player) else {
-            return Sample::Unknown;
+            return Sample::Unknown(Unconfirmed::WindowGeometryUnavailable);
         };
         let result = visibility::check(window_bounds, video_bounds, pid, |x, y| {
             hit(
@@ -661,18 +960,16 @@ impl Reader {
                 y,
             )
         });
-        if !query.open() {
-            return Sample::Unknown;
-        }
         match result {
             Visibility::Invisible => Sample::Invisible,
-            Visibility::Unknown => Sample::Unknown,
+            Visibility::Unknown => Sample::Unknown(Unconfirmed::VisibilityUnknown),
             Visibility::Visible(cg_window) => {
                 if self.cg_window != Some(cg_window) {
                     self.cg_window = Some(cg_window);
                     self.source = self.source.wrapping_add(1);
                 }
                 Sample::Visible(Progress {
+                    observed_at: candidate.reading.observed_at,
                     source: self.source,
                     position: candidate.reading.position,
                     duration: candidate.reading.duration,
@@ -684,13 +981,31 @@ impl Reader {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_time, Reading};
+    use super::{
+        choose_window, parse_time, Activation, Reading, AX_CANNOT_COMPLETE, AX_PREPARATION,
+    };
     use core_foundation::{base::TCFType, string::CFString};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn fallback_requires_a_manual_request_and_a_full_preparation_window() {
+        let now = Instant::now();
+        let fallback_at = now + AX_PREPARATION;
+        assert!(!Activation::New.fallback_due(fallback_at));
+        let manual = Activation::Manual { fallback_at };
+        assert!(!manual.fallback_due(fallback_at - Duration::from_millis(1)));
+        assert!(manual.fallback_due(fallback_at));
+        assert!(!Activation::Complete {
+            retry_at: fallback_at
+        }
+        .fallback_due(fallback_at));
+    }
 
     #[test]
     fn elapsed_updates_keep_the_source_but_clock_replacements_do_not() {
         let node = |name: &str| CFString::new(name).as_CFType();
         let reading = |position| Reading {
+            observed_at: Instant::now(),
             player: node("player"),
             clock: node("clock"),
             separator_node: node("separator"),
@@ -727,5 +1042,61 @@ mod tests {
         ] {
             assert_eq!(parse_time(clock), None, "{clock}");
         }
+    }
+    #[test]
+    fn failed_activation_retries_and_unsupported_still_gets_tree_validation() {
+        let now = Instant::now();
+        let retry = Activation::after_manual(now, AX_CANNOT_COMPLETE);
+        assert!(!retry.manual_due(now));
+        assert!(retry.manual_due(now + AX_PREPARATION));
+        assert!(!retry.fallback_due(now + AX_PREPARATION));
+        let unsupported = Activation::after_manual(now, -25205);
+        assert!(!unsupported.manual_due(now + AX_PREPARATION));
+        assert!(unsupported.fallback_due(now + AX_PREPARATION));
+    }
+
+    #[test]
+    fn discovery_rotates_past_home_and_keeps_the_live_player() {
+        let mut cursor = 0;
+        let windows = ["home", "player"];
+        assert_eq!(choose_window(&windows, None, &mut cursor), Some(0));
+        assert_eq!(choose_window(&windows, None, &mut cursor), Some(1));
+        assert_eq!(
+            choose_window(&windows, Some(&"player"), &mut cursor),
+            Some(1)
+        );
+        let reordered = ["player", "home"];
+        assert_eq!(
+            choose_window(&reordered, Some(&"player"), &mut cursor),
+            Some(0)
+        );
+        assert_eq!(choose_window::<&str>(&[], None, &mut cursor), None);
+        assert_eq!(
+            choose_window(&["home"], Some(&"player"), &mut cursor),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn an_unsuccessful_fallback_is_not_terminal() {
+        let now = Instant::now();
+        let complete = Activation::Complete {
+            retry_at: now + super::AX_RETRY,
+        };
+        assert!(!complete.recovery_due(now));
+        assert!(complete.recovery_due(now + super::AX_RETRY));
+    }
+    #[test]
+    fn exhausted_discovery_queues_fallback_for_a_fresh_sample() {
+        let now = Instant::now();
+        let mut activation = Activation::after_manual(now, -25205);
+        assert!(activation.observe_unavailable(now + AX_PREPARATION));
+        assert!(matches!(activation, Activation::Fallback));
+        let mut failed_fallback = Activation::Complete {
+            retry_at: now + super::AX_RETRY,
+        };
+        assert!(!failed_fallback.observe_unavailable(now));
+        assert!(failed_fallback.observe_unavailable(now + super::AX_RETRY));
+        assert!(failed_fallback.manual_due(now + super::AX_RETRY));
     }
 }

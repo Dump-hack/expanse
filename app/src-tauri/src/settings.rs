@@ -242,8 +242,7 @@ pub struct Settings {
     pub allow_end_early: bool,
     pub lock_on_break: bool,
     pub pause_media: bool,
-    /// Local opt-in for the macOS playback evidence detector.
-    #[cfg(target_os = "macos")]
+    /// Shared preference. Only macOS devices can use it to detect playback.
     pub video_playback_presence: bool,
     /// Guided eye and stretch exercises on the break screen (long, planned, focus and custom breaks).
     pub exercises: bool,
@@ -327,7 +326,6 @@ impl Default for Settings {
             allow_end_early: true,
             lock_on_break: false,
             pause_media: false,
-            #[cfg(target_os = "macos")]
             video_playback_presence: false,
             exercises: false,
             exercises_short: false,
@@ -626,9 +624,6 @@ pub struct Backup {
     pub sounds: Vec<BackupSound>,
     /// The break screen stylesheet, if one is set.
     pub css: Option<String>,
-    #[cfg(target_os = "macos")]
-    #[serde(skip)]
-    pub(crate) has_video_playback_preference: bool,
 }
 
 /// Parses and sanitises a backup. Errors are English keys translated by the UI.
@@ -648,25 +643,12 @@ pub fn parse_backup(text: &str) -> Result<Backup, String> {
     if version > BACKUP_VERSION as u64 {
         return Err("This backup was made by a newer version of Expanse. Update Expanse and try again.".into());
     }
-    #[cfg(target_os = "macos")]
-    let has_video_playback_preference = value["settings"].get("video_playback_presence").is_some();
     let mut b: Backup = serde_json::from_value(value).map_err(|_| NOT_BACKUP.to_string())?;
-    #[cfg(target_os = "macos")]
-    {
-        b.has_video_playback_preference = has_video_playback_preference;
-    }
     b.sanitize();
     Ok(b)
 }
 
 impl Backup {
-    #[cfg(target_os = "macos")]
-    pub(crate) fn preserve_unspecified_playback_preference(&mut self, current: &Settings) {
-        if !self.has_video_playback_preference {
-            self.settings.video_playback_presence = current.video_playback_presence;
-        }
-    }
-
     /// Encodes a backup without writing past the size limit accepted on restore.
     pub fn to_json(&self) -> Result<String, String> {
         let mut output = BackupJsonWriter(Vec::new());
@@ -771,6 +753,7 @@ mod tests {
             language: "zh".into(),
             verbose_logging: true,
             onboarded: true,
+            video_playback_presence: true,
             ..Settings::default()
         };
         let original = Backup {
@@ -784,8 +767,6 @@ mod tests {
                 data_url: "data:audio/mpeg;base64,AAAA".into(),
             }],
             css: Some(".title{color:red}".into()),
-            #[cfg(target_os = "macos")]
-            has_video_playback_preference: true,
         };
         let text = original.to_json().unwrap();
         let imported = parse_backup(&text).unwrap();
@@ -823,29 +804,19 @@ mod tests {
         assert!(b.settings.onboarded);
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn playback_preference_distinguishes_missing_from_an_explicit_choice() {
+    fn playback_preference_round_trips_both_choices_in_current_backups() {
         assert!(!Settings::default().video_playback_presence);
-        let current = Settings { video_playback_presence: true, ..Settings::default() };
-        let mut old = parse_backup(&backup_json("", "")).unwrap();
-        old.preserve_unspecified_playback_preference(&current);
-        assert!(old.settings.video_playback_presence);
-
-        let mut disabled = parse_backup(&backup_json(r#","video_playback_presence":false"#, "")).unwrap();
-        disabled.preserve_unspecified_playback_preference(&current);
-        assert!(!disabled.settings.video_playback_presence);
-
-        let mut enabled = parse_backup(&backup_json(r#","video_playback_presence":true"#, "")).unwrap();
-        enabled.preserve_unspecified_playback_preference(&Settings::default());
-        assert!(enabled.settings.video_playback_presence);
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn playback_preference_is_omitted_from_non_mac_backups() {
-        let imported = parse_backup(&backup_json(r#","video_playback_presence":true"#, "")).unwrap();
-        assert!(!imported.to_json().unwrap().contains("video_playback_presence"));
+        for enabled in [false, true] {
+            let backup = Backup {
+                expanse_backup: BACKUP_VERSION,
+                settings: Settings { video_playback_presence: enabled, ..Settings::default() },
+                ..Backup::default()
+            };
+            let text = backup.to_json().unwrap();
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap()["settings"]["video_playback_presence"], enabled);
+            assert_eq!(parse_backup(&text).unwrap().settings.video_playback_presence, enabled);
+        }
     }
 
     #[test]
