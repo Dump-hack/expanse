@@ -12,7 +12,7 @@ release_check_keychain() {
   if [[ $RELEASE_CERT_PROFILE == system-keychain ]]; then
     [[ $RELEASE_KEYCHAIN == "$RELEASE_SYSTEM_KEYCHAIN" ]] ||
       release_die 'The selected certificate was pinned from the System Keychain. Use that Keychain for signing.'
-  else
+  elif [[ $RELEASE_CERT_PROFILE != keychain ]]; then
     release_require_dedicated_keychain "$RELEASE_KEYCHAIN" "${scripts_dir%/*}"
   fi
 

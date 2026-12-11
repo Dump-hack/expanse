@@ -98,14 +98,24 @@ release_identity_load() {
   release_validate_bundle_id "$RELEASE_BUNDLE_ID"
   pinned_sha256=$(release_json_value "$metadata" certificateSHA256 string)
   pinned_sha1=$(release_json_value "$metadata" certificateSHA1 string)
-  pinned_expiration=$(release_json_value "$metadata" certificateNotAfter string)
-  algorithm=$(release_json_value "$metadata" certificateKeyAlgorithm string)
-  bits=$(release_json_value "$metadata" certificateKeyBits integer)
-  [[ $algorithm == RSA && $bits == 4096 ]] || release_die 'The identity baseline does not approve RSA-4096.'
   RELEASE_CERT_PROFILE=generated
   if /usr/bin/plutil -type certificateProfile "$metadata" >/dev/null 2>&1; then
     RELEASE_CERT_PROFILE=$(release_json_value "$metadata" certificateProfile string)
   fi
+  if [[ $RELEASE_CERT_PROFILE == keychain ]]; then
+    release_require_openssl
+    local cert="$identity_dir/macos-release-cert.pem"
+    [[ -f $cert && ! -L $cert ]] || release_die "Missing certificate: $cert"
+    RELEASE_CERT_SHA256=$("$RELEASE_OPENSSL" x509 -in "$cert" -outform DER | release_digest 256)
+    RELEASE_CERT_SHA1=$("$RELEASE_OPENSSL" x509 -in "$cert" -outform DER | release_digest 1)
+    [[ $RELEASE_CERT_SHA256 == "$pinned_sha256" && $RELEASE_CERT_SHA1 == "$pinned_sha1" ]] ||
+      release_die 'The public certificate differs from the approved identity baseline.'
+    return
+  fi
+  pinned_expiration=$(release_json_value "$metadata" certificateNotAfter string)
+  algorithm=$(release_json_value "$metadata" certificateKeyAlgorithm string)
+  bits=$(release_json_value "$metadata" certificateKeyBits integer)
+  [[ $algorithm == RSA && $bits == 4096 ]] || release_die 'The identity baseline does not approve RSA-4096.'
   release_require_openssl
   release_certificate_read "$identity_dir/macos-release-cert.pem" "$RELEASE_CERT_PROFILE"
   [[ $RELEASE_CERT_SHA256 == "$pinned_sha256" && $RELEASE_CERT_SHA1 == "$pinned_sha1" &&
@@ -114,6 +124,28 @@ release_identity_load() {
     printf 'Warning: the signing certificate expires within 180 days.\n' >&2
   fi
 }
+
+# Export a public leaf by fingerprint, even when several certificates have the same name.
+release_export_certificate() (
+  local keychain=$1 algorithm=$2 fingerprint=$3 destination=$4 work cert digest
+  work=$(/usr/bin/mktemp -d)
+  trap '/bin/rm -rf -- "$work"' EXIT
+  /usr/bin/security find-certificate -a -p "$keychain" > "$work/certificates.pem"
+  /usr/bin/awk -v dir="$work" '
+    /-----BEGIN CERTIFICATE-----/ { path = dir "/certificate-" ++n ".pem" }
+    path != "" { print > path }
+    /-----END CERTIFICATE-----/ { close(path); path = "" }
+  ' "$work/certificates.pem"
+  for cert in "$work"/certificate-*.pem; do
+    [[ -f $cert ]] || break
+    digest=$("$RELEASE_OPENSSL" x509 -in "$cert" -outform DER | release_digest "$algorithm")
+    if [[ $digest == "$fingerprint" ]]; then
+      /bin/cp -- "$cert" "$destination"
+      exit 0
+    fi
+  done
+  release_die 'The selected public certificate was not found in the signing Keychain.'
+)
 
 release_write_identity_metadata() {
   local metadata=$1 bundle_id=$2 profile=$3

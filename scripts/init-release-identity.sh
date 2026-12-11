@@ -71,11 +71,10 @@ use_system_identity() {
   fi
   release_require_openssl
   identity_tmp=$(/usr/bin/mktemp -d "${identity_dir%/*}/.expanse-system-identity.XXXXXX")
-  /usr/bin/security find-certificate -p -c Expanse_sign "$RELEASE_SYSTEM_KEYCHAIN" \
-    > "$identity_tmp/macos-release-cert.pem"
+  release_export_certificate "$RELEASE_SYSTEM_KEYCHAIN" 256 "$certificate_sha256" "$identity_tmp/macos-release-cert.pem"
   release_certificate_read "$identity_tmp/macos-release-cert.pem" system-keychain
   [[ $RELEASE_CERT_SHA256 == "$certificate_sha256" ]] ||
-    release_die 'The Expanse_sign certificate does not match the selected fingerprint.'
+    release_die 'The certificate does not match the selected fingerprint.'
   /usr/bin/security find-identity -p codesigning "$RELEASE_SYSTEM_KEYCHAIN" |
     /usr/bin/awk -v pin="$RELEASE_CERT_SHA1" 'toupper($2) == pin { found = 1 } END { exit !found }' ||
     release_die 'No matching code signing identity with a private key was found in the System Keychain.'

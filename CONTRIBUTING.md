@@ -28,7 +28,11 @@ bash -c '
 
 ### Build Windows ARM64 and x64 installers on macOS
 
-Run these commands from the repository root with Node.js, Rust, and Homebrew available. cargo-xwin fetches the Windows SDK and runtime libraries. [Tauri cross-compilation guide](https://v2.tauri.app/distribute/windows-installer/#build-windows-apps-on-linux-and-macos)
+Run `./scripts/build-app.sh` and choose **6** for x64, **7** for ARM64, or **8** to build both release installers in sequence. Each `.exe` goes to `app/src-tauri/target/<target>/release/bundle/nsis/` unless you set `CARGO_TARGET_DIR`.
+
+For development installers, choose **9** for x64, **10** for ARM64, or **11** for both. To build directly, run `./scripts/build-windows-cross.sh x64 dev` or `./scripts/build-windows-cross.sh arm64 dev` from the repository root.
+
+Run these commands from the repository root with Node.js, Python 3, Rust, and Homebrew available. cargo-xwin fetches the Windows SDK and runtime libraries. [Tauri cross-compilation guide](https://v2.tauri.app/distribute/windows-installer/#build-windows-apps-on-linux-and-macos)
 
 ```sh
 brew install llvm lld nsis

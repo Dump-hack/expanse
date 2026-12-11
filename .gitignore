@@ -9,6 +9,8 @@ tools/teasers/out/
 
 # Local macOS release assets and private signing material
 /dist/
+macos-signing.json
+macos-identity.*/
 *.p12
 release.p12.previous
 *.pfx

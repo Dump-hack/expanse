@@ -60,24 +60,103 @@ check_release_bundle() {
     expanse_die "Invalid main executable or architecture: $app"
 }
 
+interactive_release() (
+  local action=$1 target app output identity_dir keychain default_output
+  local release_script="$EXPANSE_REPO_ROOT/scripts/release-macos.sh"
+  local package_script="$EXPANSE_REPO_ROOT/scripts/package-macos.sh"
+  local -a build_args apps
+  source "$EXPANSE_REPO_ROOT/scripts/macos-signing-common.sh"
+  source "$EXPANSE_REPO_ROOT/scripts/macos-signing-menu.sh"
+
+  if [[ $action == package ]]; then
+    printf '%s' '已签名 .app 的绝对路径：'
+    IFS= read -r app || exit 1
+    [[ $app == /*.app ]] || expanse_die '请输入 .app 的绝对路径。'
+  else
+    printf '%s' '目标架构 [本机]，可选 arm64、x86_64、both：'
+    IFS= read -r target || exit 1
+    case ${target:-$(uname -m)} in
+      arm64) build_args=(--target aarch64-apple-darwin) ;;
+      x86_64) build_args=(--target x86_64-apple-darwin) ;;
+      both) build_args=() ;;
+      *) expanse_die '请输入 arm64、x86_64 或 both。' ;;
+    esac
+  fi
+
+  default_output="$EXPANSE_REPO_ROOT/dist/expanse-$action-$(date +%Y%m%d-%H%M%S)"
+  printf '新输出目录的绝对路径 [%s]：' "$default_output"
+  IFS= read -r output || exit 1
+  if [[ -z $output ]]; then
+    mkdir -p -- "$EXPANSE_REPO_ROOT/dist"
+    output=$default_output
+  fi
+  [[ $output == /* && ${output##*/} != '' && ${output##*/} != . && ${output##*/} != .. &&
+     $output != *[[:cntrl:]]* ]] || expanse_die '请输入有效的新输出目录绝对路径。'
+  [[ ! -e $output && ! -L $output && -d ${output%/*}/ ]] || expanse_die '输出目录必须是不存在的新目录，且父目录已存在。'
+  load_macos_signing_choice "${EXPANSE_SIGNING_CONFIG:-$HOME/.config/expanse/macos-signing.json}" \
+    "$action" "$EXPANSE_REPO_ROOT"
+
+  case $action in
+    package) "$package_script" --identity-dir "$identity_dir" --output "$output" "$app" ;;
+    signed-app)
+      "$release_script" --app-only --identity-dir "$identity_dir" --keychain "$keychain" \
+        --output "$output" "${build_args[@]+${build_args[@]}}"
+      ;;
+    signed-app-dmg)
+      mkdir -- "$output"
+      if ! "$release_script" --app-only --identity-dir "$identity_dir" --keychain "$keychain" \
+          --output "$output/apps" "${build_args[@]+${build_args[@]}}"; then
+        rmdir -- "$output"
+        exit 1
+      fi
+      shopt -s nullglob
+      apps=("$output"/apps/*/*.app)
+      "$package_script" --identity-dir "$identity_dir" --output "$output/dmg" "${apps[@]}"
+      ;;
+  esac
+)
+
 case $# in
   0)
     printf '%s\n' '请选择 Expanse 构建类型' \
       '  1) dev 开发版 App' \
-      '  2) release 正式版 App（跳过 App 签名）' \
+      '  2) 构建并签名正式版 App' \
       '  3) dev 开发版 App + DMG' \
-      '  4) release 正式版 App + DMG（跳过 App 签名）' \
+      '  4) 使用已有签名 App 打包 DMG' \
+      '  5) 构建、签名正式版 App 并打包 DMG' \
+      '  6) Windows x64 正式版 .exe 安装包' \
+      '  7) Windows ARM64 正式版 .exe 安装包' \
+      '  8) Windows x64 + ARM64 正式版 .exe 安装包' \
+      '  9) Windows x64 开发版 .exe 安装包' \
+      '  10) Windows ARM64 开发版 .exe 安装包' \
+      '  11) Windows x64 + ARM64 开发版 .exe 安装包' \
       '  q) 退出'
     while true; do
-      printf '请输入 [1/2/3/4/q]：'
+      printf '请输入 1–11 或 q：'
       IFS= read -r choice || exit 1
       case $choice in
         1) mode=dev; break ;;
-        2) mode=release; break ;;
+        2) interactive_release signed-app; exit ;;
         3) mode=dev-dmg; break ;;
-        4) mode=release-dmg; break ;;
+        4) interactive_release package; exit ;;
+        5) interactive_release signed-app-dmg; exit ;;
+        6|7|8|9|10|11)
+          case $choice in
+            6|9) windows_architectures=(x64) ;;
+            7|10) windows_architectures=(arm64) ;;
+            8|11) windows_architectures=(x64 arm64) ;;
+          esac
+          windows_mode=release
+          if (( choice >= 9 )); then
+            windows_mode=dev
+          fi
+          for architecture in "${windows_architectures[@]}"; do
+            /bin/bash "$EXPANSE_REPO_ROOT/scripts/build-windows-cross.sh" "$architecture" "$windows_mode"
+          done
+          exit
+          ;;
         q|Q) exit 0 ;;
-        *) printf '%s\n' '请输入 1、2、3、4 或 q。' ;;
+        *) printf '%s\n' '无效选项，请重试。' ;;
       esac
     done
     ;;
@@ -117,7 +196,7 @@ esac
 expanse_configure_toolchain check "$target" 3>&-
 cd "$EXPANSE_REPO_ROOT/app"
 [[ -x node_modules/.bin/tauri ]] || expanse_die 'Run ./scripts/install-dev-deps.sh before building.'
-node ../scripts/sync-app-version.mjs --check
+python3 ../scripts/sync-app-version.py --check
 
 # Reuse one Cargo target directory. Cargo separates build profiles and architectures.
 export CARGO_TARGET_DIR="$PWD/src-tauri/target/macos-local/build"

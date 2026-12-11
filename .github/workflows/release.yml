@@ -4,7 +4,7 @@ on:
   push:
     tags: ["v*"]
   pull_request:
-    paths: ["app/**", ".github/workflows/release.yml"]
+    paths: ["app/**", "scripts/sync-app-version.py", ".github/workflows/release.yml"]
   workflow_dispatch:
 
 permissions:
@@ -49,6 +49,10 @@ jobs:
         with:
           node-version: 20
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
@@ -58,7 +62,7 @@ jobs:
           workspaces: app/src-tauri -> target
 
       - run: npm ci || npm install
-      - run: node ../scripts/sync-app-version.mjs --check
+      - run: python ../scripts/sync-app-version.py --check
 
       # macOS signing and notarization: inert until the APPLE_* secrets exist. The variables are only
       # exported when they have values, because tauri treats an empty APPLE_SIGNING_IDENTITY or

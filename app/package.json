@@ -10,7 +10,7 @@
     "build": "tauri build",
     "build:windows-arm64:cross": "bash ../scripts/build-windows-cross.sh arm64",
     "build:windows-x64:cross": "bash ../scripts/build-windows-cross.sh x64",
-    "version:sync": "node ../scripts/sync-app-version.mjs",
+    "version:sync": "python3 ../scripts/sync-app-version.py",
     "icons": "tauri icon src/assets/logo.svg --fit contain"
   },
   "devDependencies": {

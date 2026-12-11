@@ -6,16 +6,23 @@ scripts_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 repo_root=${scripts_dir%/*}
 source "$scripts_dir/sign-macos.sh"
 
-usage='Usage: ./scripts/release-macos.sh --identity-dir ABS_PATH --keychain ABS_PATH --output ABS_NEW_DIR [--version VERSION] [--zip]'
+usage='Usage: ./scripts/release-macos.sh --identity-dir ABS_PATH --keychain ABS_PATH --output ABS_NEW_DIR [--target aarch64-apple-darwin|x86_64-apple-darwin] [--version VERSION] [--app-only | --zip]'
 targets=(aarch64-apple-darwin x86_64-apple-darwin)
+target_override=''
 version=''
 identity_dir=''
 keychain=''
 output=''
 zip=0
+app_only=0
 while [[ $# -gt 0 ]]; do
   if [[ $1 == --zip && $zip == 0 ]]; then
     zip=1
+    shift
+    continue
+  fi
+  if [[ $1 == --app-only && $app_only == 0 ]]; then
+    app_only=1
     shift
     continue
   fi
@@ -25,11 +32,23 @@ while [[ $# -gt 0 ]]; do
     --identity-dir) [[ -z $identity_dir ]] || release_die "$usage"; identity_dir=$2 ;;
     --keychain) [[ -z $keychain ]] || release_die "$usage"; keychain=$2 ;;
     --output) [[ -z $output ]] || release_die "$usage"; output=$2 ;;
+    --target) [[ -z $target_override ]] || release_die "$usage"; target_override=$2 ;;
     *) release_die "$usage" ;;
   esac
   shift 2
 done
+case $target_override in
+  '') ;;
+  aarch64-apple-darwin|x86_64-apple-darwin) targets=("$target_override") ;;
+  *) release_die "$usage" ;;
+esac
+[[ $app_only == 0 || $zip == 0 ]] || release_die "$usage"
 [[ $identity_dir == /* && $keychain == /* && $output == /* ]] || release_die "$usage"
+output_name=${output##*/}
+[[ -n $output_name && $output_name != . && $output_name != .. && $output != *[[:cntrl:]]* ]] ||
+  release_die 'Invalid output directory.'
+output_parent=$(cd -- "${output%/*}/" && pwd -P)
+output="${output_parent%/}/$output_name"
 [[ ! -e $output && ! -L $output && -d ${output%/*}/ ]] ||
   release_die 'The output directory must be new, with an existing parent.'
 
@@ -50,12 +69,17 @@ release_identity_load "$identity_dir"
 
 work=$(/usr/bin/mktemp -d /private/tmp/expanse-release.XXXXXXXX)
 lock_on_exit=0
+published_apps=0
 cleanup() {
   local status=$?
   trap - EXIT
   if [[ $lock_on_exit == 1 ]] && ! /usr/bin/security lock-keychain "$keychain"; then
     printf 'Could not lock the dedicated release Keychain: %s\n' "$keychain" >&2
     if [[ $status == 0 ]]; then status=1; fi
+  fi
+  if [[ $published_apps == 1 && $status != 0 ]]; then
+    /bin/rm -rf -- "$output/arm64" "$output/x86_64"
+    /bin/rmdir -- "$output"
   fi
   /bin/rm -rf -- "$work"
   exit "$status"
@@ -65,7 +89,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 release_check_keychain "$keychain" "$work"
 keychain=$RELEASE_KEYCHAIN
-if [[ $keychain != "$RELEASE_SYSTEM_KEYCHAIN" ]]; then
+if [[ $RELEASE_CERT_PROFILE == generated ]]; then
   lock_on_exit=1
 fi
 
@@ -76,7 +100,7 @@ fi
     expanse_require_rust_target check "$target"
   done
   cd -- "$repo_root/app"
-  node ../scripts/sync-app-version.mjs --check
+  python3 ../scripts/sync-app-version.py --check
   node --test src/js/*.test.mjs
   CARGO_TARGET_DIR="$repo_root/app/src-tauri/target/macos-local/build" \
     cargo test --locked --target "$EXPANSE_TARGET" --manifest-path src-tauri/Cargo.toml
@@ -116,6 +140,22 @@ if [[ $lock_on_exit == 1 ]]; then
   lock_on_exit=0
 fi
 printf 'Verified build version %s for %s.\n' "$version" "$configured_id" >&2
+if [[ $app_only == 1 ]]; then
+  mkdir -- "$output"
+  published_apps=1
+  for app in "${apps[@]}"; do
+    case ${app%/*} in
+      */aarch64-apple-darwin) arch=arm64 ;;
+      */x86_64-apple-darwin) arch=x86_64 ;;
+    esac
+    mkdir -- "$output/$arch"
+    signed_app="$output/$arch/${app##*/}"
+    /usr/bin/ditto "$app" "$signed_app"
+    "$scripts_dir/verify-release-identity.sh" --identity-dir "$identity_dir" "$signed_app" >&2
+    printf '%s\n' "$signed_app"
+  done
+  exit 0
+fi
 package_args=(--identity-dir "$identity_dir" --output "$output")
 if [[ $zip == 1 ]]; then
   package_args+=(--zip)

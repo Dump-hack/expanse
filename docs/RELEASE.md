@@ -49,7 +49,7 @@ mkdir -p "$HOME/.config/expanse"
 
 ## 构建和打包
 
-应用发行版本由 `app/package.json` 提供。Tauri 直接引用该文件，构建和发行脚本也从这里读取。要升版，在仓库根目录运行 `npm --prefix app run version:sync -- 新版本号`，这会同时更新 Cargo 和 npm 锁文件中必须记录的版本。构建前会检查这些值是否一致。
+应用发行版本由 `app/package.json` 提供。Tauri 直接引用该文件，构建和发行脚本也从这里读取。要升版，在仓库根目录运行 `python3 scripts/sync-app-version.py 1.0.2`，将示例版本换成要发布的版本。构建前会检查这些值是否一致。参见 [应用版本号更新说明](APP-VERSION.md)。
 
 正式发行可以在一台 Mac 上交叉编译两个架构。`--release-targets` 安装两个 macOS Rust 目标，Node.js 和 Rust 工具链仍按构建 Mac 的架构运行。请选择尚不存在的输出目录。
 
@@ -72,7 +72,17 @@ version=$(node -p 'require("./app/package.json").version')
 
 加上 `--zip` 会为每个架构多生成一个 ZIP，解包验签后纳入同一份校验清单。脚本将产物保留在本机，并拒绝覆盖已有输出目录。使用专用测试钥匙串时，操作者事先解锁，由发行脚本在签名后锁定。
 
-`./scripts/install-dev-deps.sh` 和 `./scripts/build-app.sh dev` 仍按构建 Mac 的原生架构准备工具链并生成开发版。交互菜单和 `release`、`dev-dmg`、`release-dmg` 的现有用法也可继续使用。
+不带参数运行 `./scripts/build-app.sh` 可以打开交互菜单。首次构建签名 App 时，菜单会列出已配置钥匙串中系统认可的代码签名身份。选择后，菜单把证书名称、指纹、钥匙串路径和公开证书基准的位置写入 `~/.config/expanse/macos-signing.json`。以后的交互构建读取这份配置。若需另选身份，可通过 `EXPANSE_SIGNING_CONFIG` 指定一个新的配置文件路径。仓库忽略 `macos-signing.json` 和自动保存的公开证书基准目录。
+
+构建选项默认选择本机架构，也可选择 `arm64`、`x86_64` 或 `both`。选择 `both` 前先安装两个目标。若首次操作是给已有 App 打包，菜单会要求输入该 App 的公开签名基准目录。
+
+| 菜单 | 操作 | 输出 |
+| --- | --- | --- |
+| 2 | 构建并签名正式版 App | 按架构保存可供后续打包的 `Expanse.app`。 |
+| 4 | 使用已有签名 App 打包 DMG | 输入 `.app` 的绝对路径。脚本验签后生成 DMG 和 SHA-256 清单。 |
+| 5 | 构建、签名正式版 App 并打包 DMG | 在同一个输出目录的 `apps/` 和 `dmg/` 中分别保留签名 App 和磁盘映像。 |
+
+自动化可以用 `./scripts/release-macos.sh --app-only` 配合签名参数单独输出签名 App，再用 `./scripts/package-macos.sh` 打包已有 App。`--target` 可在正式构建时指定一个 Rust 目标。`./scripts/build-app.sh` 的显式 `dev`、`dev-dmg`、`release`、`release-dmg` 参数仍可用于原有构建流程。
 
 ## 验证与人工分发
 
