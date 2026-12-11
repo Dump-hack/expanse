@@ -101,6 +101,7 @@ pub(super) enum Visibility {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WindowAnchor {
+    FrontmostCandidate,
     Unresolved,
     FocusedForeground,
 }
@@ -438,11 +439,12 @@ fn classify_candidates(
         return Visibility::Unknown;
     }
     let last_index = matches.last().unwrap().0;
-    // Active app + exact AX focused-window identity anchors the selected
-    // player to the front candidate. Nine exact player hits remain mandatory.
-    // Without that evidence, retain the conservative group envelope.
+    // FrontmostCandidate policy does not require application or keyboard focus.
+    // Only geometry ahead of the front candidate can occlude it. Positive
+    // classification still requires all nine exact AXWindow/player hits.
+    // Legacy unresolved mode retains its conservative group envelope.
     let cover_boundary = match anchor {
-        WindowAnchor::FocusedForeground => first_index,
+        WindowAnchor::FocusedForeground | WindowAnchor::FrontmostCandidate => first_index,
         WindowAnchor::Unresolved => last_index,
     };
     log_visibility!("video presence visibility anchor: mode={anchor:?} pid={pid} front_index={first_index} back_index={last_index} cover_boundary={cover_boundary}");
@@ -455,7 +457,7 @@ fn classify_candidates(
     // never asserted to be the CG ID of the selected AX player or used for a
     // native window operation. Keep it stable across sibling z-order changes.
     let association_token = match anchor {
-        WindowAnchor::FocusedForeground => first.id,
+        WindowAnchor::FocusedForeground | WindowAnchor::FrontmostCandidate => first.id,
         WindowAnchor::Unresolved => matches.iter().map(|(_, window)| window.id).min().unwrap(),
     };
     let representative = Window {
@@ -871,5 +873,70 @@ mod tests {
             Visibility::Visible(17050)
         );
         assert_eq!(hits, 9);
+    }
+    #[test]
+    fn focus_independent_policy_accepts_exact_player_hits_with_rear_windows() {
+        let front = window(17050, VIDEO.x, VIDEO.width, 1.0);
+        let back = window(17048, VIDEO.x, VIDEO.width, 1.0);
+        let mut rear = window(99, VIDEO.x, VIDEO.width / 2.0, 1.0);
+        rear.pid = 2;
+        let mut hits = 0;
+        assert_eq!(
+            classify_candidates(
+                &[front, rear, back],
+                VIDEO,
+                VIDEO,
+                1,
+                WindowAnchor::FrontmostCandidate,
+                |_, _| {
+                    hits += 1;
+                    Hit::Target
+                }
+            ),
+            Visibility::Visible(17050)
+        );
+        assert_eq!(hits, 9);
+    }
+
+    #[test]
+    fn focus_independent_policy_does_not_allow_wrong_hits_or_real_front_covers() {
+        for wrong in [Hit::Other, Hit::Unknown] {
+            let front = window(17050, VIDEO.x, VIDEO.width, 1.0);
+            let back = window(17048, VIDEO.x, VIDEO.width, 1.0);
+            let mut hits = 0;
+            assert_eq!(
+                classify_candidates(
+                    &[front, back],
+                    VIDEO,
+                    VIDEO,
+                    1,
+                    WindowAnchor::FrontmostCandidate,
+                    |_, _| {
+                        hits += 1;
+                        if hits == 9 {
+                            wrong
+                        } else {
+                            Hit::Target
+                        }
+                    }
+                ),
+                Visibility::Unknown
+            );
+        }
+        let front = window(17050, VIDEO.x, VIDEO.width, 1.0);
+        let back = window(17048, VIDEO.x, VIDEO.width, 1.0);
+        let mut cover = window(99, VIDEO.x, VIDEO.width / 2.0, 1.0);
+        cover.pid = 2;
+        assert_eq!(
+            classify_candidates(
+                &[cover, front, back],
+                VIDEO,
+                VIDEO,
+                1,
+                WindowAnchor::FrontmostCandidate,
+                |_, _| Hit::Target
+            ),
+            Visibility::Unknown
+        );
     }
 }

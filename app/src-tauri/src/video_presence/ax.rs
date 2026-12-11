@@ -135,7 +135,74 @@ pub(super) struct Progress {
 #[derive(Clone, Copy, PartialEq)]
 struct Process {
     pid: i32,
-    launched_at: f64,
+    started_at: ProcessStart,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProcessStart {
+    Kernel { seconds: u64, microseconds: u64 },
+    Foundation { timestamp_bits: u64 },
+}
+
+fn validated_kernel_start(
+    pid: i32,
+    reported_pid: u32,
+    bytes: i32,
+    seconds: u64,
+    microseconds: u64,
+) -> Option<ProcessStart> {
+    (pid > 0
+        && reported_pid == pid as u32
+        && bytes == std::mem::size_of::<libc::proc_bsdinfo>() as i32
+        && seconds > 0
+        && microseconds < 1_000_000)
+        .then_some(ProcessStart::Kernel {
+            seconds,
+            microseconds,
+        })
+}
+
+fn kernel_process_start(pid: i32) -> Option<ProcessStart> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let bytes = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            std::mem::size_of::<libc::proc_bsdinfo>() as i32,
+        )
+    };
+    // Capture errno before logging or any other system call can replace it.
+    let _error = (bytes <= 0).then(std::io::Error::last_os_error);
+    if bytes != std::mem::size_of::<libc::proc_bsdinfo>() as i32 {
+        #[cfg(debug_assertions)]
+        crate::log_debug!("video presence process identity: stage=kernel_query pid={pid} reason=unexpected_byte_count returned_bytes={bytes} expected_bytes={} os_error={_error:?}", std::mem::size_of::<libc::proc_bsdinfo>());
+        return None;
+    }
+    let info = unsafe { info.assume_init() };
+    let start = validated_kernel_start(
+        pid,
+        info.pbi_pid,
+        bytes,
+        info.pbi_start_tvsec,
+        info.pbi_start_tvusec,
+    );
+    #[cfg(debug_assertions)]
+    crate::log_debug!("video presence process identity: stage=kernel_query pid={pid} returned_bytes={bytes} reported_pid={} start_seconds={} start_microseconds={} valid={}", info.pbi_pid, info.pbi_start_tvsec, info.pbi_start_tvusec, start.is_some());
+    start
+}
+
+fn process_start(kernel: Option<ProcessStart>, foundation: Option<f64>) -> Option<ProcessStart> {
+    // Prefer the same kernel identity on every poll, so launchDate appearing
+    // or disappearing later cannot repeatedly invalidate a live player.
+    kernel.or_else(|| {
+        foundation
+            .filter(|date| date.is_finite())
+            .map(|date| ProcessStart::Foundation {
+                timestamp_bits: date.to_bits(),
+            })
+    })
 }
 
 #[derive(Default)]
@@ -244,38 +311,70 @@ fn running_player() -> Result<Option<RunningPlayer>, ()> {
         let bundle_id = objc2_foundation::NSString::from_str(BUNDLE_ID);
         let apps: *mut AnyObject = msg_send![class!(NSRunningApplication), runningApplicationsWithBundleIdentifier: &*bundle_id];
         if apps.is_null() {
+            #[cfg(debug_assertions)]
+            crate::log_debug!("video presence process identity: stage=application_query reason=null_application_list");
             return Err(());
         }
         let count: usize = msg_send![apps, count];
+        #[cfg(debug_assertions)]
+        crate::log_debug!("video presence process identity: stage=application_query bundle={BUNDLE_ID} candidate_count={count}");
         if count == 0 {
             return Ok(None);
         }
         if count != 1 {
+            #[cfg(debug_assertions)]
+            crate::log_debug!("video presence process identity: stage=application_query reason=multiple_candidates candidate_count={count}");
             return Err(());
         }
         let app: *mut AnyObject = msg_send![apps, objectAtIndex: 0usize];
         if app.is_null() {
+            #[cfg(debug_assertions)]
+            crate::log_debug!(
+                "video presence process identity: stage=application_query reason=null_candidate"
+            );
             return Err(());
         }
         let terminated: bool = msg_send![app, isTerminated];
         if terminated {
+            #[cfg(debug_assertions)]
+            crate::log_debug!("video presence process identity: stage=application_query reason=terminated_candidate");
             return Ok(None);
         }
         let pid: i32 = msg_send![app, processIdentifier];
         let date: *mut AnyObject = msg_send![app, launchDate];
         let url: *mut AnyObject = msg_send![app, executableURL];
-        if pid <= 0 || date.is_null() || url.is_null() {
+        #[cfg(debug_assertions)]
+        crate::log_debug!("video presence process identity: stage=candidate pid={pid} launch_date_present={} executable_url_present={}", !date.is_null(), !url.is_null());
+        if pid <= 0 || url.is_null() {
+            #[cfg(debug_assertions)]
+            crate::log_debug!("video presence process identity: stage=candidate pid={pid} reason=invalid_pid_or_missing_executable_url");
             return Err(());
         }
-        let launched_at: f64 = msg_send![date, timeIntervalSinceReferenceDate];
+        let foundation_start = if date.is_null() {
+            None
+        } else {
+            Some(msg_send![date, timeIntervalSinceReferenceDate])
+        };
+        let kernel_start = kernel_process_start(pid);
+        let Some(started_at) = process_start(kernel_start, foundation_start) else {
+            #[cfg(debug_assertions)]
+            crate::log_debug!("video presence process identity: pid={pid} reason=start_time_unavailable launch_date_present={}", !date.is_null());
+            return Err(());
+        };
+        #[cfg(debug_assertions)]
+        crate::log_debug!("video presence process identity: stage=selected pid={pid} launch_date_present={} foundation_start={foundation_start:?} identity={started_at:?}", !date.is_null());
         let bytes: *const c_char = msg_send![url, fileSystemRepresentation];
-        if !launched_at.is_finite() || bytes.is_null() {
+        if bytes.is_null() {
+            #[cfg(debug_assertions)]
+            crate::log_debug!("video presence process identity: stage=executable pid={pid} reason=null_filesystem_representation");
             return Err(());
         }
         let executable = PathBuf::from(OsStr::from_bytes(CStr::from_ptr(bytes).to_bytes()));
         let hidden: bool = msg_send![app, isHidden];
+        #[cfg(debug_assertions)]
+        crate::log_debug!("video presence process identity: stage=ready pid={pid} executable={executable:?} hidden={hidden}");
         Ok(Some(RunningPlayer {
-            process: Process { pid, launched_at },
+            process: Process { pid, started_at },
             executable,
             hidden,
         }))
@@ -867,7 +966,7 @@ fn focused_window_anchor(
             "different_window"
         };
         crate::log_debug!(
-            "video presence foreground evidence: stage={_stage} pid={pid} application_found={application_found} application_terminated={application_terminated} reported_active={reported_active} effective_active={active} focus_read_status={_focus_read_status} focused_present={} focused_matches_player={selected_is_focused} focus_state={focus_state} mode={anchor:?}",
+            "video presence foreground evidence: stage={_stage} pid={pid} application_found={application_found} application_terminated={application_terminated} reported_active={reported_active} effective_active={active} focus_read_status={_focus_read_status} focused_present={} focused_matches_player={selected_is_focused} focus_state={focus_state} focus_mode={anchor:?} permission_policy=FrontmostCandidate",
             focused.is_some()
         );
     }
@@ -1080,13 +1179,15 @@ impl Reader {
         };
         #[cfg(debug_assertions)]
         let mut last_hit = None;
-        let anchor = focused_window_anchor(
+        #[cfg(debug_assertions)]
+        let _focus_evidence = focused_window_anchor(
             query,
             application,
             &candidate.window,
             pid,
             "before_visibility",
         );
+        let anchor = visibility::WindowAnchor::FrontmostCandidate;
         let result = visibility::check(window_bounds, video_bounds, pid, anchor, |x, y| {
             hit(
                 query,
@@ -1105,22 +1206,17 @@ impl Reader {
                 },
             )
         });
-        // Reject a positive sample if the foreground/focus evidence used to
-        // narrow the CG envelope changed while its nine points were checked.
-        if matches!(result, Visibility::Visible(_))
-            && anchor == visibility::WindowAnchor::FocusedForeground
-            && focused_window_anchor(
+        // Focus is diagnostic only. Losing it cannot veto an AX/geometry-
+        // verified visible player or reset its playback continuity.
+        #[cfg(debug_assertions)]
+        if matches!(result, Visibility::Visible(_)) {
+            let _ = focused_window_anchor(
                 query,
                 application,
                 &candidate.window,
                 pid,
                 "after_visibility",
-            ) != anchor
-        {
-            #[cfg(debug_assertions)]
-            crate::log_debug!("video presence visibility: reason=foreground_anchor_changed_during_sample pid={pid}");
-            self.cg_window = None;
-            return Sample::Unknown(Unconfirmed::VisibilityUnknown);
+            );
         }
         #[cfg(debug_assertions)]
         if !matches!(result, Visibility::Visible(_)) {
@@ -1392,5 +1488,46 @@ mod tests {
             super::discover(&tree, &0),
             Err(super::Unconfirmed::AxBudgetExhausted)
         ));
+    }
+    #[test]
+    fn missing_launch_date_uses_stable_kernel_identity_and_detects_pid_reuse() {
+        let start = super::ProcessStart::Kernel {
+            seconds: 1700000000,
+            microseconds: 123456,
+        };
+        assert_eq!(super::process_start(Some(start), None), Some(start));
+        assert_eq!(super::process_start(Some(start), Some(123.0)), Some(start));
+        let a = super::Process {
+            pid: 92,
+            started_at: start,
+        };
+        let b = super::Process {
+            pid: 92,
+            started_at: super::ProcessStart::Kernel {
+                seconds: 1700000100,
+                microseconds: 123456,
+            },
+        };
+        assert!(a != b);
+        assert!(super::process_start(None, None).is_none());
+        assert!(super::process_start(None, Some(f64::NAN)).is_none());
+        assert!(super::process_start(None, Some(123.0)).is_some());
+    }
+
+    #[test]
+    fn incomplete_or_wrong_pid_kernel_results_are_rejected() {
+        let n = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+        assert!(super::validated_kernel_start(92, 92, n, 1700000000, 999999).is_some());
+        assert!(super::validated_kernel_start(92, 93, n, 1700000000, 0).is_none());
+        assert!(super::validated_kernel_start(92, 92, n - 1, 1700000000, 0).is_none());
+        assert!(super::validated_kernel_start(92, 92, n, 0, 0).is_none());
+        assert!(super::validated_kernel_start(92, 92, n, 1700000000, 1000000).is_none());
+    }
+
+    #[test]
+    fn kernel_start_is_readable_and_stable_for_this_real_process() {
+        let pid = std::process::id() as i32;
+        let first = super::kernel_process_start(pid).expect("own libproc start time");
+        assert_eq!(super::kernel_process_start(pid), Some(first));
     }
 }
