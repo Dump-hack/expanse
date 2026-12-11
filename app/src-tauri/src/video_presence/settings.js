@@ -2,7 +2,8 @@
 (() => {
   const strings = {
     en: {
-      title: "Stay active while watching supported videos",
+      title: "Stay active while watching videos (experimental)",
+      support: "Currently supported only in the Bilibili app for macOS.",
       disabled: "Uses Accessibility to detect visible video playback in standalone and LAN sync modes.",
       accessibility_required: "Allow Accessibility access for Expanse to detect video playback.",
       waiting: "Waiting for visible playback in a supported player.",
@@ -12,7 +13,8 @@
       open: "Open Accessibility Settings",
     },
     zh: {
-      title: "观看受支持的视频时保持活跃",
+      title: "观看视频时保持活跃（实验性功能）",
+      support: "目前仅支持哔哩哔哩 macOS 客户端。",
       disabled: "使用辅助功能识别可见视频，在单机和协同计时中均可生效。",
       accessibility_required: "请允许 Expanse 使用辅助功能以检测视频播放。",
       waiting: "正在等待受支持的播放器播放可见视频。",
@@ -22,7 +24,8 @@
       open: "打开辅助功能设置",
     },
     ja: {
-      title: "対応する動画の視聴中はアクティブ状態を維持",
+      title: "動画の視聴中はアクティブ状態を維持（試験的機能）",
+      support: "現在は macOS 版の Bilibili アプリのみに対応しています。",
       disabled: "アクセシビリティを使って、単独モードと協調モードで表示中の動画の再生を検出します。",
       accessibility_required: "動画の再生を検出するには、Expanse にアクセシビリティへのアクセスを許可してください。",
       waiting: "対応するプレイヤーで画面に表示される動画の再生を待っています。",
@@ -32,7 +35,8 @@
       open: "アクセシビリティ設定を開く",
     },
     pt: {
-      title: "Manter ativo ao ver vídeos em leitores compatíveis",
+      title: "Manter ativo ao ver vídeos (experimental)",
+      support: "De momento, só é compatível com a aplicação Bilibili para macOS.",
       disabled: "Usa a Acessibilidade para detetar vídeos visíveis no temporizador autónomo e no modo de sincronização local.",
       accessibility_required: "Permita o acesso à Acessibilidade para que o Expanse detete a reprodução de vídeos.",
       waiting: "À espera de um vídeo visível num leitor compatível.",
@@ -42,7 +46,8 @@
       open: "Abrir as definições de Acessibilidade",
     },
     es: {
-      title: "Mantener la actividad al ver vídeos en reproductores compatibles",
+      title: "Mantener la actividad al ver vídeos (experimental)",
+      support: "Por ahora, solo es compatible con la aplicación de Bilibili para macOS.",
       disabled: "Usa Accesibilidad para detectar vídeos visibles en el modo independiente y en el modo sincronizado.",
       accessibility_required: "Permite que Expanse acceda a Accesibilidad para detectar la reproducción de vídeos.",
       waiting: "Esperando a que un reproductor compatible reproduzca un vídeo visible.",
@@ -52,7 +57,8 @@
       open: "Abrir los ajustes de Accesibilidad",
     },
     fr: {
-      title: "Rester actif pendant la lecture de vidéos prises en charge",
+      title: "Rester actif pendant la lecture de vidéos (fonction expérimentale)",
+      support: "Seule l’application Bilibili pour macOS est actuellement prise en charge.",
       disabled: "Utilise l’accessibilité pour détecter les vidéos visibles en mode autonome et en mode synchronisé.",
       accessibility_required: "Autorisez Expanse à accéder à l’accessibilité pour détecter la lecture vidéo.",
       waiting: "En attente d’une vidéo visible dans un lecteur compatible.",
@@ -62,7 +68,8 @@
       open: "Ouvrir les réglages d’accessibilité",
     },
     de: {
-      title: "Beim Ansehen unterstützter Videos aktiv bleiben",
+      title: "Beim Ansehen von Videos aktiv bleiben (experimentell)",
+      support: "Derzeit wird nur die Bilibili-App für macOS unterstützt.",
       disabled: "Erkennt sichtbare Videowiedergabe über Bedienungshilfen im Einzelmodus und im LAN-Verbund.",
       accessibility_required: "Erlaube Expanse den Zugriff auf Bedienungshilfen, um die Videowiedergabe zu erkennen.",
       waiting: "Wartet auf ein sichtbares Video in einem unterstützten Player.",
@@ -107,16 +114,21 @@
     row.className = "row";
     row.dataset.noI18n = "";
     row.innerHTML = `
-      <label for="videoPlaybackPresence"><span></span><small id="videoPlaybackPresenceNote" aria-live="polite"></small></label>
+      <label for="videoPlaybackPresence">
+        <span></span>
+        <small id="videoPlaybackPresenceSupport"></small>
+        <small id="videoPlaybackPresenceNote" aria-live="polite"></small>
+      </label>
       <div class="inline">
         <button type="button" class="btn" hidden></button>
-        <input id="videoPlaybackPresence" type="checkbox" class="switch" data-bind="video_playback_presence" aria-describedby="videoPlaybackPresenceNote" />
+        <input id="videoPlaybackPresence" type="checkbox" class="switch" data-bind="video_playback_presence" aria-describedby="videoPlaybackPresenceSupport videoPlaybackPresenceNote" />
       </div>`;
     row.querySelector("label span").textContent = words.title;
+    row.querySelector("#videoPlaybackPresenceSupport").textContent = words.support;
     const toggle = row.querySelector("input");
     const openButton = row.querySelector("button");
     openButton.textContent = words.open;
-    const next = { page, words, toggle, openButton, note: row.querySelector("small"), invoke, loading: false };
+    const next = { page, words, toggle, openButton, note: row.querySelector("#videoPlaybackPresenceNote"), invoke, loading: false };
     controls = next;
     paint(next, get("video_playback_presence") ? "waiting" : "disabled");
     toggle.addEventListener("change", () => paint(next, toggle.checked ? "waiting" : "disabled"));
