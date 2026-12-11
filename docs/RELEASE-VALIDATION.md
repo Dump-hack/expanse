@@ -204,3 +204,8 @@ ARM64、x64 安装包的 PE 资源均包含 `icons/icon.ico` 的六个图标尺�
 
 - 在 Apple Silicon Mac 使用 Python 3.9.6 和 3.15.2 检查版本同步，临时副本覆盖指定版本、按 `package.json` 补同步、无效参数、只读检查及 CRLF 换行。npm 命令也验证通过。
 - 通过本机 macOS 开发版和 Windows 双架构开发版入口构建，版本检查均通过，产物仍为 1.0.1。本轮覆盖本地构建，未运行 GitHub 发行工作流或安装应用。
+
+### 2026-12-11 Windows 虚拟机运行补测
+
+- Parallels Windows 11 ARM64（系统构建 26300.10075）中，分别从本轮 debug NSIS 安装包提取 ARM64 和 x64 主程序，校验 SHA-256 后复制至用户临时目录，使用各自独立的 APPDATA 和 LOCALAPPDATA 启动。两者运行 12 秒后进程均存在，Windows 报告响应正常。x64 通过系统兼容层运行。
+- 本轮通过提取的主程序验证启动，未运行安装向导或核验界面交互。原有 Expanse 安装未被覆盖。
