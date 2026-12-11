@@ -388,6 +388,9 @@ function refreshSummaries() {
 }
 
 function initBreaks() {
+  for (const option of $$('select[data-bind="idle_reset_mins"] option')) {
+    option.textContent = t("{n} minutes", { n: option.value });
+  }
   paintBreaks();
   $("#modeSel").addEventListener("change", (e) => {
     const m = e.target.value;
