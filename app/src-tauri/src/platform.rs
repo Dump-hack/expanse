@@ -744,7 +744,9 @@ mod mac_av {
     const STREAMS: u32 = fourcc(b"stm#"); // kAudioDevicePropertyStreams
     const RUNNING_SOMEWHERE: u32 = fourcc(b"gone"); // kAudioDevicePropertyDeviceIsRunningSomewhere (same value in CMIO)
     const PROCESS_LIST: u32 = fourcc(b"prs#"); // kAudioHardwarePropertyProcessObjectList (macOS 14.2+)
+    const PROCESS_PID: u32 = fourcc(b"ppid"); // kAudioProcessPropertyPID (macOS 14.2+)
     const PROCESS_RUNNING_INPUT: u32 = fourcc(b"piri"); // kAudioProcessPropertyIsRunningInput (macOS 14.2+)
+    const ARK_ROUTING_DAEMON: &[u8] = b"/Library/Audio/Plug-Ins/HAL/ARK.driver/Contents/Resources/Audio Routing Kit (ARK).app/Contents/MacOS/arkaudiod";
 
     #[link(name = "CoreAudio", kind = "framework")]
     extern "C" {
@@ -796,6 +798,19 @@ mod mac_av {
         data_fn(object, a, 4, &mut v as *mut u32 as *mut c_void) && v != 0
     }
 
+    unsafe fn is_ark_routing_daemon(process: u32) -> bool {
+        let mut pid: libc::pid_t = 0;
+        let pid_addr = addr(PROCESS_PID, SCOPE_GLOBAL);
+        if !audio_data(process, &pid_addr, 4, (&mut pid as *mut libc::pid_t).cast()) || pid <= 0 {
+            return false;
+        }
+        let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        if libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) <= 0 {
+            return false;
+        }
+        path.split(|byte| *byte == 0).next() == Some(ARK_ROUTING_DAEMON)
+    }
+
     /// True while any app is capturing audio input.
     pub fn mic_in_use() -> bool {
         unsafe {
@@ -803,7 +818,8 @@ mod mac_av {
             // Precise: a headset that is only playing audio does not count.
             if let Some(procs) = ids(audio_size, audio_data, SYSTEM_OBJECT, &addr(PROCESS_LIST, SCOPE_GLOBAL)) {
                 let a = addr(PROCESS_RUNNING_INPUT, SCOPE_GLOBAL);
-                return procs.iter().any(|p| flag(audio_data, *p, &a));
+                // ARK holds input open for routing even when no call is active.
+                return procs.iter().any(|p| flag(audio_data, *p, &a) && !is_ark_routing_daemon(*p));
             }
             // Older macOS: input-only devices (built-in/USB mics). Duplex devices
             // (headsets) are skipped because "running" is also true while they
