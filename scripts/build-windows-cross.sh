@@ -18,6 +18,17 @@ esac
 export XWIN_ARCH=$rust_arch
 export XWIN_CACHE_DIR="${XWIN_CACHE_DIR:-$repo_root/app/src-tauri/target/windows-cross/$sdk_cache}"
 
+# Tauri launches cargo-xwin by name. Keep the caller's PATH first, then
+# look in Cargo's install directory and the project's local tool directory.
+if ! command -v cargo-xwin >/dev/null; then
+  cargo_root=${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}
+  export PATH="$PATH:$cargo_root/bin:$repo_root/app/src-tauri/target/windows-cross/tools/bin"
+  if ! command -v cargo-xwin >/dev/null; then
+    printf '%s\n' 'Missing cargo-xwin. Install it with: cargo install --locked cargo-xwin' >&2
+    exit 1
+  fi
+fi
+
 # ring uses the plain clang driver for Windows ARM64 even when cargo-xwin
 # selects clang-cl. Translate the SDK include option for that driver only.
 if [[ $architecture == arm64 ]]; then
