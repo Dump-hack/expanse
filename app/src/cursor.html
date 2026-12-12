@@ -103,8 +103,8 @@
     if (mode === "early" && settings.sound_enabled) playSound("pop", settings.volume * 0.6);
     // state events come once a second; make sure the heads-up also leaves on time
     setInterval(() => { if (expired()) close(); }, 500);
-    // size the window to the pill, which also shows it (it starts hidden to avoid an empty frame)
-    requestAnimationFrame(fit);
+    // The window starts hidden and may not deliver a paint frame until fit shows it.
+    fit();
   </script>
 </body>
 </html>
