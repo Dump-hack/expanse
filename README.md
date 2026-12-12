@@ -58,7 +58,7 @@ The host can invite or remove individual devices. If a device drops offline, the
 | --- | --- | --- | --- |
 | Price | **Free**, including multi-device LAN collaboration | Free | Standalone license, [US$19 for one device or US$29 for two](https://lookaway.com/pricing/) |
 | Source | **Open source (MIT)** | Open source (MIT) | Closed source |
-| Windows | Windows 10 and 11 | Windows 10 and 11 | [Coming soon](https://lookaway.com/pricing/) |
+| Windows | We recommend **Windows 10 version 1809 or later** (x64 or ARM64) for automatic media pausing during breaks. Both builds passed launch tests on Windows 11 ARM64. Windows 10 is untested. | Windows 10 and 11 | [Coming soon](https://lookaway.com/pricing/) |
 | Linux | No published build | AppImage, DEB, and RPM | — |
 | macOS | Build targets: Apple silicon 11.0+, Intel 10.15+. Verified on Apple silicon with macOS 15.7.3. | 10.15 Catalina and later | [13 Ventura and later](https://lookaway.com/) |
 | Break timers and schedules | Short and recurring long breaks, fixed-time breaks, office hours, and advance notifications | Short and recurring long breaks, fixed-time breaks, office hours, and advance notifications | Short and recurring long breaks, fixed-time breaks, office hours, and advance notifications. [Settings](https://lookaway.com/docs/setting-up/) · [Planned breaks](https://lookaway.com/docs/planned-breaks/) |

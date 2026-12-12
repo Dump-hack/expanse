@@ -58,7 +58,7 @@
 | --- | --- | --- | --- |
 | 价格 | **免费**，含多设备局域网协同 | 免费 | 官网独立版一次性购买，[单台 19 美元，双台 29 美元](https://lookaway.com/pricing/) |
 | 源码 | **开源（MIT）** | 开源（MIT） | 闭源 |
-| Windows | Windows 10 和 11 | Windows 10 和 11 | [即将推出](https://lookaway.com/pricing/) |
+| Windows | 建议至少使用 **Windows 10 1809**（x64 或 ARM64），以支持休息时自动暂停音视频。两个版本均已在 Windows 11 ARM64 上通过启动测试，Windows 10 尚未实测。 | Windows 10 和 11 | [即将推出](https://lookaway.com/pricing/) |
 | Linux | 暂无发布版本 | AppImage、DEB、RPM | — |
 | macOS | 构建目标为 Apple 芯片 11.0+、Intel 10.15+，已在 Apple 芯片 Mac（macOS 15.7.3）实测 | 10.15 Catalina 及以上 | [13 Ventura 及以上](https://lookaway.com/) |
 | 休息计时与排程 | 短休息、周期性长休息、固定时间休息、办公时间、提前提醒 | 短休息、周期性长休息、固定时间休息、办公时间、提前提醒 | 短休息、周期性长休息、固定时间休息、办公时间、提前提醒。[设置指南](https://lookaway.com/docs/setting-up/) · [固定时间休息](https://lookaway.com/docs/planned-breaks/) |
