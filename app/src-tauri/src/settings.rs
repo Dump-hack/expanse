@@ -331,8 +331,8 @@ impl Default for Settings {
             exercises_short: false,
             prebreak_enabled: true,
             prebreak_secs: 60,
-            prebreak_visible_secs: 10,
-            prebreak_style: "cursor".into(),
+            prebreak_visible_secs: 20,
+            prebreak_style: "card".into(),
             messages: vec![
                 "Look at something at least 20 feet away.".into(),
                 "Let your eyes go soft. Breathe out slowly.".into(),
@@ -714,6 +714,28 @@ mod tests {
     }
 
     #[test]
+    fn prebreak_defaults_to_a_one_minute_warning_with_a_twenty_second_card() {
+        for settings in [Settings::default(), serde_json::from_str("{}").unwrap()] {
+            assert!(settings.prebreak_enabled);
+            assert_eq!(settings.prebreak_secs, 60);
+            assert_eq!(settings.prebreak_style, "card");
+            assert_eq!(settings.prebreak_visible_secs, 20);
+        }
+    }
+
+    #[test]
+    fn saved_prebreak_preferences_override_defaults() {
+        let mut settings: Settings = serde_json::from_str(
+            r#"{"prebreak_enabled":false,"prebreak_secs":30,"prebreak_style":"cursor","prebreak_visible_secs":10}"#,
+        ).unwrap();
+        settings.migrate();
+        assert!(!settings.prebreak_enabled);
+        assert_eq!(settings.prebreak_secs, 30);
+        assert_eq!(settings.prebreak_style, "cursor");
+        assert_eq!(settings.prebreak_visible_secs, 10);
+    }
+
+    #[test]
     fn new_backup_round_trips_current_settings_and_asset_references() {
         let settings = Settings {
             mode: "custom".into(),
@@ -722,7 +744,7 @@ mod tests {
             haptics: true,
             exercises: true,
             exercises_short: true,
-            prebreak_style: "card".into(),
+            prebreak_style: "cursor".into(),
             background: "image".into(),
             has_image: true,
             break_css: "my-theme.css".into(),
