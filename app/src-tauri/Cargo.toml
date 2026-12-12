@@ -1,6 +1,6 @@
 [package]
 name = "expanse"
-version = "1.0.1"
+version = "1.0.2"
 description = "A tiny, open-source break reminder"
 authors = ["Yonder contributors"]
 license = "MIT"
