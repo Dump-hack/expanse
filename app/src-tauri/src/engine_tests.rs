@@ -692,6 +692,18 @@ fn snooze_pushes_next_break_five_minutes_from_now() {
 }
 
 #[test]
+fn short_snooze_from_an_early_preview_keeps_the_scheduled_warning() {
+    let mut settings = test_settings();
+    settings.work_mins = 3;
+    settings.prebreak_secs = 60;
+    let mut c = core(settings);
+    tick_n(&mut c, 60, 0);
+    c.snooze(1);
+    assert_eq!(c.snapshot().next_break_in, 120);
+    assert_eq!(shows(&tick_n(&mut c, 60, 0)), 1);
+}
+
+#[test]
 fn snooze_hides_heads_up_and_resets_after_the_break() {
     let mut c = core(test_settings());
     let fx = tick_n(&mut c, 55, 0);

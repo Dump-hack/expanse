@@ -1658,28 +1658,26 @@ impl Core {
         if self.settings.skip_difficulty == "hardcore" {
             return fx;
         }
+        // The next break now happens `mins` minutes from now (counting active time).
+        let delay = mins as u64 * 60;
         if self.next_break().1 {
             let total = self.focus_work_secs();
             if let Some(f) = &mut self.e.focus {
-                f.work_elapsed = total.saturating_sub(mins as u64 * 60);
+                f.work_elapsed = total.saturating_sub(delay);
             }
-            self.advance_tray_cycle();
-            self.reset_hold();
-            self.hide_prebreak(&mut fx);
-            return fx;
+        } else {
+            let base = self.e.group_work_mins.unwrap_or(self.settings.work_mins).max(1) as u64 * 60;
+            self.e.snooze_secs = (self.e.work_secs + delay).saturating_sub(base);
+            self.e.extend_secs = 0;
+            self.e.countdown_total_secs = 0;
+            self.e.offline_extension = OfflineExtension::default();
         }
-        // The next break now happens `mins` minutes from now (counting active time).
-        let base = self.e.group_work_mins.unwrap_or(self.settings.work_mins).max(1) as u64 * 60;
-        let target = self.e.work_secs + mins as u64 * 60;
-        self.e.snooze_secs = target.saturating_sub(base);
-        self.e.extend_secs = 0;
-        self.e.countdown_total_secs = 0;
-        self.e.offline_extension = OfflineExtension::default();
         self.advance_tray_cycle();
         self.reset_hold();
         self.hide_prebreak(&mut fx);
-        // Don't nag again right away for short snoozes.
-        if (mins as u64 * 60) <= self.settings.prebreak_secs as u64 + 5 {
+        // Suppress an immediate repeat, but don't consume a future warning
+        // when a preview was snoozed well before the scheduled heads-up.
+        if self.next_break().0 <= i64::from(self.settings.prebreak_secs) + 5 {
             self.e.prebreak_shown = true;
         }
         fx

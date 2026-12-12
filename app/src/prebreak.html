@@ -156,13 +156,28 @@
     const first = await invoke("get_state");
     render(first);
     listen("state", render);
-    // Opened as a preview from Settings: close on its own.
-    if (first.next_break_in > first.prebreak_secs + 5) setTimeout(() => invoke("fit_window", { width: 0, height: 0 }), 9000);
+    const close = () => invoke("fit_window", { width: 0, height: 0 });
+    const preview = first.next_break_in > first.prebreak_secs + 5;
+    let previewTimer = preview ? setTimeout(close, 9000) : null;
     if (settings.sound_enabled) playSound("pop", settings.volume * 0.6);
 
-    $("now").onclick = (e) => { e.stopPropagation(); action("start_now"); };
-    $("skip")?.addEventListener("click", (e) => { e.stopPropagation(); action("skip"); });
-    document.querySelectorAll("[data-snooze]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); action("snooze", Number(b.dataset.snooze)); }));
+    // A settings preview has no scheduled HidePrebreak event. Wait for the
+    // action receipt before closing, and allow a retry if the host refused it.
+    let pending = false;
+    const submit = (name, arg) => async (event) => {
+      event.stopPropagation();
+      if (pending) return;
+      pending = true;
+      clearTimeout(previewTimer);
+      if (await action(name, arg)) return close();
+      pending = false;
+      if (preview) previewTimer = setTimeout(close, 9000);
+    };
+    $("now").onclick = submit("start_now");
+    $("skip")?.addEventListener("click", submit("skip"));
+    document.querySelectorAll("[data-snooze]").forEach(b => {
+      b.onclick = submit("snooze", Number(b.dataset.snooze));
+    });
     fit();
   </script>
 </body>

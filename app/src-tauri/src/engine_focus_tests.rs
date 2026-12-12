@@ -238,6 +238,20 @@ fn focus_break_can_be_skipped_and_still_advances() {
 }
 
 #[test]
+fn short_focus_snooze_keeps_the_heads_up_closed_until_the_break() {
+    let mut c = focus_core(200);
+    c.settings.prebreak_enabled = true;
+    c.settings.prebreak_secs = 60;
+    assert_eq!(shows(&tick_n(&mut c, 1450, 0)), 1);
+    assert!(c.snooze(1).iter().any(|e| matches!(e, Effect::HidePrebreak)));
+    assert_eq!(c.snapshot().next_break_in, 60);
+    let fx = tick_n(&mut c, 59, 0);
+    assert_eq!(shows(&fx), 0);
+    assert_eq!(starts(&fx), 0);
+    assert_eq!(starts(&c.tick(0, None)), 1);
+}
+
+#[test]
 fn skipping_the_upcoming_focus_break_advances_the_session() {
     let mut c = focus_core(200);
     tick_n(&mut c, 1450, 0);
