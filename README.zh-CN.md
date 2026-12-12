@@ -83,7 +83,9 @@
 
 ## 从源码构建
 
-在 macOS 上安装 Xcode 命令行工具，然后运行：
+### 构建 macOS 应用
+
+在 Mac 上安装 Xcode 命令行工具（`xcode-select --install`），并确认可以运行 `python3`。想在本机试用憩眺，可以在「终端」执行以下命令。
 
 ```sh
 git clone https://github.com/Dump-hack/expanse.git
@@ -92,7 +94,35 @@ cd expanse
 ./scripts/build-app.sh dev
 ```
 
-打开构建完成后输出的 `Expanse.app`。Windows 可按设备架构构建 ARM64 或 x64 安装包。[Windows 构建方法](CONTRIBUTING.md#build-windows-arm64-and-x64-installers-on-macos)
+依赖安装脚本会查找或安装项目指定版本的 Node.js 和 Rust，并下载依赖。构建完成后，按终端输出的路径打开 `Expanse.app`。以后在仓库根目录运行 `./scripts/build-app.sh dev` 即可重新构建。需要同时生成 DMG 时，运行 `./scripts/build-app.sh dev-dmg`。
+
+### 选择构建和打包方式
+
+在仓库根目录直接运行 `./scripts/build-app.sh` 打开交互菜单。输入选项编号并按回车，输入 `q` 退出。
+
+| 目标 | 菜单选项 |
+| --- | --- |
+| macOS 开发版 | **1** 构建应用，**3** 构建应用并打包 DMG |
+| macOS 签名正式版 | **2** 构建并签名，**4** 将已有签名应用打包为 DMG，**5** 构建、签名并打包 DMG |
+| Windows 开发版安装包 | **9** 构建 x64，**10** 构建 ARM64，**11** 两种架构都构建 |
+| Windows 正式版安装包 | **6** 构建 x64，**7** 构建 ARM64，**8** 两种架构都构建 |
+
+**构建 macOS 签名正式版**需要先在钥匙串中准备好代码签名身份。如需同时构建 Apple 芯片和 Intel 两个版本，先运行 `./scripts/install-dev-deps.sh --release-targets`，再选择 **2** 或 **5**，在询问目标架构时输入 `both`。[签名与打包指南](docs/RELEASE.md#构建和打包)
+
+**Windows 安装包**由 Mac 交叉编译生成。使用选项 **6–11** 前，先配置 Windows 对应的 Rust 编译目标、`cargo-xwin`、LLVM、LLD 和 NSIS。[Windows 构建环境配置](CONTRIBUTING.md#build-windows-arm64-and-x64-installers-on-macos)
+
+要直接构建 Windows 开发版安装包，运行 `./scripts/build-windows-cross.sh x64 dev` 或 `./scripts/build-windows-cross.sh arm64 dev`。构建完成后，终端会打印 `.exe` 的路径。开发版安装包默认保存在 `app/src-tauri/target/<target>/debug/bundle/nsis/`，正式版保存在 `app/src-tauri/target/<target>/release/bundle/nsis/`。
+
+### 更新应用版本号（可选）
+
+沿用仓库中的版本号时可以跳过这一步。需要修改版本号时，请在**构建前**从仓库根目录运行以下命令，将示例中的 `1.0.3` 换成目标版本号。
+
+```sh
+python3 scripts/sync-app-version.py 1.0.3
+python3 scripts/sync-app-version.py --check
+```
+
+第一条命令同步更新 npm 和 Rust 的项目清单及锁文件。第二条命令只检查版本是否一致。macOS 和 Windows 构建前都会自动执行这项检查。如果已经手动修改了 `app/package.json`，运行不带参数的 `python3 scripts/sync-app-version.py` 即可同步其余文件。修改后重新构建，应用和安装包才会使用新版本号。[版本号更新指南](docs/APP-VERSION.md)
 
 ## 连接设备
 

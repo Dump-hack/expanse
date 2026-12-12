@@ -83,7 +83,9 @@ The host can invite or remove individual devices. If a device drops offline, the
 
 ## Build from source
 
-Install the Xcode Command Line Tools on macOS, then run:
+### Build the macOS app
+
+On a Mac, install the Xcode Command Line Tools (`xcode-select --install`) and make sure `python3` is available. To try Expanse locally, run these commands in Terminal.
 
 ```sh
 git clone https://github.com/Dump-hack/expanse.git
@@ -92,7 +94,35 @@ cd expanse
 ./scripts/build-app.sh dev
 ```
 
-Open the `Expanse.app` path printed by the build. For Windows, build an installer for ARM64 or x64. [Windows build instructions](CONTRIBUTING.md#build-windows-arm64-and-x64-installers-on-macos)
+The setup script finds or installs the project's pinned Node.js and Rust versions and downloads dependencies. Open `Expanse.app` at the path printed when the build finishes. For subsequent builds, run `./scripts/build-app.sh dev` from the repository root. Use `./scripts/build-app.sh dev-dmg` to also create a disk image.
+
+### Choose a build or installer
+
+Run `./scripts/build-app.sh` without arguments from the repository root. The menu is in Chinese. Enter a number and press Return, or enter `q` to quit.
+
+| Output | Menu choice |
+| --- | --- |
+| macOS development build | **1** for the app, **3** for the app and DMG |
+| Signed macOS release | **2** to build and sign the app, **4** to package an already signed app as a DMG, **5** to build, sign, and package |
+| Windows development installer | **9** for x64, **10** for ARM64, **11** for both |
+| Windows release installer | **6** for x64, **7** for ARM64, **8** for both |
+
+**Signed macOS builds** require a code signing identity in Keychain. To build for both Apple Silicon and Intel, run `./scripts/install-dev-deps.sh --release-targets` first, then choose **2** or **5** and enter `both` at the architecture prompt. [Signing and packaging guide](docs/RELEASE.md#构建和打包)
+
+**Windows installers** are cross-compiled on macOS. Before choosing **6–11**, set up the Windows Rust targets, `cargo-xwin`, LLVM, LLD, and NSIS. [Windows toolchain setup](CONTRIBUTING.md#build-windows-arm64-and-x64-installers-on-macos)
+
+To build a Windows development installer directly, run `./scripts/build-windows-cross.sh x64 dev` or `./scripts/build-windows-cross.sh arm64 dev`. The build prints the path to the `.exe`. By default, installers go under `app/src-tauri/target/<target>/debug/bundle/nsis/` for development builds and `app/src-tauri/target/<target>/release/bundle/nsis/` for releases.
+
+### Change the app version (optional)
+
+Skip this step to build the version in the repository. To set a new version, run the following from the repository root **before building**, replacing `1.0.3` with your target version.
+
+```sh
+python3 scripts/sync-app-version.py 1.0.3
+python3 scripts/sync-app-version.py --check
+```
+
+The first command updates the npm and Rust manifests and lockfiles. The second checks them without writing files. Both macOS and Windows builds run this check automatically. If you already edited `app/package.json`, run `python3 scripts/sync-app-version.py` without arguments to sync the other files. Rebuild the app and installers to pick up the change. [Versioning guide](docs/APP-VERSION.md)
 
 ## Connect your devices
 
