@@ -32,6 +32,8 @@ Run `./scripts/build-app.sh` and choose **6** for x64, **7** for ARM64, or **8**
 
 For development installers, choose **9** for x64, **10** for ARM64, or **11** for both. To build directly, run `./scripts/build-windows-cross.sh x64 dev` or `./scripts/build-windows-cross.sh arm64 dev` from the repository root.
 
+Both the menu and `build-windows-cross.sh` copy each installer to a new `dist/expanse-<version>-windows-<dev|release>-<timestamp>.<suffix>/` directory at the repository root. Use `both` in place of `x64` or `arm64` to group both architectures in one run. Run `shasum -a 256 -c SHA256SUMS.txt` in that directory to verify the copies.
+
 Run these commands from the repository root with Node.js, Python 3, Rust, and Homebrew available. cargo-xwin fetches the Windows SDK and runtime libraries. [Tauri cross-compilation guide](https://v2.tauri.app/distribute/windows-installer/#build-windows-apps-on-linux-and-macos)
 
 ```sh

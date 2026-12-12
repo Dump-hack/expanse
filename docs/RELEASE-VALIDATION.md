@@ -222,3 +222,11 @@ ARM64、x64 安装包的 PE 资源均包含 `icons/icon.ico` 的六个图标尺�
 - 修复后，分别在仓库根目录和 `scripts/` 运行 `./build-app.sh` 并选择 11。两次均成功生成 1.0.2 的 x64 和 ARM64 开发版安装包，逐包通过 7-Zip 完整性检查，解包后主程序架构与选项一致。模拟 npm 入口核对菜单 8，两处均能按 x64、ARM64 的顺序找到真实的 `cargo-xwin` 并传递正式版参数，未构建正式版。
 - 隔离测试覆盖原有 `PATH` 优先、Cargo 安装目录、含空格的项目路径和缺少工具时的安装提示。两个菜单入口的退出行为和无效参数返回值一致。
 - 在 Parallels Windows 11 ARM64（26300.10251）中，用独立数据目录启动本轮解包的 ARM64 和 x64 开发版主程序。约 8 秒后两个进程分别仍在运行（PID 7488、8752），检查后已退出。未运行安装向导。
+
+### 2026-12-12 Windows 安装包归档
+
+- 在 macOS 15.7.3（Apple 芯片）上复现。1.0.2 的 x64 和 ARM64 正式版、开发版安装包均已生成在各自的 `bundle/nsis/` 下，`dist/` 中没有副本。Windows 构建脚本在 Tauri 打包后直接结束。
+- 修复后，在仓库根目录运行 `./build-app.sh` 选择 11，实际构建两份开发版，归档到 `dist/expanse-1.0.2-windows-dev-20261212-174529.DKSaio/`。在 `scripts/` 选择 8，用临时 npm 替身校验正式版参数并将已有的两份正式包复制到临时 Cargo 输出目录，脚本将它们归档到 `dist/expanse-1.0.2-windows-release-20261212-174553.HCi6l1/`。本轮未重新编译正式版。
+- 四个归档安装包与原始 NSIS 安装包逐字节一致，均通过 7-Zip 完整性检查和同目录的 `shasum -a 256 -c SHA256SUMS.txt` 校验。解包检查主程序 PE 架构，x64 和 ARM64 均与文件名相符。
+- 在 Parallels Windows 11 ARM64（构建 26300）中逐一启动四个归档安装包，均打开可响应的 `Installer Language` 窗口。关闭测试窗口后原有 Expanse 进程仍在运行。未执行覆盖安装。
+- `bash scripts/tests/windows-archive.sh` 使用模拟打包输出，覆盖菜单 6–11、直接构建、含空格的路径、自定义 `CARGO_TARGET_DIR`、同版本重复构建和旧包排除。修复前双架构用例报 `Missing release archive`，修复后全部通过。

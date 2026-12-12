@@ -142,18 +142,15 @@ case $# in
         5) interactive_release signed-app-dmg; exit ;;
         6|7|8|9|10|11)
           case $choice in
-            6|9) windows_architectures=(x64) ;;
-            7|10) windows_architectures=(arm64) ;;
-            8|11) windows_architectures=(x64 arm64) ;;
+            6|9) windows_arch=x64 ;;
+            7|10) windows_arch=arm64 ;;
+            8|11) windows_arch=both ;;
           esac
           windows_mode=release
           if (( choice >= 9 )); then
             windows_mode=dev
           fi
-          for architecture in "${windows_architectures[@]}"; do
-            /bin/bash "$EXPANSE_REPO_ROOT/scripts/build-windows-cross.sh" "$architecture" "$windows_mode"
-          done
-          exit
+          exec /bin/bash "$EXPANSE_REPO_ROOT/scripts/build-windows-cross.sh" "$windows_arch" "$windows_mode"
           ;;
         q|Q) exit 0 ;;
         *) printf '%s\n' '无效选项，请重试。' ;;

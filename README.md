@@ -113,6 +113,8 @@ Run `./scripts/build-app.sh` without arguments from the repository root. The men
 
 To build a Windows development installer directly, run `./scripts/build-windows-cross.sh x64 dev` or `./scripts/build-windows-cross.sh arm64 dev`. The build prints the path to the `.exe`. By default, installers go under `app/src-tauri/target/<target>/debug/bundle/nsis/` for development builds and `app/src-tauri/target/<target>/release/bundle/nsis/` for releases.
 
+Each Windows build also copies the installers to a new directory under `dist/` at the repository root. The directory name includes the version, `dev` or `release`, and a timestamp. Options **8** and **11** put both architectures in the same directory with `SHA256SUMS.txt`. The terminal prints each archived path.
+
 ### Change the app version (optional)
 
 Skip this step to build the version in the repository. To set a new version, run the following from the repository root **before building**, replacing `1.0.3` with your target version.

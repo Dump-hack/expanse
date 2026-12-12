@@ -113,6 +113,8 @@ cd expanse
 
 要直接构建 Windows 开发版安装包，运行 `./scripts/build-windows-cross.sh x64 dev` 或 `./scripts/build-windows-cross.sh arm64 dev`。构建完成后，终端会打印 `.exe` 的路径。开发版安装包默认保存在 `app/src-tauri/target/<target>/debug/bundle/nsis/`，正式版保存在 `app/src-tauri/target/<target>/release/bundle/nsis/`。
 
+每次构建 Windows 安装包时，脚本还会在仓库根目录的 `dist/` 下新建归档目录，目录名包含版本号、`dev` 或 `release` 和时间戳。选项 **8** 和 **11** 会把两种架构的安装包及 `SHA256SUMS.txt` 放在同一目录。终端会打印每个安装包的归档路径。
+
 ### 更新应用版本号（可选）
 
 沿用仓库中的版本号时可以跳过这一步。需要修改版本号时，请在**构建前**从仓库根目录运行以下命令，将示例中的 `1.0.3` 换成目标版本号。
