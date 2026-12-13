@@ -230,3 +230,11 @@ ARM64、x64 安装包的 PE 资源均包含 `icons/icon.ico` 的六个图标尺�
 - 四个归档安装包与原始 NSIS 安装包逐字节一致，均通过 7-Zip 完整性检查和同目录的 `shasum -a 256 -c SHA256SUMS.txt` 校验。解包检查主程序 PE 架构，x64 和 ARM64 均与文件名相符。
 - 在 Parallels Windows 11 ARM64（构建 26300）中逐一启动四个归档安装包，均打开可响应的 `Installer Language` 窗口。关闭测试窗口后原有 Expanse 进程仍在运行。未执行覆盖安装。
 - `bash scripts/tests/windows-archive.sh` 使用模拟打包输出，覆盖菜单 6–11、直接构建、含空格的路径、自定义 `CARGO_TARGET_DIR`、同版本重复构建和旧包排除。修复前双架构用例报 `Missing release archive`，修复后全部通过。
+
+### 2026-12-12 1.0.2 四架构正式包构建
+
+- 在 macOS 15.7.3（Apple 芯片）上从 `f0d0999` 构建。版本一致性检查和 Windows 归档脚本测试通过。JavaScript 51 项、Rust 333 项通过，另有 4 项 Rust 测试按配置忽略。
+- 在仓库根目录运行 `./build-app.sh` 选择 8，重新编译 Windows x64 和 ARM64 正式版。两份未签名的 NSIS 安装包归档至 `dist/expanse-1.0.2-windows-release-20261212-193545.igJLdJ/`，与构建输出逐字节一致，SHA-256 和 7-Zip 完整性检查均通过。安装器和包内主程序版本均为 1.0.2，主程序 PE 架构分别为 x64 和 ARM64。
+- 在 Parallels Windows 11 ARM64（构建 26300）中复核两份安装包的 SHA-256，依次启动 x64（PID 11844）和 ARM64（PID 8960）安装器。两者均显示可响应的 `Installer Language` 窗口，随后正常关闭。未执行覆盖安装，未在原生 x64 设备上运行。
+- macOS arm64 和 x86_64 正式版各生成一份 DMG 和 ZIP。两个 DMG 均通过 `hdiutil verify`，两个 ZIP 均通过 `unzip -tq`。只读挂载镜像、解压 ZIP 后复核包内 App，标识为 `com.expanse`，版本为 1.0.2，架构与文件名一致。`Expanse_sign` 自签名及证书指纹校验通过，未进行 Apple 公证。本轮未在 Mac 上安装运行正式包。
+- 六份发布包和 `SHA256SUMS.txt` 已汇总到 `dist/expanse-1.0.2-f0d0999/`。在该目录运行 `shasum -a 256 -c SHA256SUMS.txt`，六项均通过。清单自身的 SHA-256 为 `24dec9d30def3dcf4b16131d37dd3830b0a0092efe5d341571ab9a00004eefd1`。
