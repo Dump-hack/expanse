@@ -1420,6 +1420,17 @@ pub fn double_click_ms() -> u64 {
 /// macOS sends no tray double clicks, so Expanse spots two clicks within this window itself.
 #[cfg(target_os = "macos")]
 pub fn double_click_ms() -> u64 {
+    tray_double_click_ms(macos_major(), objc2_app_kit::NSEvent::doubleClickInterval)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn tray_double_click_ms(major: isize, system_interval: impl FnOnce() -> f64) -> u64 {
+    if major == 27 {
+        let ms = (system_interval() * 1000.0).round() as u64;
+        if ms > 0 {
+            return ms;
+        }
+    }
     300
 }
 

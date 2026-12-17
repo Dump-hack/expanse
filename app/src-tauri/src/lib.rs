@@ -2858,6 +2858,26 @@ mod macos_tray_click_tests {
     const DOUBLE_CLICK: Duration = Duration::from_millis(300);
 
     #[test]
+    fn tray_double_click_uses_the_system_interval_only_on_macos_27() {
+        use crate::platform::tray_double_click_ms;
+        for major in [26, 28] {
+            assert_eq!(tray_double_click_ms(major, || 0.5), 300);
+        }
+        assert_eq!(tray_double_click_ms(27, || 0.0), 300);
+        let system = Duration::from_millis(500);
+        let interval = Duration::from_millis(tray_double_click_ms(27, || system.as_secs_f64()));
+        let now = Instant::now();
+        for (gap, intent) in [
+            (system - Duration::from_millis(2), MacTrayIntent::Settings),
+            (system + Duration::from_millis(2), MacTrayIntent::Dismiss),
+        ] {
+            let mut clicks = MacTrayClicks::default();
+            assert_eq!(clicks.release(now, FIRST, false, interval), MacTrayIntent::Open);
+            assert_eq!(clicks.release(now + gap, FIRST, true, interval), intent);
+        }
+    }
+
+    #[test]
     fn nearby_releases_form_a_double_click_only_at_the_same_tray_location() {
         let released = Instant::now();
         let soon = released + Duration::from_millis(120);
