@@ -1260,6 +1260,8 @@ function renderState(s) {
   const left = Math.max(0, s.next_break_in);
   const home = $("#homeRing");
   const ring = home.querySelector(".timer-ring-progress");
+  // Paint the first snapshot immediately, then animate subsequent ticks.
+  ring.style.transition = ring.style.strokeDashoffset ? "" : "none";
   home.dataset.tone = s.phase === "paused" ? "pause" : s.phase === "break" ? "break" : "work";
   if (s.phase === "break" && s.break) {
     $("#homeCount").textContent = fmtClock(s.break.total_secs - s.break.elapsed_secs);
@@ -1523,6 +1525,8 @@ function renderAll() {
   // (dynamic content is built with t() directly).
   document.title = t("Expanse");
   applyI18n(document);
+  // Theme and sync refreshes can replace the entire settings DOM.
+  $("#homeRing").insertAdjacentHTML("afterbegin", timerRingSvg(60, 52));
   initLanguage();
   initWindowControls();
   paintTiles();
@@ -1558,7 +1562,6 @@ function renderAll() {
 
 /** One-time startup: load settings, then render; global listeners are attached only here. */
 async function init() {
-  $("#homeRing").insertAdjacentHTML("afterbegin", timerRingSvg(60, 52));
   [, platform, runtimeLoggingAvailable] = await Promise.all([
     loadSettings(), invoke("platform_name"), invoke("runtime_logging_available").catch(() => false),
   ]);
