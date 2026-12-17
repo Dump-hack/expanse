@@ -271,7 +271,10 @@ fn monitor_at(app: &AppHandle, pos: Option<(f64, f64)>) -> Option<tauri::Monitor
 }
 
 fn floating_window(app: &AppHandle, label: &str, url: &str, w: f64, h: f64) -> Option<WebviewWindow> {
-    WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()));
+    #[cfg(target_os = "macos")]
+    let builder = builder.accept_first_mouse(label == "reminders");
+    builder
         .title(&app.package_info().name)
         .inner_size(w, h)
         .decorations(false)
@@ -287,6 +290,44 @@ fn floating_window(app: &AppHandle, label: &str, url: &str, w: f64, h: f64) -> O
         .visible(false)
         .build()
         .ok()
+}
+
+// A non-focusable NSWindow still activates its app on click, bringing Settings
+// forward. Keep Tauri's window as the position/lifetime owner, but let a
+// nonactivating child panel handle all reminder clicks, including the first.
+#[cfg(target_os = "macos")]
+fn fit_reminder_panel(window: &WebviewWindow) {
+    use objc2::{MainThreadMarker, MainThreadOnly};
+    use objc2_app_kit::{NSBackingStoreType, NSColor, NSPanel, NSView, NSWindow, NSWindowOrderingMode, NSWindowStyleMask};
+
+    let w = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let Ok(ptr) = w.ns_window() else { return };
+        // Tauri owns this NSWindow throughout this main-thread callback.
+        let host = unsafe { &*ptr.cast::<NSWindow>() };
+        if let Some(panel) = host.childWindows().and_then(|children| children.firstObject()) {
+            panel.setFrame_display(host.frame(), true);
+            return;
+        }
+        let Some(content) = host.contentView() else { return };
+        let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
+            NSPanel::alloc(mtm), host.frame(), NSWindowStyleMask::NonactivatingPanel,
+            NSBackingStoreType::Buffered, false,
+        );
+        panel.setHidesOnDeactivate(false);
+        panel.setBecomesKeyOnlyIfNeeded(true);
+        panel.setLevel(host.level());
+        panel.setOpaque(false);
+        panel.setBackgroundColor(Some(&NSColor::clearColor()));
+        panel.setHasShadow(false);
+        host.setIgnoresMouseEvents(true);
+        // Tao queries the host content view during resize and teardown.
+        host.setContentView(Some(&NSView::new(mtm)));
+        panel.setContentView(Some(&content));
+        // This new panel has no parent. AppKit retains it until the host closes.
+        unsafe { host.addChildWindow_ordered(&panel, NSWindowOrderingMode::Above) };
+    });
 }
 
 /// Shows a floating window without activating it (no focus steal).
@@ -1928,6 +1969,10 @@ async fn fit_window(window: WebviewWindow, width: f64, height: f64, align: Optio
     if window.label() != "cursor" {
         // Moving to a monitor with another DPI scale can rescale the window: restate the size.
         let _ = window.set_size(tauri::LogicalSize::new(width, height));
+    }
+    #[cfg(target_os = "macos")]
+    if window.label() == "reminders" {
+        fit_reminder_panel(&window);
     }
     if !window.is_visible().unwrap_or(true) {
         // only the small floating windows go through here; never let them take focus
