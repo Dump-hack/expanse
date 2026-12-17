@@ -122,13 +122,15 @@ pub(crate) fn observed_idle_secs() -> Option<u64> {
     extern "C" {
         fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
     }
-    static SOURCE: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
-    let source = SOURCE.get_or_init(|| {
-        let version = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
-        idle_event_source(version.majorVersion)
-    });
-    let s = unsafe { CGEventSourceSecondsSinceLastEventType(*source, u32::MAX) };
+    let source = idle_event_source(macos_major());
+    let s = unsafe { CGEventSourceSecondsSinceLastEventType(source, u32::MAX) };
     (s.is_finite() && s >= 0.0 && s < u64::MAX as f64).then(|| s as u64)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_major() -> isize {
+    static MAJOR: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+    *MAJOR.get_or_init(|| objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion().majorVersion)
 }
 
 #[cfg(target_os = "macos")]
@@ -824,7 +826,33 @@ mod mac_av {
         data_fn(object, a, 4, &mut v as *mut u32 as *mut c_void) && v != 0
     }
 
-    unsafe fn is_ark_routing_daemon(process: u32) -> bool {
+    const BACKGROUND_MUSIC: &[u8] = b"/Applications/Background Music.app/Contents/MacOS/Background Music";
+
+    fn is_virtual_router(major: isize, path: &[u8], inputs: impl FnOnce() -> Vec<u32>) -> bool {
+        if path == ARK_ROUTING_DAEMON {
+            return true;
+        }
+        if major != 27 || path != BACKGROUND_MUSIC {
+            return false;
+        }
+        let inputs = inputs();
+        !inputs.is_empty() && inputs.iter().all(|&kind| kind == fourcc(b"virt"))
+    }
+
+    #[test]
+    fn background_music_routing_is_not_a_call_on_macos_27() {
+        let virtual_input = fourcc(b"virt");
+        let mic = fourcc(b"bltn");
+        assert!(is_virtual_router(27, BACKGROUND_MUSIC, || vec![virtual_input, virtual_input]));
+        assert!(!is_virtual_router(26, BACKGROUND_MUSIC, || vec![virtual_input]));
+        assert!(!is_virtual_router(27, BACKGROUND_MUSIC, || vec![virtual_input, mic]));
+        assert!(!is_virtual_router(27, BACKGROUND_MUSIC, || vec![]));
+        assert!(!is_virtual_router(27, BACKGROUND_MUSIC, || vec![0]));
+        assert!(!is_virtual_router(27, b"/Applications/Meeting", || vec![virtual_input]));
+        assert!(is_virtual_router(26, ARK_ROUTING_DAEMON, || vec![]));
+    }
+
+    unsafe fn is_routing_process(process: u32) -> bool {
         let mut pid: libc::pid_t = 0;
         let pid_addr = addr(PROCESS_PID, SCOPE_GLOBAL);
         if !audio_data(process, &pid_addr, 4, (&mut pid as *mut libc::pid_t).cast()) || pid <= 0 {
@@ -834,7 +862,23 @@ mod mac_av {
         if libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) <= 0 {
             return false;
         }
-        path.split(|byte| *byte == 0).next() == Some(ARK_ROUTING_DAEMON)
+        let path = path.split(|byte| *byte == 0).next().unwrap_or_default();
+        let major = super::macos_major();
+        // Background Music reads virtual loopback devices even with no active call.
+        // Keep unknown devices and physical microphones eligible for detection.
+        is_virtual_router(major, path, || {
+            let mut inputs = Vec::new();
+            let devices = addr(fourcc(b"pdv#"), SCOPE_INPUT);
+            let transport = addr(fourcc(b"tran"), SCOPE_GLOBAL);
+            for device in ids(audio_size, audio_data, process, &devices).unwrap_or_default() {
+                let mut kind = 0u32;
+                if !audio_data(device, &transport, 4, (&mut kind as *mut u32).cast()) {
+                    return Vec::new();
+                }
+                inputs.push(kind);
+            }
+            inputs
+        })
     }
 
     /// True while any app is capturing audio input.
@@ -844,8 +888,8 @@ mod mac_av {
             // Precise: a headset that is only playing audio does not count.
             if let Some(procs) = ids(audio_size, audio_data, SYSTEM_OBJECT, &addr(PROCESS_LIST, SCOPE_GLOBAL)) {
                 let a = addr(PROCESS_RUNNING_INPUT, SCOPE_GLOBAL);
-                // ARK holds input open for routing even when no call is active.
-                return procs.iter().any(|p| flag(audio_data, *p, &a) && !is_ark_routing_daemon(*p));
+                // Ignore known routing clients without hiding concurrent microphone users.
+                return procs.iter().any(|p| flag(audio_data, *p, &a) && !is_routing_process(*p));
             }
             // Older macOS: input-only devices (built-in/USB mics). Duplex devices
             // (headsets) are skipped because "running" is also true while they
