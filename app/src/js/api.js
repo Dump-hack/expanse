@@ -41,6 +41,12 @@ export async function action(name, arg = null, { breakId, occurrenceId } = {}) {
     if (shared && pendingActions === 1) actionFeedback("");
     return true;
   } catch (e) {
+    // A completed or expired reminder is no longer actionable. Let the
+    // caller close it without resubmitting or crediting another completion.
+    if ((name === "reminder_done" || name === "reminder_dismiss") && String(e) === "State updated") {
+      if (shared && pendingActions === 1) actionFeedback("");
+      return true;
+    }
     actionFeedback(tr(String(e)));
     return false;
   } finally {

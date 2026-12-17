@@ -118,6 +118,12 @@ test("completing a synced reminder skips pending feedback but still reports erro
   settle.resolve();
   assert.equal(await pending, true);
 
+  // The host may retire the occurrence between showing it and the click.
+  const expired = complete();
+  settle.reject("State updated");
+  assert.equal(await expired, true, "release the widget instead of waiting for a second click");
+  assert.equal(feedback, undefined);
+
   const failed = complete();
   settle.reject("Sync failed");
   assert.equal(await failed, false);
@@ -127,5 +133,11 @@ test("completing a synced reminder skips pending feedback but still reports erro
   assert.equal(feedback.textContent, "Processing…");
   settle.resolve();
   assert.equal(await dismiss, true);
+  assert.equal(feedback.hidden, true);
+
+  const staleDismiss = action("reminder_dismiss", null, { occurrenceId: 18 });
+  settle.reject("State updated");
+  assert.equal(await staleDismiss, true);
+  assert.equal(feedback.textContent, "");
   assert.equal(feedback.hidden, true);
 });
