@@ -13,6 +13,14 @@ ln -s "$root/app/src-tauri" "$repo/app/src-tauri"
 export CARGO_TARGET_DIR="$temp/custom target"
 export PATH="$temp/bin:$PATH"
 ln -s /usr/bin/false "$temp/bin/cargo-xwin"
+# Reproduce cargo-xwin adding Homebrew LLVM ahead of the ARM64 clang wrapper.
+case $(uname -sm) in
+  "Darwin arm64") export LLVM_BIN=/opt/homebrew/opt/llvm/bin ;;
+  "Darwin x86_64") export LLVM_BIN=/usr/local/opt/llvm/bin ;;
+esac
+if [[ -n ${LLVM_BIN:-} && -x $LLVM_BIN/clang ]]; then
+  export PATH=${PATH//"$LLVM_BIN:"/}
+fi
 cat > "$temp/bin/npm" <<'STUB'
 #!/bin/bash
 set -eu
@@ -20,6 +28,10 @@ set -eu
 [[ " $* " == *" --target $XWIN_ARCH-pc-windows-msvc --bundles nsis "* ]]
 case " $* " in *' --debug '*) profile=debug ;; *) profile=release ;; esac
 case "$XWIN_ARCH" in x86_64) arch=x64 ;; aarch64) arch=arm64 ;; esac
+if [[ $arch == arm64 && -n ${LLVM_BIN:-} && -x $LLVM_BIN/clang ]]; then
+  [[ :$PATH: == *":$LLVM_BIN:"* ]] || export PATH="$LLVM_BIN:$PATH"
+  clang --target=aarch64-pc-windows-msvc /imsvc "$PWD" -x c -fsyntax-only - </dev/null
+fi
 dir="$CARGO_TARGET_DIR/$XWIN_ARCH-pc-windows-msvc/$profile/bundle/nsis"
 mkdir -p "$dir"
 version=$(node -p 'require("./package.json").version')

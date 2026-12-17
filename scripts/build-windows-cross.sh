@@ -29,6 +29,16 @@ fi
 # ring uses the plain clang driver for Windows ARM64 even when cargo-xwin
 # selects clang-cl. Translate the SDK include option for that driver only.
 configure_arm64_clang() {
+  # cargo-xwin prepends Homebrew LLVM if absent, bypassing our wrapper.
+  # Put LLVM on PATH first so the wrapper stays ahead of it.
+  local llvm_bin=''
+  case $(uname -sm) in
+    "Darwin arm64") llvm_bin=/opt/homebrew/opt/llvm/bin ;;
+    "Darwin x86_64") llvm_bin=/usr/local/opt/llvm/bin ;;
+  esac
+  if [[ -n $llvm_bin && -x $llvm_bin/clang && :$PATH: != *":$llvm_bin:"* ]]; then
+    export PATH="$llvm_bin:$PATH"
+  fi
   export EXPANSE_CROSS_CLANG
   EXPANSE_CROSS_CLANG=$(command -v clang)
   wrapper_dir=$(mktemp -d "${TMPDIR:-/tmp}/expanse-cross-clang.XXXXXX")

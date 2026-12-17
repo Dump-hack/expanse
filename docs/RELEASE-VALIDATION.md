@@ -238,3 +238,13 @@ ARM64、x64 安装包的 PE 资源均包含 `icons/icon.ico` 的六个图标尺�
 - 在 Parallels Windows 11 ARM64（构建 26300）中复核两份安装包的 SHA-256，依次启动 x64（PID 11844）和 ARM64（PID 8960）安装器。两者均显示可响应的 `Installer Language` 窗口，随后正常关闭。未执行覆盖安装，未在原生 x64 设备上运行。
 - macOS arm64 和 x86_64 正式版各生成一份 DMG 和 ZIP。两个 DMG 均通过 `hdiutil verify`，两个 ZIP 均通过 `unzip -tq`。只读挂载镜像、解压 ZIP 后复核包内 App，标识为 `com.expanse`，版本为 1.0.2，架构与文件名一致。`Expanse_sign` 自签名及证书指纹校验通过，未进行 Apple 公证。本轮未在 Mac 上安装运行正式包。
 - 六份发布包和 `SHA256SUMS.txt` 已汇总到 `dist/expanse-1.0.2-f0d0999/`。在该目录运行 `shasum -a 256 -c SHA256SUMS.txt`，六项均通过。清单自身的 SHA-256 为 `24dec9d30def3dcf4b16131d37dd3830b0a0092efe5d341571ab9a00004eefd1`。
+
+## 2026-12-17 · 1.0.2 Windows ARM64 交叉编译
+
+在 Apple Silicon Mac（macOS 27.3、cargo-xwin 0.24.2）上验证。初始 PATH 不含 Homebrew LLVM 时，cargo-xwin 将 LLVM 加到路径首位，绕过了项目的参数转换脚本，导致 ring 0.17.14 编译时 Clang 把 `/imsvc` 当作文件名。
+
+- `bash scripts/tests/windows-archive.sh` 新增的用例在修复前复现相同错误，修复后通过。菜单 6–11 使用模拟打包流程，ARM64 参数检查使用真实 Clang。
+- 分别执行 `./scripts/build-windows-cross.sh arm64 dev` 和 `./scripts/build-windows-cross.sh arm64 release`，均成功生成 NSIS 安装包。两份主程序经 `file` 确认为 Windows Aarch64，两份安装包均通过 SHA-256 校验。
+- 开发版 SHA-256 为 `f148fcdf18256e2efbe25a1f94917c66bc7b5a4e45ba802d97b394acd686adab`。
+- 正式版 SHA-256 为 `6cc798ea7ff44b9b0d4951882413dc584ccac987c39e21f47e5ee8c8ae588232`。
+- 在 Parallels Windows 11 ARM64（构建 26300.10253）中复核两份安装包的 SHA-256。正式版（PID 2988）和开发版（PID 4760）均打开可响应的 `Installer Language` 窗口，随后正常关闭。安装包未签名，未执行覆盖安装。
