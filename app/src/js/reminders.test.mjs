@@ -94,3 +94,38 @@ test("an old empty hint immediately followed by a genuine empty state dismisses 
   await emit("sync-reminders", []);
   assert.equal(cards.length, 0);
 });
+
+test("completing a synced reminder skips pending feedback but still reports errors", async () => {
+  const api = await readFile(new URL("./api.js", import.meta.url), "utf8");
+  let feedback;
+  let settle;
+  const action = vm.runInNewContext(api.replace(/^import .*;$/m, "").replace(/^export /gm, "") + "\naction", {
+    window: { __TAURI__: { core: { invoke(cmd, args) {
+      assert.equal(cmd, "action");
+      assert.equal(args.occurrenceId, 18);
+      return new Promise((resolve, reject) => { settle = { resolve, reject }; });
+    } } } },
+    document: {
+      getElementById: () => feedback,
+      createElement: () => ({ setAttribute() {} }),
+      body: { append(el) { feedback = el; } },
+    },
+    t: text => text, tr: text => text, setTimeout() {}, clearTimeout() {},
+  });
+  const complete = () => action("reminder_done", null, { occurrenceId: 18 });
+  const pending = complete();
+  assert.equal(feedback, undefined);
+  settle.resolve();
+  assert.equal(await pending, true);
+
+  const failed = complete();
+  settle.reject("Sync failed");
+  assert.equal(await failed, false);
+  assert.equal(feedback.textContent, "Sync failed");
+
+  const dismiss = action("reminder_dismiss", null, { occurrenceId: 18 });
+  assert.equal(feedback.textContent, "Processing…");
+  settle.resolve();
+  assert.equal(await dismiss, true);
+  assert.equal(feedback.hidden, true);
+});

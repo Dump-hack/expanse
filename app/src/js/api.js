@@ -34,7 +34,7 @@ export async function action(name, arg = null, { breakId, occurrenceId } = {}) {
   const shared = !!(snapshot?.break_id || snapshot?.sync || breakId || occurrenceId);
   if (shared) {
     pendingActions++;
-    actionFeedback(t("Processing…"), false);
+    if (name !== "reminder_done") actionFeedback(t("Processing…"), false);
   }
   try {
     await requestAction(name, arg, { breakId, occurrenceId });
