@@ -2330,6 +2330,11 @@ fn save_state(app: &AppHandle) {
 }
 
 fn spawn_ticker(app: AppHandle) {
+    // On macOS 27 a running menu bar app can revert to a regular Dock app.
+    // Reuse the ticker and only restore the policy if it actually changed.
+    #[cfg(target_os = "macos")]
+    let dock_guard = (platform::macos_major() == 27)
+        .then(objc2_app_kit::NSRunningApplication::currentApplication);
     std::thread::spawn(move || {
         let mut scanner = platform::ProcessScanner::new();
         let mut cache: Option<(SmartHold, bool)> = None;
@@ -2344,6 +2349,14 @@ fn spawn_ticker(app: AppHandle) {
             next += cadence;
             if next <= now { next = now + cadence; }
             frame += 1;
+            #[cfg(target_os = "macos")]
+            if frame % 3 == 0 && dock_guard.as_ref().is_some_and(|app| {
+                app.activationPolicy() == objc2_app_kit::NSApplicationActivationPolicy::Regular
+            }) {
+                if let Err(_error) = app.set_activation_policy(tauri::ActivationPolicy::Accessory) {
+                    log_warn!("couldn't restore menu bar mode: {_error}");
+                }
+            }
             #[cfg(target_os = "macos")]
             let observed_idle = platform::observed_idle_secs();
             #[cfg(not(target_os = "macos"))]

@@ -128,7 +128,7 @@ pub(crate) fn observed_idle_secs() -> Option<u64> {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_major() -> isize {
+pub(crate) fn macos_major() -> isize {
     static MAJOR: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
     *MAJOR.get_or_init(|| objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion().majorVersion)
 }
