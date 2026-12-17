@@ -23,6 +23,7 @@
 - 每项新功能或缺陷修复单独验证、单独提交。每个提交只包含一项逻辑变更，可以同时包含为这项变更所需的实现、测试、文档和依赖更新。大型改动可拆成多个按顺序验证的提交。
 - 每次只提交一项新功能或一项缺陷修复。同一任务涉及多项时，逐项完成相关测试和必要的实机验证，每项通过后单独暂存并提交到 Git。
 - 同一文件包含多项改动时，用 `git add -p` 按项暂存。逐项用 `git diff --cached` 核对暂存范围，并用 `git diff --cached --check` 检查空白错误。相关测试和必要的实机验证应覆盖本次提交对应的代码状态。
+- 本项目的所有 Git 提交信息（包括标题和正文）必须仅使用英文。
 - 提交标题简短、具体。新功能使用 `feat:`，缺陷修复使用 `fix:`，有明确模块时可加范围，如 `fix(timer):`。需要补充说明时，在正文记录改动原因和验证结果。
 
 提交拆分和消息写法参考 [Kubernetes 贡献指南](https://www.kubernetes.dev/docs/guide/pull-requests/)与 [Pro Git 提交指南](https://git-scm.com/book/en/v2/Distributed-Git-Contributing-to-a-Project#_commit_guidelines)。
