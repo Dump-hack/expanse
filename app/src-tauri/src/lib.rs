@@ -487,6 +487,14 @@ fn toggle_popover(app: &AppHandle, anchor: Option<(f64, f64, f64, f64)>) {
     }
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+fn defer_tray_blur() -> bool {
+    #[cfg(windows)]
+    { true }
+    #[cfg(target_os = "macos")]
+    { platform::macos_major() == 27 }
+}
+
 fn show_popover(app: &AppHandle, anchor: Option<(f64, f64, f64, f64)>) {
     log_debug!("tray card requested");
     if let Some(w) = app.get_webview_window("popover") {
@@ -533,10 +541,10 @@ fn show_popover(app: &AppHandle, anchor: Option<(f64, f64, f64, f64)>) {
             remember_tray_blur(&handle);
             let closing = popover.clone();
             std::thread::spawn(move || {
-                #[cfg(windows)]
-                {
-                    // WebView2 can briefly give focus back to the host window while
-                    // attaching its controller. Close only after a sustained blur.
+                // Both WebView2 startup and macOS 27 menu-bar transitions can
+                // briefly transfer focus. Only close on a sustained blur.
+                #[cfg(any(windows, target_os = "macos"))]
+                if defer_tray_blur() {
                     std::thread::sleep(Duration::from_millis(80));
                     if !closing.is_visible().unwrap_or(false)
                         || closing.is_focused().unwrap_or(false)
@@ -735,7 +743,7 @@ fn macos_tray_click(app: &AppHandle, event: TrayIconEvent) {
     static CLICK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = CLICK_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     if intent == MacTrayIntent::Settings {
-        dispatch_native(app, |app| {
+        dispatch_tray_window(app, |app| {
             close_window(app, "popover");
             open_settings(app);
         });
@@ -743,7 +751,7 @@ fn macos_tray_click(app: &AppHandle, event: TrayIconEvent) {
     }
     // Start the single-click action now. A second release can invalidate a queued
     // action and replace a popover that has already started opening with Settings.
-    dispatch_native(app, move |app| {
+    dispatch_tray_window(app, move |app| {
         if CLICK_SEQ.load(Ordering::SeqCst) != seq {
             return;
         }
@@ -1480,6 +1488,18 @@ impl NativeCallbacks {
     }
 }
 
+// Defer until the Tauri event callback releases its plugin-store lock.
+// On macOS 27 keep tray windows independent of queued background actions.
+fn dispatch_tray_window(app: &AppHandle, action: impl FnOnce(&AppHandle) + Send + 'static) {
+    #[cfg(target_os = "macos")]
+    if platform::macos_major() == 27 {
+        let handle = app.clone();
+        dispatch2::DispatchQueue::main().exec_async(move || action(&handle));
+        return;
+    }
+    dispatch_native(app, action);
+}
+
 fn dispatch_native(app: &AppHandle, action: impl FnOnce(&AppHandle) + Send + 'static) {
     let handle = app.clone();
     app.state::<NativeCallbacks>().submit(move || action(&handle));
@@ -2137,16 +2157,19 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         })
         .on_menu_event(|app, ev| {
             let id = ev.id().as_ref().to_owned();
+            if id == "open_settings" {
+                dispatch_tray_window(app, |app| {
+                    close_window(app, "popover");
+                    open_settings(app);
+                });
+                return;
+            }
             dispatch_native(app, move |app| match id.as_str() {
                 "pause_30" => run_action(app, "pause", Some(30)),
                 "pause_60" => run_action(app, "pause", Some(60)),
                 "pause_120" => run_action(app, "pause", Some(120)),
                 "pause_forever" => run_action(app, "pause", None),
                 "show_status" => show_popover(app, None),
-                "open_settings" => {
-                    close_window(app, "popover");
-                    open_settings(app);
-                }
                 other => run_action(app, other, None),
             });
         })
