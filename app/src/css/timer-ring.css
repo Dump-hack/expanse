@@ -1,0 +1,90 @@
+:root {
+  /* An empty switch suppresses its fallback. The active palette uses the other
+     fallback, including in WebKit versions without light-dark(). */
+  --tray-light: ;
+  --tray-dark: initial;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --tray-light: initial;
+    --tray-dark: ;
+  }
+}
+
+:root[data-theme="dark"]:not([data-tray-transition-theme="light"], [data-tray-transition-theme="dark"]),
+:root[data-tray-transition-theme="dark"] {
+  --tray-light: ;
+  --tray-dark: initial;
+}
+
+:root[data-theme="light"]:not([data-tray-transition-theme="light"], [data-tray-transition-theme="dark"]),
+:root[data-tray-transition-theme="light"] {
+  --tray-light: initial;
+  --tray-dark: ;
+}
+
+:root {
+  --track: var(--tray-light, #adbbb5) var(--tray-dark, rgba(255,255,255,.12));
+  --work-ring-start: var(--tray-light, #0c7669) var(--tray-dark, #5eead4);
+  --work-ring-end: var(--tray-light, #1e6f9a) var(--tray-dark, #38bdf8);
+  --work-glow-inner: var(--tray-light, rgba(22,119,106,.10)) var(--tray-dark, rgba(45,212,191,.20));
+  --work-glow-outer: var(--tray-light, rgba(22,119,106,.03)) var(--tray-dark, rgba(45,212,191,.07));
+  --work-glow-edge: var(--tray-light, rgba(22,119,106,.20)) var(--tray-dark, rgba(45,212,191,.50));
+  --break-ring-start: var(--tray-light, #68468d) var(--tray-dark, #c4b5fd);
+  --break-ring-end: var(--tray-light, #884c80) var(--tray-dark, #f0abfc);
+  --score-outer-start: var(--tray-light, #806000) var(--tray-dark, #b58b1b);
+  --score-outer-end: var(--tray-light, #967019) var(--tray-dark, #f1d170);
+}
+
+.timer-ring {
+  isolation: isolate;
+  --timer-paint: url(#timer-work-gradient);
+}
+
+.timer-ring[data-tone="break"] {
+  --timer-paint: url(#timer-break-gradient);
+}
+
+.timer-ring[data-tone="pause"] {
+  --timer-paint: url(#timer-pause-gradient);
+}
+
+.timer-ring[data-tone="work"]::before {
+  position: absolute;
+  z-index: -1;
+  inset: -9%;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, var(--work-glow-inner), var(--work-glow-outer) 73%, transparent);
+  pointer-events: none;
+  content: "";
+}
+
+.timer-ring-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: none;
+  stroke-width: 9;
+}
+
+.timer-ring-track {
+  stroke: var(--track);
+}
+
+.timer-ring-progress {
+  stroke: var(--timer-paint);
+  stroke-linecap: round;
+  stroke-dasharray: 100 100;
+  stroke-dashoffset: 100;
+  transition: stroke-dashoffset 900ms linear;
+}
+
+.timer-ring[data-tone="work"] .timer-ring-progress {
+  filter: drop-shadow(0 0 7px var(--work-glow-edge));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .timer-ring-progress { transition: none; }
+}

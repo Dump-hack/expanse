@@ -3,32 +3,6 @@ html, body {
   overflow: hidden;
 }
 
-:root {
-  /* An empty switch suppresses its fallback. The active palette uses the other
-     fallback, including in WebKit versions without light-dark(). */
-  --tray-light: ;
-  --tray-dark: initial;
-}
-
-@media (prefers-color-scheme: light) {
-  :root {
-    --tray-light: initial;
-    --tray-dark: ;
-  }
-}
-
-:root[data-theme="dark"]:not([data-tray-transition-theme="light"], [data-tray-transition-theme="dark"]),
-:root[data-tray-transition-theme="dark"] {
-  --tray-light: ;
-  --tray-dark: initial;
-}
-
-:root[data-theme="light"]:not([data-tray-transition-theme="light"], [data-tray-transition-theme="dark"]),
-:root[data-tray-transition-theme="light"] {
-  --tray-light: initial;
-  --tray-dark: ;
-}
-
 #card {
   --fg: var(--tray-light, #1a272b) var(--tray-dark, #fff);
   --fg2: var(--tray-light, #435a56) var(--tray-dark, rgba(255,255,255,.89));
@@ -40,7 +14,6 @@ html, body {
   --btn-hover: var(--tray-light, #c8d8d0) var(--tray-dark, #696e78);
   --btn-pressed: var(--tray-light, #bacdc4) var(--tray-dark, #707582);
   --hover-fill: var(--tray-light, rgba(45,86,73,.11)) var(--tray-dark, rgba(255,255,255,.10));
-  --track: var(--tray-light, #adbbb5) var(--tray-dark, rgba(255,255,255,.12));
   --amber: var(--tray-light, #735409) var(--tray-dark, #fff1b7);
   --teal: var(--tray-light, #075d56) var(--tray-dark, #2dd4bf);
   --coral: var(--tray-light, #9a343e) var(--tray-dark, #fff0f0);
@@ -49,15 +22,6 @@ html, body {
   --focus-fill: var(--tray-light, rgba(17,119,101,.10)) var(--tray-dark, rgba(45,212,191,.09));
   --focus-edge: var(--tray-light, rgba(17,119,101,.35)) var(--tray-dark, rgba(45,212,191,.30));
   --focus-active: var(--tray-light, rgba(17,119,101,.19)) var(--tray-dark, rgba(45,212,191,.13));
-  --work-ring-start: var(--tray-light, #0c7669) var(--tray-dark, #5eead4);
-  --work-ring-end: var(--tray-light, #1e6f9a) var(--tray-dark, #38bdf8);
-  --work-glow-inner: var(--tray-light, rgba(22,119,106,.10)) var(--tray-dark, rgba(45,212,191,.20));
-  --work-glow-outer: var(--tray-light, rgba(22,119,106,.03)) var(--tray-dark, rgba(45,212,191,.07));
-  --work-glow-edge: var(--tray-light, rgba(22,119,106,.20)) var(--tray-dark, rgba(45,212,191,.50));
-  --break-ring-start: var(--tray-light, #68468d) var(--tray-dark, #c4b5fd);
-  --break-ring-end: var(--tray-light, #884c80) var(--tray-dark, #f0abfc);
-  --score-outer-start: var(--tray-light, #806000) var(--tray-dark, #b58b1b);
-  --score-outer-end: var(--tray-light, #967019) var(--tray-dark, #f1d170);
   --score-inner-start: var(--tray-light, #086e7a) var(--tray-dark, #1fb5a5);
   --score-inner-end: var(--tray-light, #087c75) var(--tray-dark, #8be9f5);
   --score-outer-track: var(--tray-light, rgba(128,96,0,.23)) var(--tray-dark, rgba(241,209,112,.22));

@@ -1,3 +1,4 @@
+import { timerRingSvg } from "./timer-ring.js";
 import { fmtClock } from "./api.js";
 import { t } from "./i18n.js";
 import { icon } from "./icons.js";
@@ -93,22 +94,8 @@ export function createTrayCurrent(root, { onAction, onEmergencyExit, onLayout })
   root.innerHTML = `
     <div class="tray-current-inner" data-no-i18n>
       <div class="tray-current-ring-host">
-        <div class="tray-current-ring" data-tone="neutral">
-          <svg class="tray-current-ring-svg" viewBox="0 0 200 200" aria-hidden="true">
-            <defs>
-              <linearGradient id="tray-current-work-gradient" x1="0%" y1="100%" x2="100%" y2="0%">
-                <stop offset="0%" style="stop-color:var(--work-ring-start)"/><stop offset="100%" style="stop-color:var(--work-ring-end)"/>
-              </linearGradient>
-              <linearGradient id="tray-current-break-gradient" x1="0%" x2="100%">
-                <stop offset="0%" style="stop-color:var(--break-ring-start)"/><stop offset="100%" style="stop-color:var(--break-ring-end)"/>
-              </linearGradient>
-              <linearGradient id="tray-current-pause-gradient" x1="0%" x2="100%">
-                <stop offset="0%" style="stop-color:var(--score-outer-start)"/><stop offset="100%" style="stop-color:var(--score-outer-end)"/>
-              </linearGradient>
-            </defs>
-            <circle class="tray-current-ring-track" cx="100" cy="100" r="93"/>
-            <path class="tray-current-ring-progress" pathLength="100" d="M 100 7 A 93 93 0 1 1 100 193 A 93 93 0 1 1 100 7"/>
-          </svg>
+        <div class="tray-current-ring timer-ring" data-tone="neutral">
+          ${timerRingSvg(100, 93)}
           <div class="tray-current-ring-center">
             <div class="tray-current-ring-content" role="timer">
               <span class="tray-current-ring-icon" aria-hidden="true"></span>
@@ -164,7 +151,7 @@ export function createTrayCurrent(root, { onAction, onEmergencyExit, onLayout })
   const inner = find(".tray-current-inner");
   const ringHost = find(".tray-current-ring-host");
   const ring = find(".tray-current-ring");
-  const ringProgress = find(".tray-current-ring-progress");
+  const ringProgress = find(".timer-ring-progress");
   const ringContent = find(".tray-current-ring-content");
   const ringIcon = find(".tray-current-ring-icon");
   const ringLabel = find(".tray-current-ring-label");

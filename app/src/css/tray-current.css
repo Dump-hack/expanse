@@ -19,56 +19,12 @@
 
 .tray-current-ring {
   position: relative;
-  isolation: isolate;
   width: var(--tray-current-diameter, 196px);
   max-width: 100%;
   aspect-ratio: 1;
-  --tray-current-paint: url(#tray-current-work-gradient);
 }
 
-.tray-current-ring[data-tone="break"] {
-  --tray-current-paint: url(#tray-current-break-gradient);
-}
-
-.tray-current-ring[data-tone="pause"] {
-  --tray-current-paint: url(#tray-current-pause-gradient);
-}
-
-.tray-current-ring[data-tone="work"]::before {
-  position: absolute;
-  z-index: -1;
-  inset: -9%;
-  border-radius: 50%;
-  background: radial-gradient(closest-side, var(--work-glow-inner), var(--work-glow-outer) 73%, transparent);
-  pointer-events: none;
-  content: "";
-}
-
-.tray-current-ring-svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-  fill: none;
-  stroke-width: 9;
-}
-
-.tray-current-ring-track {
-  stroke: var(--track);
-}
-
-.tray-current-ring-progress {
-  visibility: hidden;
-  stroke: var(--tray-current-paint);
-  stroke-linecap: round;
-  stroke-dasharray: 100 100;
-  stroke-dashoffset: 100;
-  transition: stroke-dashoffset 900ms linear;
-}
-
-.tray-current-ring[data-tone="work"] .tray-current-ring-progress {
-  filter: drop-shadow(0 0 7px var(--work-glow-edge));
-}
+.tray-current-ring .timer-ring-progress { visibility: hidden; }
 
 .tray-current-ring-center {
   position: absolute;
@@ -405,7 +361,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tray-current-ring-progress,
   .tray-current-focus-progress {
     transition: none;
   }

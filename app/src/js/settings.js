@@ -1,4 +1,5 @@
 import { invoke, listen, action, applyTheme, fmtClock, fmtHuman } from "./api.js";
+import { timerRingSvg } from "./timer-ring.js";
 import { SOUNDS, playSound } from "./sounds.js";
 import { ANIMATED, GRADIENTS, TEXTURES } from "./backgrounds.js";
 import { icon as baseIcon, hydrateIcons, PICKABLE, ICON_PATHS } from "./icons.js";
@@ -1257,11 +1258,13 @@ async function refreshToday() {
 const PHASES = { working: "Working", break: "On a break", paused: "Paused", smart: "Holding breaks", offhours: "Off the clock", away: "Away" };
 function renderState(s) {
   const left = Math.max(0, s.next_break_in);
-  const ring = $("#homeRing");
+  const home = $("#homeRing");
+  const ring = home.querySelector(".timer-ring-progress");
+  home.dataset.tone = s.phase === "paused" ? "pause" : s.phase === "break" ? "break" : "work";
   if (s.phase === "break" && s.break) {
     $("#homeCount").textContent = fmtClock(s.break.total_secs - s.break.elapsed_secs);
     $("#homeSub").textContent = t("of break left");
-    ring.style.strokeDashoffset = String(326.7 * (s.break.elapsed_secs / s.break.total_secs));
+    ring.style.strokeDashoffset = String(100 * (s.break.elapsed_secs / s.break.total_secs));
   } else if (s.phase === "smart" && left <= 0) {
     // the break is due but held: the label below says what holds it and until when
     $("#homeCount").textContent = t("Due");
@@ -1270,7 +1273,7 @@ function renderState(s) {
   } else {
     $("#homeCount").textContent = fmtClock(left);
     $("#homeSub").textContent = t(s.next_is_long ? "until long break" : "until next break");
-    ring.style.strokeDashoffset = String(326.7 * Math.min(1, s.work_secs / s.interval_secs));
+    ring.style.strokeDashoffset = String(100 * Math.min(1, s.work_secs / s.interval_secs));
   }
   renderFocus(s.focus);
   $("#homePhase").textContent = t(PHASES[s.phase] || "Working");
@@ -1555,6 +1558,7 @@ function renderAll() {
 
 /** One-time startup: load settings, then render; global listeners are attached only here. */
 async function init() {
+  $("#homeRing").insertAdjacentHTML("afterbegin", timerRingSvg(60, 52));
   [, platform, runtimeLoggingAvailable] = await Promise.all([
     loadSettings(), invoke("platform_name"), invoke("runtime_logging_available").catch(() => false),
   ]);

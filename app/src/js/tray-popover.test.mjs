@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const load = async (file) => (await readFile(new URL(file, import.meta.url), "utf8"))
   .replace(/^import [^\n]+\n/gm, "").replace(/^export /gm, "");
-const currentCode = await load("./tray-current.js");
+const currentCode = await load("./timer-ring.js") + await load("./tray-current.js");
 const popoverCode = (await load("./tray-popover.js")).replace(/void start\(\);\s*$/, "acceptState;");
 const afterRequests = () => new Promise(setImmediate);
 
@@ -231,4 +231,15 @@ test("shared quick actions use the displayed target and only close after a match
       assert.deepEqual(tray.close, dismiss ? [0] : []);
     });
   }
+});
+
+test("timer rings start at twelve o'clock and share gradients at both sizes", () => {
+  const svg = vm.runInNewContext(currentCode + "\ntimerRingSvg");
+  const today = svg(60, 52);
+  const tray = svg(100, 93);
+  assert.match(today, /pathLength="100" d="M 60 8 A 52 52/);
+  assert.match(tray, /pathLength="100" d="M 100 7 A 93 93/);
+  const defs = markup => markup.match(/<defs>[\s\S]*?<\/defs>/)[0];
+  assert.equal(defs(today), defs(tray));
+  assert.match(today, /id="timer-work-gradient" x1="0%" y1="100%" x2="100%" y2="0%"/);
 });

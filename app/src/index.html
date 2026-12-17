@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Expanse</title>
   <link rel="stylesheet" href="css/base.css" />
+  <link rel="stylesheet" href="css/timer-ring.css" />
   <link rel="stylesheet" href="css/settings.css" />
 </head>
 <body>
@@ -54,8 +55,7 @@
     <!-- ============================================================== TODAY -->
     <section class="page" id="page-today" data-title="Today">
       <div class="hero list">
-        <div class="ring">
-          <svg viewBox="0 0 120 120"><circle class="track" cx="60" cy="60" r="52"/><circle class="progress" id="homeRing" cx="60" cy="60" r="52"/></svg>
+        <div class="ring timer-ring" id="homeRing">
           <div class="ring-text"><div class="v" id="homeCount">—</div><div class="l" id="homeSub">until next break</div></div>
         </div>
         <div class="hero-side">
