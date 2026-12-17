@@ -565,8 +565,49 @@ fn is_known_game(exe: &str, games: &std::collections::HashSet<String>) -> bool {
     !exe.is_empty() && games.contains(&exe.to_lowercase())
 }
 
+#[cfg(target_os = "macos")]
+fn covers_display(
+    major: isize,
+    window: core_graphics::geometry::CGRect,
+    display: core_graphics::geometry::CGRect,
+    shields: &[core_graphics::geometry::CGRect],
+) -> bool {
+    let close = |a: f64, b: f64| (a - b).abs() <= 2.0;
+    if !close(window.origin.x, display.origin.x) || !close(window.size.width, display.size.width) {
+        return false;
+    }
+    let gap = window.origin.y - display.origin.y;
+    if close(gap, 0.0) && close(window.size.height, display.size.height) {
+        return true;
+    }
+    // On macOS 27 a native fullscreen Space can leave the camera strip
+    // uncovered. Maximized windows have identical bounds, but no reveal shield.
+    major == 27 && gap > 2.0 && close(gap + window.size.height, display.size.height)
+        && shields.iter().any(|bar| {
+            close(bar.origin.x, display.origin.x) && close(bar.origin.y, display.origin.y)
+                && close(bar.size.width, display.size.width) && close(bar.size.height, gap)
+        })
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn fullscreen_requires_evidence_beyond_maximized_bounds() {
+    use core_graphics::geometry::{CGPoint, CGRect, CGSize};
+    let rect = |x, y, w, h| CGRect::new(&CGPoint::new(x, y), &CGSize::new(w, h));
+    let display = rect(0., 0., 1512., 982.);
+    let window = rect(0., 33., 1512., 949.);
+    let shield = rect(0., 0., 1512., 33.);
+    assert!(covers_display(26, display, display, &[]));
+    assert!(covers_display(27, display, display, &[]));
+    assert!(!covers_display(26, window, display, &[shield]));
+    assert!(!covers_display(27, window, display, &[]));
+    assert!(!covers_display(27, window, display, &[rect(1512., 0., 1512., 33.)]));
+    assert!(!covers_display(27, rect(0., 33., 1512., 900.), display, &[shield]));
+    assert!(covers_display(27, window, display, &[shield]));
+}
+
 /// macOS: the frontmost normal (layer 0) window that isn't ours covers a whole display.
-/// Real fullscreen hides the menu bar, so the window spans the full display rect. Only
+/// Also account for the macOS 27 menu bar reveal area on the same display. Only
 /// window bounds / owner / layer are read, which needs no Screen Recording permission.
 #[cfg(target_os = "macos")]
 pub fn fullscreen_app_active(_scanner: &mut ProcessScanner) -> bool {
@@ -578,10 +619,10 @@ pub fn fullscreen_app_active(_scanner: &mut ProcessScanner) -> bool {
     use core_graphics::geometry::CGRect;
     use core_graphics::window::{
         copy_window_info, kCGNullWindowID, kCGWindowBounds, kCGWindowLayer,
-        kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly, kCGWindowOwnerPID,
+        kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly, kCGWindowOwnerName, kCGWindowOwnerPID,
     };
 
-    const TOLERANCE: f64 = 2.0;
+    const MENU_BAR_ITEM_LAYER: i64 = 25;
     const MIN_SIZE: f64 = 100.0;
 
     let displays: Vec<CGRect> = match CGDisplay::active_displays() {
@@ -599,15 +640,18 @@ pub fn fullscreen_app_active(_scanner: &mut ProcessScanner) -> bool {
     };
 
     // The keys are CoreGraphics-owned constants; wrap with the get rule (retain + release on drop).
-    let (key_layer, key_pid, key_bounds) = unsafe {
+    let (key_layer, key_pid, key_bounds, key_owner) = unsafe {
         (
             CFString::wrap_under_get_rule(kCGWindowLayer),
             CFString::wrap_under_get_rule(kCGWindowOwnerPID),
             CFString::wrap_under_get_rule(kCGWindowBounds),
+            CFString::wrap_under_get_rule(kCGWindowOwnerName),
         )
     };
     let own_pid = std::process::id() as i64;
 
+    let major = macos_major();
+    let mut shields = Vec::new();
     // The list is ordered front to back; the first eligible layer-0 window decides.
     for item in windows.iter() {
         let ptr = *item;
@@ -620,7 +664,11 @@ pub fn fullscreen_app_active(_scanner: &mut ProcessScanner) -> bool {
         let number = |key: &CFString| -> Option<i64> {
             dict.find(key)?.downcast::<CFNumber>()?.to_i64()
         };
-        if number(&key_layer) != Some(0) {
+        let layer = number(&key_layer);
+        let is_shield = major == 27 && layer == Some(MENU_BAR_ITEM_LAYER)
+            && dict.find(&key_owner).and_then(|v| v.downcast::<CFString>())
+                .is_some_and(|owner| owner == "MenuBarAgent");
+        if layer != Some(0) && !is_shield {
             continue;
         }
         if number(&key_pid) == Some(own_pid) {
@@ -633,16 +681,15 @@ pub fn fullscreen_app_active(_scanner: &mut ProcessScanner) -> bool {
         else {
             continue;
         };
+        if is_shield {
+            shields.push(rect);
+            continue;
+        }
         // Tiny helper windows (status items, invisible panels) don't count.
         if rect.size.width < MIN_SIZE || rect.size.height < MIN_SIZE {
             continue;
         }
-        return displays.iter().any(|d| {
-            (rect.origin.x - d.origin.x).abs() <= TOLERANCE
-                && (rect.origin.y - d.origin.y).abs() <= TOLERANCE
-                && (rect.size.width - d.size.width).abs() <= TOLERANCE
-                && (rect.size.height - d.size.height).abs() <= TOLERANCE
-        });
+        return displays.iter().any(|d| covers_display(major, rect, *d, &shields));
     }
     false
 }
