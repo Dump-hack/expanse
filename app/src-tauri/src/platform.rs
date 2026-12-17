@@ -122,9 +122,35 @@ pub(crate) fn observed_idle_secs() -> Option<u64> {
     extern "C" {
         fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
     }
-    // kCGEventSourceStateCombinedSessionState = 0, kCGAnyInputEventType = ~0
-    let s = unsafe { CGEventSourceSecondsSinceLastEventType(0, u32::MAX) };
+    static SOURCE: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    let source = SOURCE.get_or_init(|| {
+        let version = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
+        idle_event_source(version.majorVersion)
+    });
+    let s = unsafe { CGEventSourceSecondsSinceLastEventType(*source, u32::MAX) };
     (s.is_finite() && s >= 0.0 && s < u64::MAX as f64).then(|| s as u64)
+}
+
+#[cfg(target_os = "macos")]
+fn idle_event_source(major: isize) -> i32 {
+    use core_graphics::event_source::CGEventSourceStateID;
+    // On macOS 27, session events can reset the idle clock every second
+    // even when the keyboard and mouse are untouched.
+    if major == 27 {
+        CGEventSourceStateID::HIDSystemState as i32
+    } else {
+        CGEventSourceStateID::CombinedSessionState as i32
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn only_macos_27_uses_hardware_idle_time() {
+    use core_graphics::event_source::CGEventSourceStateID::*;
+    for major in [15, 26, 28] {
+        assert_eq!(idle_event_source(major), CombinedSessionState as i32);
+    }
+    assert_eq!(idle_event_source(27), HIDSystemState as i32);
 }
 
 /// Parse `gdbus call` output such as `(uint64 1234,)` or `(uint32 1234,)`
