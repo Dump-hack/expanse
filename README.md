@@ -8,7 +8,9 @@
 
 **Expanse is a free, open-source alternative to LookAway for macOS and Windows.** Set up 20-20-20 eye breaks, longer rests, and posture or blink reminders. Pick up the same break timer when you switch computers, and control it straight from the menu bar or system tray.
 
-[Download Expanse](https://github.com/Dump-hack/expanse/releases) · [LAN sharing group](#multi-device-lan-sharing-group) · [Tray card](#menu-bar-and-system-tray-card)
+[Download Expanse](https://github.com/Dump-hack/expanse/releases) · [LAN sharing group](#multi-device-lan-sharing-group) · [Tray card](#menu-bar-and-system-tray-card) · [v1.0.2 release notes (Chinese)](docs/CHANGELOG-v1.0.2.md)
+
+> **Upgrading a sharing group?** Versions 1.0.2 and 1.0.1 cannot sync with each other. Update every Mac and Windows PC in the group to v1.0.2 together.
 
 ## Multi-device LAN sharing group
 
@@ -31,7 +33,9 @@ The host can invite or remove individual devices. If a device drops offline, the
 
 ## Menu bar and system tray card
 
-**See when your next break is due and act without opening Settings.** Left-click the Expanse icon in the macOS menu bar or Windows system tray to open the card. If you use a sharing group, the card shows how many devices are online and when the timer reconnects or switches to local timing.
+**See when your next break is due and act without opening Settings.** Left-click the Expanse icon in the macOS menu bar or Windows system tray to open the card. Click again or press Esc to close it, double-click to open Settings, or right-click for the shortcut menu. On macOS 27.x, Expanse uses your system double-click speed.
+
+If you use a sharing group, the card shows how many devices are online and when the timer reconnects or switches to local timing.
 
 <p align="center">
   <img src="media/readme/tray-en.webp" width="1080" alt="Three Expanse tray views side by side: the next break countdown and quick actions, daily screen score and statistics, and a monthly score calendar.">
@@ -60,7 +64,7 @@ The host can invite or remove individual devices. If a device drops offline, the
 | Source | **Open source (MIT)** | Open source (MIT) | Closed source |
 | Windows | We recommend **Windows 10 version 1809 or later** (x64 or ARM64) for automatic media pausing during breaks. Both builds passed launch tests on Windows 11 ARM64. Windows 10 is untested. | Windows 10 and 11 | [Coming soon](https://lookaway.com/pricing/) |
 | Linux | No published build | AppImage, DEB, and RPM | — |
-| macOS | Build targets: Apple silicon 11.0+, Intel 10.15+. Verified on Apple silicon with macOS 15.7.3. | 10.15 Catalina and later | [13 Ventura and later](https://lookaway.com/) |
+| macOS | Build targets: Apple silicon 11.0+, Intel 10.15+. Selected features tested on Apple silicon with macOS 15.7.3 and 27.3. | 10.15 Catalina and later | [13 Ventura and later](https://lookaway.com/) |
 | Break timers and schedules | Short and recurring long breaks, fixed-time breaks, office hours, and advance notifications | Short and recurring long breaks, fixed-time breaks, office hours, and advance notifications | Short and recurring long breaks, fixed-time breaks, office hours, and advance notifications. [Settings](https://lookaway.com/docs/setting-up/) · [Planned breaks](https://lookaway.com/docs/planned-breaks/) |
 | Split-screen break | macOS, with Screen Recording permission to capture the desktop | Windows, macOS 10.15+, and Linux | [macOS 26 Tahoe and later](https://lookaway.com/blog/2026/11/18/lookaway-25-custom-reminders-and-a-break-that-splits-your-screen/) |
 | Custom sounds, images, gradients, and messages | Custom sounds, images, and messages, plus gradient presets and custom CSS | Yes | Yes |
@@ -73,11 +77,19 @@ The host can invite or remove individual devices. If a device drops offline, the
 | **Multi-device LAN collaboration** | **One shared timer and activity report for up to 21 Mac and Windows computers**, with local timing while disconnected and automatic rejoins | Each device keeps its own timers and statistics. | Mac-to-iPhone or iPad break sync over the internet. [LookAway Mirror](https://lookaway.com/docs/mobile-sync/) |
 | **Full menu bar card** | **Current, detailed statistics, and a monthly calendar** in one card, with **+1, +5, and +15-minute** controls for the next break countdown. | Basic tray popover with a countdown, daily overview, and quick actions. | [Quick Look](https://lookaway.com/blog/2026/04/07/lookaway-20-screen-score-liquid-glass-and-more/) shows the current session, screen score, and quick actions. |
 
+## Keep the timer running while watching videos on Mac
+
+Expanse can count screen time while a video is playing and visible in the **Bilibili app for macOS**, even when you’re not using the keyboard or mouse. Pause the video or minimize the player and Expanse resumes checking for keyboard and mouse activity.
+
+This experimental feature is off by default and currently supports only the Bilibili app for macOS. In **Settings → Screen Breaks → More**, turn on **Stay active while watching videos (experimental)** and grant Expanse Accessibility access when prompted.
+
+The setting syncs across your sharing group. When one Mac detects visible playback, the shared timer keeps running for everyone. Grant Accessibility access separately on each Mac you use to watch videos.
+
 ## Features
 
 - Choose a full-screen break, a gentle overlay, or a notification. Set how easy it is to skip a break, or lock your Mac when a break begins.
 - Run focus sessions alongside eye breaks. Expanse can merge an eye break with a nearby focus break so you step away once.
-- Add reminders to drink water or stretch, and keep them visible until you mark them done.
+- Add reminders to drink water or stretch, and keep them visible until you mark them done. On Mac, clicking **Done** or the smiley face in a blink reminder keeps Settings in the background.
 - Automate breaks with links such as `expanse://pause/30` and `expanse://resume`.
 - Use Expanse in English or Simplified Chinese. The Chinese name is **憩眺**.
 
