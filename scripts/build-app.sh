@@ -60,6 +60,12 @@ check_release_bundle() {
     expanse_die "Invalid main executable or architecture: $app"
 }
 
+# Keep the entire interactive prompt, including validation feedback, in English.
+expanse_menu_die() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+
 interactive_release() (
   local action=$1 target app output identity_dir keychain default_output
   local release_script="$EXPANSE_REPO_ROOT/scripts/release-macos.sh"
@@ -69,30 +75,30 @@ interactive_release() (
   source "$EXPANSE_REPO_ROOT/scripts/macos-signing-menu.sh"
 
   if [[ $action == package ]]; then
-    printf '%s' '已签名 .app 的绝对路径：'
+    printf '%s' 'Absolute path to the signed .app bundle: '
     IFS= read -r app || exit 1
-    [[ $app == /*.app ]] || expanse_die '请输入 .app 的绝对路径。'
+    [[ $app == /*.app ]] || expanse_menu_die 'Enter an absolute path ending in .app.'
   else
-    printf '%s' '目标架构 [本机]，可选 arm64、x86_64、both：'
+    printf '%s' 'Target architecture (arm64, x86_64, or both) [current Mac]: '
     IFS= read -r target || exit 1
     case ${target:-$(uname -m)} in
       arm64) build_args=(--target aarch64-apple-darwin) ;;
       x86_64) build_args=(--target x86_64-apple-darwin) ;;
       both) build_args=() ;;
-      *) expanse_die '请输入 arm64、x86_64 或 both。' ;;
+      *) expanse_menu_die 'Enter arm64, x86_64, or both.' ;;
     esac
   fi
 
   default_output="$EXPANSE_REPO_ROOT/dist/expanse-$action-$(date +%Y%m%d-%H%M%S)"
-  printf '新输出目录的绝对路径 [%s]：' "$default_output"
+  printf 'Absolute path to a new output directory [%s]: ' "$default_output"
   IFS= read -r output || exit 1
   if [[ -z $output ]]; then
     mkdir -p -- "$EXPANSE_REPO_ROOT/dist"
     output=$default_output
   fi
   [[ $output == /* && ${output##*/} != '' && ${output##*/} != . && ${output##*/} != .. &&
-     $output != *[[:cntrl:]]* ]] || expanse_die '请输入有效的新输出目录绝对路径。'
-  [[ ! -e $output && ! -L $output && -d ${output%/*}/ ]] || expanse_die '输出目录必须是不存在的新目录，且父目录已存在。'
+     $output != *[[:cntrl:]]* ]] || expanse_menu_die 'Enter a valid absolute path for the new output directory.'
+  [[ ! -e $output && ! -L $output && -d ${output%/*}/ ]] || expanse_menu_die 'The output directory must not already exist. Its parent directory must exist.'
   load_macos_signing_choice "${EXPANSE_SIGNING_CONFIG:-$HOME/.config/expanse/macos-signing.json}" \
     "$action" "$EXPANSE_REPO_ROOT"
 
@@ -118,21 +124,21 @@ interactive_release() (
 
 case $# in
   0)
-    printf '%s\n' '请选择 Expanse 构建类型' \
-      '  1) dev 开发版 App' \
-      '  2) 构建并签名正式版 App' \
-      '  3) dev 开发版 App + DMG' \
-      '  4) 使用已有签名 App 打包 DMG' \
-      '  5) 构建、签名正式版 App 并打包 DMG' \
-      '  6) Windows x64 正式版 .exe 安装包' \
-      '  7) Windows ARM64 正式版 .exe 安装包' \
-      '  8) Windows x64 + ARM64 正式版 .exe 安装包' \
-      '  9) Windows x64 开发版 .exe 安装包' \
-      '  10) Windows ARM64 开发版 .exe 安装包' \
-      '  11) Windows x64 + ARM64 开发版 .exe 安装包' \
-      '  q) 退出'
+    printf '%s\n' 'Choose an Expanse build option' \
+      '   1) Build the macOS development app' \
+      '   2) Build and sign the macOS release app' \
+      '   3) Build the macOS development app and create a DMG' \
+      '   4) Create a DMG from an existing signed macOS app' \
+      '   5) Build and sign the macOS release app and create a DMG' \
+      '   6) Windows release installer (.exe) - x64' \
+      '   7) Windows release installer (.exe) - ARM64' \
+      '   8) Windows release installers (.exe) - x64 and ARM64' \
+      '   9) Windows development installer (.exe) - x64' \
+      '  10) Windows development installer (.exe) - ARM64' \
+      '  11) Windows development installers (.exe) - x64 and ARM64' \
+      '   q) Quit'
     while true; do
-      printf '请输入 1–11 或 q：'
+      printf 'Enter 1-11 or q: '
       IFS= read -r choice || exit 1
       case $choice in
         1) mode=dev; break ;;
@@ -153,7 +159,7 @@ case $# in
           exec /bin/bash "$EXPANSE_REPO_ROOT/scripts/build-windows-cross.sh" "$windows_arch" "$windows_mode"
           ;;
         q|Q) exit 0 ;;
-        *) printf '%s\n' '无效选项，请重试。' ;;
+        *) printf '%s\n' 'Invalid option. Please try again.' ;;
       esac
     done
     ;;

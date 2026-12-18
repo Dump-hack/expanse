@@ -19,13 +19,13 @@ save_macos_signing_choice() (
       /usr/bin/awk '$1 ~ /^[0-9]+\)$/ && length($2) == 40 { print toupper($2) "\t" substr($0, index($0, "\"") + 1, length($0) - index($0, "\"")) }')
   done < <({ /usr/bin/security list-keychains -d user; printf '"%s"\n' "$RELEASE_SYSTEM_KEYCHAIN"; } |
     /usr/bin/sed -n 's/^[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' | /usr/bin/sort -u)
-  [[ ${#names[@]} -gt 0 ]] || release_die '钥匙串中没有可用于代码签名的有效身份。'
+  [[ ${#names[@]} -gt 0 ]] || expanse_menu_die 'No valid code signing identities found in the keychains.'
   while true; do
-    printf '%s' '选择签名身份编号，或输入 q 取消：'
+    printf '%s' 'Enter a signing identity number or q to cancel: '
     IFS= read -r choice || exit 1
     [[ $choice != q && $choice != Q ]] || exit 1
     if [[ $choice =~ ^[1-9][0-9]{0,4}$ ]] && (( choice <= ${#names[@]} )); then break; fi
-    printf '%s\n' '请输入列表中的编号。'
+    printf '%s\n' 'Enter a number from the list.'
   done
   index=$((choice - 1))
   fingerprint=${fingerprints[index]}
@@ -59,21 +59,21 @@ save_macos_signing_choice() (
 
 load_macos_signing_choice() {
   local config=$1 action=$2 repo=$3
-  [[ $config == /* && $config != *[[:cntrl:]]* ]] || release_die '签名配置必须使用绝对路径。'
+  [[ $config == /* && $config != *[[:cntrl:]]* ]] || expanse_menu_die 'Use an absolute path for the signing configuration file.'
   if [[ ! -e $config && ! -L $config ]]; then
     if [[ $action == package ]]; then
-      printf '%s' '已有 App 的公开签名基准目录（绝对路径）：'
+      printf '%s' 'Absolute path to the public signing identity directory: '
       IFS= read -r identity_dir || exit 1
       return
     fi
-    printf '%s\n' '首次签名，请选择钥匙串中有效的代码签名身份。'
+    printf '%s\n' 'First-time setup. Choose a valid code signing identity from your keychain.'
     save_macos_signing_choice "$config" "$repo"
   fi
-  [[ -f $config && ! -L $config ]] || release_die "无效的签名配置：$config"
+  [[ -f $config && ! -L $config ]] || expanse_menu_die "Invalid signing configuration file: $config"
   identity_dir=$(release_json_value "$config" identityDirectory string)
   keychain=$(release_json_value "$config" keychain string)
   release_identity_load "$identity_dir"
   [[ $(release_json_value "$config" certificateSHA1 string) == "$RELEASE_CERT_SHA1" ]] ||
-    release_die '签名配置中的指纹与公开证书不一致。'
-  printf '签名身份：%s [%s]\n' "$(release_json_value "$config" certificateName string)" "$RELEASE_CERT_SHA1"
+    expanse_menu_die 'The fingerprint in the signing configuration does not match the public certificate.'
+  printf 'Signing identity: %s [%s]\n' "$(release_json_value "$config" certificateName string)" "$RELEASE_CERT_SHA1"
 }

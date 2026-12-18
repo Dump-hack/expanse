@@ -110,7 +110,7 @@ The setup script finds or installs the project's pinned Node.js and Rust version
 
 ### Choose a build or installer
 
-Run `./scripts/build-app.sh` without arguments from the repository root. The menu is in Chinese. Enter a number and press Return, or enter `q` to quit.
+Run `./scripts/build-app.sh` without arguments from the repository root. The menu and signing prompts are always in English. Enter a number and press Return, or enter `q` to quit.
 
 | Output | Menu choice |
 | --- | --- |
