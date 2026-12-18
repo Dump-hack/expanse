@@ -94,8 +94,7 @@ release_verify_app_signature() {
     [[ $details =~ flags=0x([[:xdigit:]]+) ]] && (( (16#${BASH_REMATCH[1]} & 0x10000) != 0 )) \
       || release_die "Hardened Runtime is missing ($architecture)."
   done
-  printf 'Verified release identity %s (%s), leaf SHA-256 %s\n' \
-    "$RELEASE_BUNDLE_ID" "$RELEASE_APP_ARCHS" "$RELEASE_CERT_SHA256"
+  expanse_build_log signed "$RELEASE_BUNDLE_ID ($RELEASE_APP_ARCHS) · SHA-256 $RELEASE_CERT_SHA256"
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

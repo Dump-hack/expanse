@@ -127,6 +127,18 @@ To build a Windows development installer directly, run `./scripts/build-windows-
 
 Each Windows build also copies the installers to a new directory under `dist/` at the repository root. The directory name includes the version, `dev` or `release`, and a timestamp. Options **8** and **11** put both architectures in the same directory with `SHA256SUMS.txt`. The terminal prints each archived path.
 
+### Build message language
+
+On macOS, build scripts use your first preferred system language for progress and results. If that setting is unavailable, they check `LC_ALL`, `LC_MESSAGES`, then `LANG`. Unsupported languages fall back to English. Menus and interactive prompts stay in English. Technical diagnostics and output from tools such as Cargo and npm keep their original wording.
+
+To use English for a single macOS development build, run
+
+```sh
+EXPANSE_BUILD_LANG=en ./scripts/build-app.sh dev
+```
+
+Replace `en` with `zh` (Simplified Chinese), `ja` (Japanese), `de` (German), `fr` (French), `es` (Spanish), or `pt` (Portuguese). Omit `dev` to open the menu with the same language setting for the build you choose.
+
 ### Change the app version (optional)
 
 Skip this step to build the version in the repository. To set a new version, run the following from the repository root **before building**, replacing `1.0.3` with your target version.

@@ -132,4 +132,5 @@ for asset in "${assets[@]}" SHA256SUMS.txt; do
   /bin/ln -- "$work/$asset" "$output/$asset"
 done
 completed=1
+expanse_build_log dmg "$output" >&2
 printf '%s\n' "$output"

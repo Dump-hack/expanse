@@ -55,9 +55,9 @@ output="${output_parent%/}/$output_name"
 cd -- "$repo_root"
 source_status=$(git status --porcelain --untracked-files=all -- app scripts)
 source_revision=$(git rev-parse --short HEAD)
-printf 'Source revision: %s\n' "$source_revision" >&2
+expanse_build_log revision "$source_revision" >&2
 if [[ -n $source_status ]]; then
-  printf '%s\n' 'Building with local changes under app/ or scripts/.' >&2
+  expanse_build_log changes 'app/ · scripts/' >&2
 fi
 config="$repo_root/app/src-tauri/tauri.conf.json"
 configured_version=$(/usr/bin/plutil -extract version raw -o - -- "$repo_root/app/package.json")
@@ -115,7 +115,7 @@ for target in "${targets[@]}"; do
     IFS= read -r app < "$result_file" || release_die 'The build emitted no staged App path.'
   else
     build_status=$?
-    printf 'Build for %s failed (exit %s).\n' "$target" "$build_status" >&2
+    expanse_build_log failed "$target ($build_status)" >&2
     exit "$build_status"
   fi
   /usr/bin/cmp -s "$result_file" <(printf '%s\n' "$app") ||
@@ -139,7 +139,7 @@ if [[ $lock_on_exit == 1 ]]; then
   /usr/bin/security lock-keychain "$keychain"
   lock_on_exit=0
 fi
-printf 'Verified build version %s for %s.\n' "$version" "$configured_id" >&2
+expanse_build_log verified "$configured_id $version" >&2
 if [[ $app_only == 1 ]]; then
   mkdir -- "$output"
   published_apps=1

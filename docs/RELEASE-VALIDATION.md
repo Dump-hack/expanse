@@ -248,3 +248,13 @@ ARM64、x64 安装包的 PE 资源均包含 `icons/icon.ico` 的六个图标尺�
 - 开发版 SHA-256 为 `f148fcdf18256e2efbe25a1f94917c66bc7b5a4e45ba802d97b394acd686adab`。
 - 正式版 SHA-256 为 `6cc798ea7ff44b9b0d4951882413dc584ccac987c39e21f47e5ee8c8ae588232`。
 - 在 Parallels Windows 11 ARM64（构建 26300.10253）中复核两份安装包的 SHA-256。正式版（PID 2988）和开发版（PID 4760）均打开可响应的 `Installer Language` 窗口，随后正常关闭。安装包未签名，未执行覆盖安装。
+
+## 2026-12-18 · 构建菜单和输出语言
+
+Apple Silicon，macOS 27.3，系统首选语言为简体中文，终端为 `C.UTF-8`。按 [README 构建说明](../README.zh-CN.md#选择构建和打包方式) 验证脚本入口。
+
+- 仓库根目录和 `scripts/` 下的 `build-app.sh` 都显示英文菜单。检查了无效选项、退出、架构和路径输入错误。菜单编号及默认值保持不变。
+- 运行依赖安装脚本，选项 1 构建 macOS 开发版，选项 10 交叉构建 Windows ARM64 开发版。环境、构建和归档提示自动显示中文。设置 `EXPANSE_BUILD_LANG=en` 后重新构建 macOS 开发版，进度与结果显示英文。
+- 选项 4 使用已有签名的 ARM64 应用制作 DMG，输入提示为英文，验签和打包结果为中文。DMG 和 Windows 开发版安装包的 SHA-256 清单校验均通过。
+- `bash scripts/tests/build-messages.sh` 覆盖七种语言、英文回退和菜单语言。 `bash scripts/tests/windows-archive.sh` 使用模拟打包验证选项 6–11。所有 Shell 脚本通过 Bash 语法检查。未重新构建或签名正式版，未在其他系统语言的实机上验证。
+- 提交前单独导出英文菜单的暂存版本，发现无效输入时依赖后续提交中的函数。将该函数移入菜单入口后，两个入口的退出、无效选项、架构和路径提示均复测通过，Windows 归档模拟测试通过。

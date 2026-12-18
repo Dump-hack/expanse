@@ -7,7 +7,7 @@ trap 'rm -rf -- "$temp"' EXIT
 repo="$temp/project with spaces"
 mkdir -p "$repo/scripts" "$repo/app" "$temp/bin"
 cp "$root/build-app.sh" "$repo/"
-cp "$root"/scripts/{build-app.sh,build-windows-cross.sh,install-dev-deps.sh,sync-app-version.py} "$repo/scripts/"
+cp "$root"/scripts/{build-app.sh,build-messages.sh,build-windows-cross.sh,install-dev-deps.sh,sync-app-version.py} "$repo/scripts/"
 cp "$root/app"/package*.json "$repo/app/"
 ln -s "$root/app/src-tauri" "$repo/app/src-tauri"
 export CARGO_TARGET_DIR="$temp/custom target"

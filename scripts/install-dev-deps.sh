@@ -1,13 +1,15 @@
 #!/bin/bash
 set -euo pipefail
 
+source "$(dirname "${BASH_SOURCE[0]}")/build-messages.sh"
+
 EXPANSE_NODE_VERSION=24.22.3
 EXPANSE_RUST_VERSION=1.97.1
 EXPANSE_REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 EXPANSE_TOOL_ROOT="$EXPANSE_REPO_ROOT/app/src-tauri/target/macos-local/toolchains"
 
 expanse_die() {
-  printf '%s\n' "$*" >&2
+  expanse_build_log error "$*" >&2
   exit 1
 }
 
@@ -135,7 +137,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   for target in "${targets[@]}"; do
     cargo fetch --locked --target "$target" --manifest-path src-tauri/Cargo.toml
   done
-  printf 'Ready for %s with macOS SDK %s\n' "${targets[*]}" "$(xcrun --sdk macosx --show-sdk-version)"
+  expanse_build_log ready "${targets[*]} (macOS SDK $(xcrun --sdk macosx --show-sdk-version))"
   node --version
   npm --version
   rustc --version

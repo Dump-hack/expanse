@@ -2,6 +2,7 @@
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+source "$repo_root/scripts/build-messages.sh"
 usage="Usage: $0 [arm64|x64|both] [dev|build|release|test]"
 case ${1:-arm64} in
   arm64|x64) architectures=("${1:-arm64}") ;;
@@ -21,7 +22,7 @@ if ! command -v cargo-xwin >/dev/null; then
   cargo_root=${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}
   export PATH="$PATH:$cargo_root/bin:$repo_root/app/src-tauri/target/windows-cross/tools/bin"
   if ! command -v cargo-xwin >/dev/null; then
-    printf '%s\n' 'Missing cargo-xwin. Install it with: cargo install --locked cargo-xwin' >&2
+    expanse_build_log missing 'cargo-xwin → cargo install --locked cargo-xwin' >&2
     exit 1
   fi
 fi
@@ -70,7 +71,11 @@ build_target() (
     dev) npm run tauri -- build --debug --runner cargo-xwin --target "$target" --bundles nsis -- --locked ;;
     release) npm run tauri -- build --runner cargo-xwin --target "$target" --bundles nsis -- --locked ;;
     test) cargo xwin test --locked --no-run --target "$target" --manifest-path src-tauri/Cargo.toml ;;
-  esac
+  esac || {
+    status=$?
+    expanse_build_log failed "$target ($status)" >&2
+    exit "$status"
+  }
 )
 
 # Tauri leaves earlier installers in the output directory, even for the same version.
@@ -104,11 +109,12 @@ for architecture in "${architectures[@]}"; do
 
   filename="${product}_${version}_${architecture}-setup.exe"
   installer="$target_dir/$target/$profile/bundle/nsis/$filename"
+  expanse_build_log build "Windows $mode ($architecture)"
   before=$(installer_stamp "$installer")
   build_target
   after=$(installer_stamp "$installer")
   if [[ -z $after || $after == "$before" ]]; then
-    printf 'Expected a newly built Windows installer: %s\n' "$installer" >&2
+    expanse_build_log no_installer "$installer" >&2
     exit 1
   fi
 
@@ -118,5 +124,5 @@ for architecture in "${architectures[@]}"; do
   fi
   cp "$installer" "$archive/$filename"
   (cd "$archive" && shasum -a 256 "$filename" >> SHA256SUMS.txt)
-  printf 'Windows %s (%s): %s\n' "$mode" "$architecture" "$archive/$filename"
+  expanse_build_log installer "Windows $mode ($architecture) → $archive/$filename"
 done

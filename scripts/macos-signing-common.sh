@@ -1,10 +1,12 @@
 #!/bin/bash
 # Shared by the local macOS release scripts. Callers use Bash with pipefail.
 
+source "$(dirname "${BASH_SOURCE[0]}")/build-messages.sh"
+
 RELEASE_SYSTEM_KEYCHAIN=/Library/Keychains/System.keychain
 
 release_die() {
-  printf 'Error: %s\n' "$*" >&2
+  expanse_build_log error "$*" >&2
   exit 1
 }
 
@@ -121,7 +123,7 @@ release_identity_load() {
   [[ $RELEASE_CERT_SHA256 == "$pinned_sha256" && $RELEASE_CERT_SHA1 == "$pinned_sha1" &&
      $RELEASE_CERT_NOT_AFTER == "$pinned_expiration" ]] || release_die 'The public certificate differs from the approved identity baseline.'
   if ! "$RELEASE_OPENSSL" x509 -in "$identity_dir/macos-release-cert.pem" -noout -checkend 15552000 >/dev/null; then
-    printf 'Warning: the signing certificate expires within 180 days.\n' >&2
+    expanse_build_log certificate "$RELEASE_CERT_SHA1" >&2
   fi
 }
 

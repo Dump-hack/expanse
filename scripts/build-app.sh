@@ -273,13 +273,17 @@ if [[ -n $stage && ( -e $bundle || -L $bundle ) ]]; then
   # A successful invocation must produce a new bundle, not reuse a stale bundle.
   rm -rf -- "$bundle"
 fi
-printf 'Building %s for %s into %s\n' "$mode" "$EXPANSE_TARGET" "$CARGO_TARGET_DIR"
+expanse_build_log build "macOS $mode ($EXPANSE_TARGET) → $CARGO_TARGET_DIR"
 
 # Use only the repository's ad-hoc identity for dev, even in a signing-enabled shell.
 unset APPLE_SIGNING_IDENTITY APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
 unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH
 unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
-npm run tauri -- build --target "$EXPANSE_TARGET" --bundles app --ci "${build_options[@]}" -- --locked 3>&-
+npm run tauri -- build --target "$EXPANSE_TARGET" --bundles app --ci "${build_options[@]}" -- --locked 3>&- || {
+  status=$?
+  expanse_build_log failed "$EXPANSE_TARGET ($status)" >&2
+  exit "$status"
+}
 
 if [[ -n $stage ]]; then
   check_build_dirs "${build_dirs[@]}"
@@ -296,13 +300,13 @@ fi
 if [[ $app_mode == release && -d "$bundle/Contents/_CodeSignature" ]]; then
   expanse_die 'Release bundle was unexpectedly signed.'
 fi
-printf '%s App: %s\n' "$app_mode" "$bundle"
+expanse_build_log app "$app_mode → $bundle"
 
 if [[ $mode == *-dmg ]]; then
   (
     source "$EXPANSE_REPO_ROOT/scripts/macos-dmg.sh"
     if [[ $mode == release-dmg ]]; then
-      printf '%s\n' 'This release-dmg build does not have a distribution signature.' >&2
+      expanse_build_log unsigned 'release-dmg' >&2
     fi
     dmg_dir="$bundle_dir/dmg"
     mkdir -p "$dmg_dir"
@@ -312,6 +316,6 @@ if [[ $mode == *-dmg ]]; then
     dmg="$dmg_dir/${product_name}_${version}_$(uname -m)_${app_mode}.dmg"
     create_macos_dmg "$bundle" "$product_name $app_mode" "$staging/image.dmg"
     mv -f "$staging/image.dmg" "$dmg"
-    printf '%s DMG: %s\n' "$app_mode" "$dmg"
+    expanse_build_log dmg "$app_mode → $dmg"
   )
 fi
