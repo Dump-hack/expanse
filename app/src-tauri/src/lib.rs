@@ -340,16 +340,30 @@ fn show_quietly(window: &WebviewWindow) {
             return;
         }
     }
-    // show() calls makeKeyAndOrderFront, which can pull keyboard focus away from the app
-    // you're typing in; orderFrontRegardless only puts the window on screen, on top.
+    // Avoid show(), which calls makeKeyAndOrderFront.
     #[cfg(target_os = "macos")]
     {
         let w = window.clone();
         let shown = window.run_on_main_thread(move || {
             if let Ok(ns_window) = w.ns_window() {
+                // macOS 27 can activate the app when its first reminder is ordered
+                // on screen, even when the panel itself never becomes key.
+                let previous = if w.label() == "reminders" && platform::macos_major() == 27 {
+                    platform::frontmost_app_pid().filter(|pid| *pid as u32 != std::process::id())
+                } else {
+                    None
+                };
                 let ns_window = ns_window as *mut objc2::runtime::AnyObject;
                 unsafe {
                     let _: () = objc2::msg_send![ns_window, orderFrontRegardless];
+                }
+                if let Some(pid) = previous {
+                    // Check after AppKit processes the order. Never override a switch to another app.
+                    dispatch2::DispatchQueue::main().exec_async(move || {
+                        if platform::frontmost_app_pid() == Some(std::process::id() as i32) {
+                            platform::activate_app(pid);
+                        }
+                    });
                 }
             }
         });
