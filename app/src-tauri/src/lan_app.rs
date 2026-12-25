@@ -341,6 +341,41 @@ impl HostClient {
     }
 }
 
+// The host expires occurrences even when a peer is still playing previews.
+// Track only the current playback queue, without changing the wire format.
+#[derive(Default)]
+struct ReminderPreviews {
+    until: i64,
+    bubble_secs: HashMap<u64, i64>,
+}
+
+impl ReminderPreviews {
+    fn enqueue(&mut self, now: i64, id: u64, r: &crate::settings::Reminder) {
+        if self.until <= now {
+            self.bubble_secs.clear();
+            self.until = now;
+        }
+        // Round up the 3.8 s / 3.9 s widgets and 2.9 s cards in reminders.html.
+        self.until += match r.id.as_str() {
+            "posture" | "blink" => 4,
+            _ => 3,
+        };
+        if !r.sticky {
+            self.bubble_secs.insert(id, if r.size == "large" { 14 } else { 9 });
+        }
+    }
+
+    fn allow_playback(&self, now: i64, occurrences: &mut [Occurrence]) {
+        for o in occurrences.iter_mut().filter(|o| o.expires_at > now) {
+            if let Some(hold) = self.bubble_secs.get(&o.id) {
+                // The bubble timer starts after the last preview. Allow two more
+                // seconds for delivery, window creation and whole-second timestamps.
+                o.expires_at = o.expires_at.max(self.until + hold + 2);
+            }
+        }
+    }
+}
+
 struct Runtime {
     role: String,
     group_id: String,
@@ -378,6 +413,7 @@ struct Runtime {
     dismissed_break: Option<u64>,
     prebreak: bool,
     seen_occurrences: HashSet<u64>,
+    reminder_previews: ReminderPreviews,
     sent_event: u64,
     received_event: u64,
     pending: HashMap<String, PendingReply>,
@@ -426,6 +462,7 @@ impl Runtime {
             dismissed_break: None,
             prebreak: false,
             seen_occurrences: HashSet::new(),
+            reminder_previews: ReminderPreviews::default(),
             sent_event: 0,
             received_event: 0,
             pending: HashMap::new(),
@@ -3020,6 +3057,12 @@ impl LanApp {
                             expires_at: now + if r.sticky { 120 } else { 15 },
                         });
                         group.event("reminder_shown", id);
+                        if core.settings.wellness.combine {
+                            runtime.reminder_previews.enqueue(now, id, r);
+                        }
+                    }
+                    if core.settings.wellness.combine {
+                        runtime.reminder_previews.allow_playback(now, &mut group.occurrences);
                     }
                     changed = true;
                 }
@@ -3943,6 +3986,45 @@ fn validate_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combined_reminder_expiry_allows_the_whole_queue_and_bubble() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = LanApp::new(dir.path().into(), &dir.path().join("settings.json"));
+        for split in [false, true] {
+            let mut runtime = Runtime::new();
+            let mut settings = Settings::default();
+            settings.wellness.combine = true;
+            settings.wellness.blink.sticky = true;
+            settings.wellness.custom = (0..5).map(|i| crate::settings::Reminder {
+                id: format!("custom-{i}"), ..Default::default()
+            }).collect();
+            settings.wellness.custom[4].size = "large".into();
+            let mut group = new_authority("test".into(), &settings);
+            let mut core = Core::new(settings, Stats::default());
+            let mut items: Vec<_> = core.settings.all_reminders().into_iter().cloned().collect();
+            let mut deliver = |batch| {
+                let mut effects = vec![Effect::ShowReminders(batch)];
+                app.advance(&mut runtime, &mut group, &mut core, &mut effects, None).unwrap();
+                group.saved_at
+            };
+            // A second delivery can arrive before the first previews finish.
+            let started = if split {
+                let rest = items.split_off(2);
+                let start = deliver(items);
+                deliver(rest);
+                start
+            } else {
+                deliver(items)
+            };
+            let lifetime = |i: usize| group.occurrences[i].expires_at - started;
+            // 3.8 + 3.9 + 5 × 2.9 seconds of previews, then 9 or 14 seconds on screen.
+            assert!(lifetime(0) >= 32);
+            assert_eq!(lifetime(1), 120);
+            assert!(lifetime(6) >= 37);
+            assert_eq!(group.events.len(), 7);
+        }
+    }
 
     #[test]
     fn peer_playback_counts_once_and_expires_from_the_host_request_time() {
