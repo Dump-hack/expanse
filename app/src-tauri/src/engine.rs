@@ -1416,10 +1416,8 @@ impl Core {
         }
     }
 
-    /// A due break that is not shown (fullscreen "notify" / "skip"). It counts as a
-    /// skipped break: the countdown restarts, the short/long cycle and a focus session
-    /// move on, and no break window, sound or hook runs. `notify` also sends a quiet
-    /// native notification.
+    /// Skip a scheduled break before it starts, manually or via fullscreen policy.
+    /// Advance the selected cycle once. Only fullscreen "notify" sends a notice.
     fn pass_break(&mut self, notify: bool, fx: &mut Vec<Effect>) {
         let (_, focus_next) = self.next_break();
         let long = self.next_break_is_long(focus_next);
@@ -1647,18 +1645,7 @@ impl Core {
         if self.settings.skip_difficulty == "hardcore" {
             return fx;
         }
-        let focus_next = self.next_break().1;
-        self.advance_tray_cycle();
-        self.reset_work_countdown();
-        self.reset_hold();
-        if focus_next {
-            self.advance_focus();
-        } else {
-            self.e.short_count += 1;
-        }
-        self.day_at(now_epoch()).breaks_skipped += 1;
-        self.hide_prebreak(&mut fx);
-        fx.push(Effect::SaveStats);
+        self.pass_break(false, &mut fx);
         fx
     }
 

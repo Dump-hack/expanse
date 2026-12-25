@@ -669,6 +669,30 @@ fn long_break_after_long_every_short_breaks() {
 }
 
 #[test]
+fn skipping_an_upcoming_long_break_restarts_the_short_break_cycle() {
+    let mut s = test_settings();
+    s.long_enabled = true;
+    s.long_every = 2;
+    let mut c = core(s);
+    c.skip_next();
+    c.skip_next();
+    assert!(c.snapshot().next_is_long);
+    tick_n(&mut c, 55, 0);
+    let fx = c.skip_next();
+    assert_eq!(hides(&fx), 1);
+    assert_eq!(starts(&fx), 0);
+    assert_eq!(notices(&fx), 0);
+    assert_eq!(c.stats.today().breaks_skipped, 3);
+    assert!(!c.snapshot().next_is_long);
+    assert_eq!(c.snapshot().next_break_in, 60);
+    for kind in ["short", "short", "long"] {
+        assert_eq!(work_until_break(&mut c), kind);
+        let duration = c.e.brk.as_ref().unwrap().total_secs;
+        assert_eq!(ends(&tick_n(&mut c, duration as u32, 0)), 1);
+    }
+}
+
+#[test]
 fn no_long_breaks_when_disabled() {
     let mut s = test_settings();
     s.long_every = 1;
