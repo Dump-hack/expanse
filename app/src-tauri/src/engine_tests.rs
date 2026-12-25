@@ -1339,6 +1339,95 @@ fn pause_and_cancelled_manual_break_keep_work_focus_and_reminders_aligned() {
 }
 
 #[test]
+fn break_due_on_a_reminder_tick_takes_priority() {
+    for focus in [false, true] {
+        for reset in [false, true] {
+            let mut s = wellness_settings();
+            s.work_mins = if focus { 50 } else { 15 };
+            s.wellness.reset_after_break = reset;
+            let mut c = core(s);
+            if focus {
+                c.start_focus_for(Some(15));
+            }
+            tick_n(&mut c, 899, 0);
+            let due = c.tick(0, None);
+            assert_eq!(starts(&due), 1);
+            assert!(shown_ids(&due).is_empty());
+            assert_eq!(c.stats.today().reminders_shown, 0);
+            let duration = c.e.brk.as_ref().unwrap().total_secs as u32;
+            assert!(shown_ids(&tick_n(&mut c, duration - 1, 0)).is_empty());
+            let end = c.tick(0, None);
+            assert_eq!(ends(&end), 1);
+            if reset {
+                assert!(shown_ids(&end).is_empty());
+            } else {
+                // 15 minutes of work + 5 minutes of rest completes the posture interval too.
+                assert_eq!(shown_ids(&end), ["blink", "posture"]);
+            }
+            assert!(shown_ids(&c.tick(0, None)).is_empty());
+        }
+    }
+}
+
+#[test]
+fn shared_reminders_count_the_last_work_second_but_not_rest_time() {
+    let mut s = wellness_settings();
+    s.work_mins = 15;
+    s.wellness.reset_after_break = false;
+    let mut c = core(s);
+    for second in 1..=900 {
+        let fx = c.tick_group(Some(0), None, second, 1);
+        assert!(shown_ids(&fx).is_empty());
+        assert_eq!(starts(&fx), usize::from(second == 900));
+    }
+    let end = c.tick_group(Some(0), None, 1200, 300);
+    assert_eq!(ends(&end), 1);
+    assert!(shown_ids(&end).is_empty());
+    assert_eq!(shown_ids(&c.tick_group(Some(0), None, 1201, 1)), ["blink"]);
+    for second in 1202..1500 {
+        assert!(shown_ids(&c.tick_group(Some(0), None, second, 1)).is_empty());
+    }
+    assert_eq!(shown_ids(&c.tick_group(Some(0), None, 1500, 1)), ["posture"]);
+}
+
+#[test]
+fn reminders_due_while_waiting_for_typing_follow_the_break_decision() {
+    for snooze in [false, true] {
+        let mut s = wellness_settings();
+        s.work_mins = 15;
+        s.wait_while_typing = true;
+        let mut c = core(s);
+        tick_n(&mut c, 899, 0);
+        assert!(shown_ids(&tick_n(&mut c, 2, 0)).is_empty());
+        assert!(c.snapshot().holding);
+        if snooze {
+            c.snooze(1);
+            assert_eq!(shown_ids(&c.tick(0, None)), ["blink"]);
+            assert!(shown_ids(&c.tick(0, None)).is_empty());
+        } else {
+            assert_eq!(starts(&c.tick(2, None)), 1);
+            assert!(shown_ids(&tick_n(&mut c, 301, 2)).is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_break_counts_its_last_second_for_continuous_reminders() {
+    let mut s = test_settings();
+    s.wellness.blink.enabled = true;
+    s.wellness.blink.interval_mins = 1;
+    s.wellness.reset_after_break = false;
+    let mut c = core(s);
+    tick_n(&mut c, 40, 0);
+    c.take_break_now(None);
+    assert!(shown_ids(&tick_n(&mut c, 19, 0)).is_empty());
+    let end = c.tick(0, None);
+    assert_eq!(ends(&end), 1);
+    assert_eq!(shown_ids(&end), ["blink"]);
+    assert!(shown_ids(&c.tick(0, None)).is_empty());
+}
+
+#[test]
 fn combined_reminders_deliver_every_due_item_in_order_even_without_sticky_rows() {
     for shared in [false, true] {
         let mut s = wellness_settings();

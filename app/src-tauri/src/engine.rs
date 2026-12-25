@@ -1131,7 +1131,11 @@ impl Core {
                 fx.push(Effect::Haptic(Haptic::Tick));
             }
             if !group && !self.settings.wellness.reset_after_break {
-                self.tick_reminders(false, &mut fx);
+                // Continuous local reminders count the last second of rest too.
+                self.advance_reminders();
+                if remaining == 0 {
+                    self.show_pending_reminders(&mut fx);
+                }
             }
             return fx;
         }
@@ -1213,8 +1217,10 @@ impl Core {
         if let Some(f) = &mut self.e.focus {
             f.work_elapsed += 1;
         }
-        if !group {
-            self.tick_reminders(true, &mut fx);
+        // Count this work second, but let a break starting on the same tick take priority.
+        let count_reminders = !group || self.e.smart_reason.is_none();
+        if count_reminders {
+            self.advance_reminders();
         }
 
         // The next break is either the eye break or (during a focus session) a focus break.
@@ -1279,9 +1285,10 @@ impl Core {
             } else {
                 self.start_scheduled_break(&mut fx);
             }
-        }
-        if group && self.e.brk.is_none() && self.e.smart_reason.is_none() {
-            self.tick_reminders(true, &mut fx);
+        } else if count_reminders {
+            // Keep due reminders pending while waiting for a typing pause.
+            // Snoozing releases them. Taking a break follows the reset setting.
+            self.show_pending_reminders(&mut fx);
         }
         fx
     }
@@ -1349,40 +1356,29 @@ impl Core {
     fn reset_reminders_after_break(&mut self) {
         if self.settings.wellness.reset_after_break {
             self.e.reminder_elapsed.clear();
-            // A reminder held by smart pause belongs to the previous stretch of work.
+            // Held reminders belong to the previous stretch of work.
             self.e.pending_reminders.clear();
         }
     }
 
-    fn tick_reminders(&mut self, active: bool, fx: &mut Vec<Effect>) {
-        let on_break = self.e.brk.is_some();
-        if active || on_break {
-            let due: Vec<Reminder> = self
-                .settings
-                .all_reminders()
-                .into_iter()
-                .filter(|r| r.enabled && r.interval_mins > 0)
-                .filter_map(|r| {
-                    let el = self.e.reminder_elapsed.entry(r.id.clone()).or_insert(0);
-                    *el += 1;
-                    if *el >= r.interval_mins as u64 * 60 {
-                        *el = 0;
-                        Some(r.clone())
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            for r in due {
+    fn advance_reminders(&mut self) {
+        for r in self.settings.all_reminders().into_iter().filter(|r| r.enabled && r.interval_mins > 0) {
+            let elapsed = self.e.reminder_elapsed.entry(r.id.clone()).or_default();
+            *elapsed += 1;
+            if *elapsed >= r.interval_mins as u64 * 60 {
+                *elapsed = 0;
                 if !self.e.pending_reminders.iter().any(|p| p.id == r.id) {
-                    self.e.pending_reminders.push(r);
+                    self.e.pending_reminders.push(r.clone());
                 }
             }
         }
+    }
+
+    fn show_pending_reminders(&mut self, fx: &mut Vec<Effect>) {
         // Smart pause (a call, a fullscreen game, Do Not Disturb…) holds wellness
         // reminders too; they stay pending (at most one per kind) and show once it ends.
         let held = self.e.smart_reason.is_some() && !self.e.hold_overdue;
-        if !on_break && !held && !self.e.pending_reminders.is_empty() {
+        if !held && !self.e.pending_reminders.is_empty() {
             let mut list = std::mem::take(&mut self.e.pending_reminders);
             // A combined bubble plays every new item in delivery order. Separate
             // popups keep all sticky items and the longest-waiting transient one.
