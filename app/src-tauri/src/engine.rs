@@ -815,6 +815,9 @@ impl Core {
 
     pub fn reset_timer(&mut self) -> Vec<Effect> {
         self.advance_tray_cycle();
+        if !self.next_break().1 {
+            self.reset_hold();
+        }
         self.reset_work_countdown();
         self.e.prebreak_shown = false;
         vec![Effect::HidePrebreak]
@@ -1430,7 +1433,6 @@ impl Core {
         self.advance_tray_cycle();
         self.reset_work_countdown();
         self.hide_prebreak(fx);
-        self.e.typing_wait = 0;
         self.reset_hold();
         self.day_at(now_epoch()).breaks_skipped += 1;
         fx.push(Effect::SaveStats);
@@ -1439,7 +1441,9 @@ impl Core {
         }
     }
 
+    // Both waits belong to the current due break, including while paused.
     fn reset_hold(&mut self) {
+        self.e.typing_wait = 0;
         self.e.held_secs = 0;
         self.e.hold_overdue = false;
     }
@@ -1524,7 +1528,6 @@ impl Core {
         if self.group_zone.is_some() {
             self.e.group_break_presented = false;
         }
-        self.e.typing_wait = 0;
         self.reset_hold();
         fx.push(Effect::StartBreak);
         if self.settings.haptics {
@@ -1559,7 +1562,6 @@ impl Core {
             self.reset_work_countdown();
         }
         self.e.prebreak_shown = false;
-        self.e.typing_wait = 0;
         self.reset_hold();
         if taken {
             self.reset_reminders_after_break();
@@ -1766,17 +1768,24 @@ impl Core {
 
     /// Like `start_focus`, with a work period of `mins` instead of the setting.
     pub fn start_focus_for(&mut self, mins: Option<u32>) {
+        let replacing_focus = self.next_break().1;
         self.advance_tray_cycle();
         self.e.focus = Some(FocusSession {
             cycle: 1,
             work_mins: mins.filter(|m| *m > 0),
             ..FocusSession::default()
         });
+        if replacing_focus || self.next_break().1 {
+            self.reset_hold();
+        }
     }
 
     /// Stops the session; the normal eye-break schedule carries on untouched.
     pub fn stop_focus(&mut self) -> Vec<Effect> {
         let mut fx = Vec::new();
+        if self.next_break().1 {
+            self.reset_hold();
+        }
         if self.e.focus.take().is_some() {
             self.advance_tray_cycle();
         }

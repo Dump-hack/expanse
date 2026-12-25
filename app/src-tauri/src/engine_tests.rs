@@ -745,6 +745,59 @@ fn wait_while_typing_delays_the_break() {
 }
 
 #[test]
+fn rescheduled_break_gets_its_own_typing_wait() {
+    let mut s = test_settings();
+    s.wait_while_typing = true;
+    for action in ["snooze", "skip", "reset", "away", "focus"] {
+        let mut c = core(s.clone());
+        tick_n(&mut c, 60 + MAX_TYPING_WAIT - 1, 0);
+        assert!(c.snapshot().holding);
+        match action {
+            "snooze" => { c.snooze(1); }
+            "skip" => { c.skip_next(); }
+            "reset" => { c.reset_timer(); }
+            "away" => { c.tick(120, None); }
+            "focus" => c.start_focus_for(Some(1)),
+            _ => unreachable!(),
+        }
+        let fx = tick_n(&mut c, 60 + MAX_TYPING_WAIT - 1, 0);
+        assert_eq!(starts(&fx), 0, "{action}");
+        assert!(c.snapshot().holding, "{action}");
+        assert_eq!(starts(&c.tick(0, None)), 1, "{action}");
+    }
+}
+
+#[test]
+fn typing_wait_follows_the_selected_break_when_focus_changes() {
+    let mut s = test_settings();
+    s.wait_while_typing = true;
+    s.work_mins = 2;
+    let mut c = core(s);
+    c.start_focus_for(Some(1));
+    tick_n(&mut c, 60 + MAX_TYPING_WAIT - 1, 0);
+    assert!(c.snapshot().holding);
+    c.stop_focus();
+    assert_eq!(starts(&tick_n(&mut c, 60, 0)), 0);
+    assert!(c.snapshot().holding);
+    // Starting a distant focus session leaves this same eye break due.
+    c.start_focus_for(Some(25));
+    assert_eq!(starts(&c.tick(0, None)), 1);
+    assert_eq!(c.e.brk.unwrap().kind, "short");
+}
+
+#[test]
+fn pausing_an_already_due_break_preserves_its_typing_wait() {
+    let mut s = test_settings();
+    s.wait_while_typing = true;
+    let mut c = core(s);
+    tick_n(&mut c, 60 + MAX_TYPING_WAIT - 1, 0);
+    c.pause(None);
+    assert_eq!(starts(&tick_n(&mut c, 90, 0)), 0);
+    c.resume();
+    assert_eq!(starts(&c.tick(0, None)), 1);
+}
+
+#[test]
 fn wait_while_typing_starts_once_typing_stops() {
     let mut s = test_settings();
     s.wait_while_typing = true;
@@ -939,6 +992,19 @@ fn smart_hold_counter_resets_on_snooze() {
     tick_smart(&mut c, 30);
     c.snooze(5);
     assert_eq!(c.snapshot().held_secs, 0);
+}
+
+#[test]
+fn reset_timer_clears_the_smart_hold_for_the_previous_deadline() {
+    let mut c = core(hold_settings(1));
+    tick_n(&mut c, 59, 0);
+    tick_smart(&mut c, 60);
+    assert!(c.snapshot().overdue);
+    c.reset_timer();
+    assert!(!c.snapshot().overdue);
+    assert_eq!(c.snapshot().held_secs, 0);
+    assert_eq!(starts(&tick_smart(&mut c, 60)), 0);
+    assert_eq!(c.snapshot().held_secs, 1);
 }
 
 #[test]
