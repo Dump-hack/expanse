@@ -1474,6 +1474,47 @@ fn pause_and_cancelled_manual_break_keep_work_focus_and_reminders_aligned() {
 }
 
 #[test]
+fn held_reminders_use_current_settings_when_a_break_is_snoozed() {
+    for combine in [false, true] {
+        let mut s = wellness_settings();
+        s.work_mins = 1;
+        s.wait_while_typing = true;
+        s.wellness.combine = combine;
+        s.wellness.posture.interval_mins = 1;
+        s.wellness.blink.interval_mins = 1;
+        s.wellness.custom[0].interval_mins = 1;
+        let mut c = core(s);
+        assert!(shown_ids(&tick_n(&mut c, 60, 0)).is_empty());
+
+        c.settings.wellness.blink.enabled = false;
+        c.settings.wellness.custom.clear();
+        c.settings.wellness.posture.title = "Updated".into();
+        c.snooze(1);
+        let fx = c.tick(0, None);
+        assert_eq!(shown_ids(&fx), ["posture"]);
+        assert!(fx.iter().any(|e| matches!(e, Effect::ShowReminders(items) if items[0].title == "Updated")));
+        assert_eq!(c.stats.today().reminders_shown, 1);
+    }
+}
+
+#[test]
+fn held_reminders_disabled_during_smart_pause_do_not_show_or_count() {
+    let mut s = hold_settings(0);
+    s.work_mins = 50;
+    s.wellness.blink.enabled = true;
+    s.wellness.combine = true;
+    s.wellness.blink.interval_mins = 1;
+    let mut c = core(s);
+    assert!(shown_ids(&tick_smart(&mut c, 60)).is_empty());
+    c.settings.wellness.blink.enabled = false;
+    let fx = c.tick(0, None);
+    assert!(!fx.iter().any(|e| matches!(e, Effect::ShowReminders(_))));
+    c.settings.wellness.blink.enabled = true;
+    assert!(shown_ids(&tick_n(&mut c, 5, 0)).is_empty());
+    assert_eq!(c.stats.today().reminders_shown, 0);
+}
+
+#[test]
 fn break_due_on_a_reminder_tick_takes_priority() {
     for focus in [false, true] {
         for reset in [false, true] {

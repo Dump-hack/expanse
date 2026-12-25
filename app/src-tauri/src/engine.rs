@@ -1385,7 +1385,17 @@ impl Core {
         // reminders too; they stay pending (at most one per kind) and show once it ends.
         let held = self.e.smart_reason.is_some() && !self.e.hold_overdue;
         if !held && !self.e.pending_reminders.is_empty() {
-            let mut list = std::mem::take(&mut self.e.pending_reminders);
+            // A hold can outlive a settings edit. Keep delivery order, but use the
+            // current content and options and drop deleted or disabled reminders.
+            let configured = self.settings.all_reminders();
+            let mut list: Vec<_> = self.e.pending_reminders.drain(..)
+                .filter_map(|pending| configured.iter().copied()
+                    .find(|r| r.id == pending.id && r.enabled && r.interval_mins > 0)
+                    .cloned())
+                .collect();
+            if list.is_empty() {
+                return;
+            }
             // A combined bubble plays every new item in delivery order. Separate
             // popups keep all sticky items and the longest-waiting transient one.
             if !self.settings.wellness.combine {
