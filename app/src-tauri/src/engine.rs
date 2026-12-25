@@ -570,6 +570,7 @@ impl Core {
         snapshot.brk = None;
         self.resume_offline(Some(cadence), &snapshot, saved_ms, elapsed);
         self.reset_work_countdown();
+        self.reset_reminders_after_break();
         self.e.group_work_mins = Some(self.settings.work_mins);
         self.e.prebreak_shown = false;
         self.reset_hold();
@@ -599,7 +600,11 @@ impl Core {
             short_count: self.e.short_count,
             paused: self.e.pause.is_some(),
             pause_until: self.e.pause.flatten(),
-            reminder_elapsed: self.e.reminder_elapsed.clone(),
+            reminder_elapsed: if resting && self.settings.wellness.reset_after_break {
+                HashMap::new()
+            } else {
+                self.e.reminder_elapsed.clone()
+            },
             held_secs: self.e.held_secs,
             hold_overdue: self.e.hold_overdue,
         }
@@ -631,6 +636,7 @@ impl Core {
                 self.stats.today().natural_breaks += 1;
             }
             self.e.natural_counted = true;
+            self.reset_reminders_after_break();
         } else {
             self.e.work_secs = saved.work_secs;
             self.e.snooze_secs = saved.snooze_secs;
@@ -1124,7 +1130,7 @@ impl Core {
             } else if self.settings.haptics && haptic_tick_due(remaining) {
                 fx.push(Effect::Haptic(Haptic::Tick));
             }
-            if !group {
+            if !group && !self.settings.wellness.reset_after_break {
                 self.tick_reminders(false, &mut fx);
             }
             return fx;
@@ -1175,6 +1181,7 @@ impl Core {
                 self.advance_tray_cycle();
             }
             self.reset_work_countdown();
+            self.reset_reminders_after_break();
             self.reset_hold();
             self.e.away = true;
             self.hide_prebreak(&mut fx);
@@ -1337,6 +1344,14 @@ impl Core {
             (!self.e.planned_clock_skips.contains(&key) && self.e.planned_fired.insert(key))
                 .then(|| plan.clone())
         })
+    }
+
+    fn reset_reminders_after_break(&mut self) {
+        if self.settings.wellness.reset_after_break {
+            self.e.reminder_elapsed.clear();
+            // A reminder held by smart pause belongs to the previous stretch of work.
+            self.e.pending_reminders.clear();
+        }
     }
 
     fn tick_reminders(&mut self, active: bool, fx: &mut Vec<Effect>) {
@@ -1551,10 +1566,10 @@ impl Core {
         self.e.prebreak_shown = false;
         self.e.typing_wait = 0;
         self.reset_hold();
+        if taken {
+            self.reset_reminders_after_break();
+        }
         if self.inherited_break_deadline.take().is_some() {
-            if self.settings.wellness.reset_after_break && taken {
-                self.e.reminder_elapsed.clear();
-            }
             fx.push(Effect::EndBreak { delay_ms: 0 });
             return;
         }
@@ -1565,9 +1580,6 @@ impl Core {
             } else if !interrupted {
                 day.breaks_skipped += 1;
             }
-        }
-        if self.settings.wellness.reset_after_break && taken {
-            self.e.reminder_elapsed.clear();
         }
         fx.push(Effect::EndBreak { delay_ms: if taken { 1500 } else { 950 } });
         if self.settings.haptics {

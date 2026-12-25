@@ -1216,6 +1216,128 @@ fn shown_ids(fx: &[Effect]) -> Vec<String> {
         .collect()
 }
 
+fn wellness_settings() -> Settings {
+    let mut s = test_settings();
+    s.work_mins = 50;
+    s.break_secs = 300;
+    s.idle_reset_mins = 5;
+    s.wellness.reset_after_break = true;
+    s.wellness.blink.enabled = true;
+    s.wellness.blink.interval_mins = 15;
+    s.wellness.blink.sticky = true;
+    s.wellness.posture.enabled = true;
+    s.wellness.posture.interval_mins = 20;
+    s.wellness.posture.sticky = true;
+    s.wellness.custom.push(Reminder {
+        id: "water".into(), interval_mins: 30, sticky: true, ..Reminder::default()
+    });
+    s
+}
+
+#[test]
+fn natural_break_restarts_enabled_reminder_timers() {
+    let mut c = core(wellness_settings());
+    tick_n(&mut c, 12 * 60, 0);
+    tick_n(&mut c, 1, 5 * 60);
+    assert_eq!(c.stats.today().natural_breaks, 1);
+    assert!(shown_ids(&tick_n(&mut c, 3 * 60, 0)).is_empty());
+    assert!(shown_ids(&tick_n(&mut c, 12 * 60 - 1, 0)).is_empty());
+    assert_eq!(shown_ids(&c.tick(0, None)), ["blink"]);
+    assert!(shown_ids(&tick_n(&mut c, 5 * 60 - 1, 0)).is_empty());
+    assert_eq!(shown_ids(&c.tick(0, None)), ["posture"]);
+    assert!(shown_ids(&tick_n(&mut c, 10 * 60 - 1, 0)).is_empty());
+    assert_eq!(shown_ids(&c.tick(0, None)), ["blink", "water"]);
+}
+
+#[test]
+fn group_reminders_do_not_accumulate_across_natural_breaks() {
+    let mut c = core(wellness_settings());
+    // Before the fix, 19 + 19 + 19 minutes left all three due 3 minutes into the next stretch.
+    let mut now = 0;
+    for _ in 0..3 {
+        for _ in 0..19 * 60 {
+            now += 1;
+            c.tick_group(Some(0), None, now, 1);
+        }
+        now += 300;
+        c.tick_group(Some(300), None, now, 1);
+    }
+    assert_eq!(c.snapshot().work_secs, 0);
+    for second in 1..15 * 60 {
+        let ids = shown_ids(&c.tick_group(Some(0), None, now + second, 1));
+        assert!(ids.is_empty(), "unexpected reminders at second {second}: {ids:?}");
+    }
+    assert_eq!(shown_ids(&c.tick_group(Some(0), None, now + 900, 1)), ["blink"]);
+}
+
+#[test]
+fn reminder_reset_discards_pending_and_mid_break_reminders() {
+    let mut s = wellness_settings();
+    s.smart.cooldown_secs = 0;
+    let mut c = core(s);
+    // A held blink is pending, and posture would fall due during the break.
+    assert_eq!(shown_reminders(&tick_smart(&mut c, 16 * 60)), 0);
+    c.take_break_now(None);
+    let effects = tick_n(&mut c, 300, 0);
+    assert_eq!(ends(&effects), 1);
+    assert!(shown_ids(&effects).is_empty());
+    assert!(shown_ids(&tick_n(&mut c, 899, 0)).is_empty());
+    assert_eq!(shown_ids(&c.tick(0, None)), ["blink"]);
+}
+
+#[test]
+fn reminder_restart_obeys_natural_and_in_progress_break_resets() {
+    let mut c = core(wellness_settings());
+    tick_n(&mut c, 899, 0);
+    let before = c.saved_state();
+    c.take_break_now(None);
+    let during = c.saved_state();
+    for (saved, gap) in [(&before, 300), (&during, 1)] {
+        let mut restored = core(c.settings.clone());
+        assert!(restored.restore(saved, saved.saved_at + gap));
+        assert!(shown_ids(&restored.tick(0, None)).is_empty());
+    }
+    let mut recent = core(c.settings.clone());
+    assert!(recent.restore(&before, before.saved_at + 1));
+    assert_eq!(shown_ids(&recent.tick(0, None)), ["blink"]);
+
+    let mut offline = core(c.settings.clone());
+    offline.restore_offline_checkpoint(
+        &c.offline_cadence(), &c.snapshot(), during.saved_at * 1000, Duration::from_secs(1), false,
+    );
+    assert_eq!(offline.snapshot().work_secs, 0);
+    assert!(shown_ids(&offline.tick(0, None)).is_empty());
+}
+
+#[test]
+fn reminder_reset_is_optional_and_short_idle_preserves_progress() {
+    for (reset, idle) in [(false, 300), (true, 299)] {
+        let mut c = core(wellness_settings());
+        c.settings.wellness.reset_after_break = reset;
+        tick_n(&mut c, 899, 0);
+        c.tick(idle, None);
+        assert_eq!(shown_ids(&c.tick(0, None)), ["blink"]);
+    }
+}
+
+#[test]
+fn pause_and_cancelled_manual_break_keep_work_focus_and_reminders_aligned() {
+    let mut c = core(wellness_settings());
+    c.start_focus_for(Some(25));
+    tick_n(&mut c, 898, 0);
+    c.pause(None);
+    assert!(shown_ids(&tick_n(&mut c, 301, 301)).is_empty());
+    c.resume();
+    c.take_break_now(Some(5));
+    assert!(shown_ids(&tick_n(&mut c, 10, 0)).is_empty());
+    assert_eq!(ends(&c.skip_or_end_break()), 1);
+    let snapshot = c.snapshot();
+    assert_eq!(snapshot.work_secs, 898);
+    assert_eq!(snapshot.focus.unwrap().secs_left, 602);
+    assert!(shown_ids(&c.tick(0, None)).is_empty());
+    assert_eq!(shown_ids(&c.tick(0, None)), ["blink"]);
+}
+
 #[test]
 fn reminders_due_together_show_the_one_that_waited_longest() {
     let mut s = test_settings();
