@@ -38,14 +38,14 @@
 使用共享组时，卡片会显示在线人数、重连状态，以及断线后是否切到本机计时。
 
 <p align="center">
-  <img src="media/readme/tray-zh.webp" width="1080" alt="憩眺托盘卡片的三个页面并排展示，分别是休息倒计时和快捷操作、今日屏幕评分和统计，以及月历评分。">
+  <img src="media/readme/tray-zh.webp" width="1080" alt="深色托盘卡片，左侧显示休息倒计时和「立即休息」按钮，中间是今日屏幕评分与统计，右侧是月历评分。">
 </p>
 
 <details>
 <summary>查看浅色主题的托盘卡片</summary>
 
 <p align="center">
-  <img src="media/readme/tray-zh-light.webp" width="1080" alt="浅色主题的托盘卡片，依次展示当前、统计和月历。">
+  <img src="media/readme/tray-zh-light.webp" width="1080" alt="浅色托盘卡片，左侧显示休息倒计时和「立即休息」按钮，中间是今日屏幕评分与统计，右侧是月历评分。">
 </p>
 
 </details>

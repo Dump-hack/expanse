@@ -196,7 +196,7 @@ export function CurrentTab({ s, dispatch, open, score, setCountdownFit }: Props)
       ) : (
         <div className="pills">
           <button className="pill primary" onClick={() => dispatch({ type: "startBreak" })}>
-            开始休息
+            立即休息
           </button>
           {[1, 5, 15].map((m) => (
             <button key={m} className="pill ghost" disabled={paused} onClick={() => dispatch({ type: "add", min: m })}>
