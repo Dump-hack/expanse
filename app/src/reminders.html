@@ -59,6 +59,25 @@
     .card.large { border-radius: 24px; padding: 14px 16px 14px 14px; max-width: 420px; }
     .card.large .icon { width: 52px; height: 52px; } .card.large .t { font-size: 16px; }
 
+    /* One bubble for overlapping reminders, with each action still addressable. */
+    .group {
+      width: 364px; max-height: 520px; overflow-y: auto; padding: 0 14px 4px; border-radius: 22px;
+      background: color-mix(in srgb, var(--panel) 94%, transparent); backdrop-filter: blur(22px);
+      border: 1px solid var(--line); box-shadow: var(--shadow);
+    }
+    .group header { display: flex; justify-content: space-between; align-items: center; padding: 11px 0; font-weight: 650; }
+    .group .done-all { border-radius: 999px; font-size: 12px; padding: 5px 12px; }
+    .group .card {
+      background: none; backdrop-filter: none; border: 0; border-top: 1px solid var(--line);
+      box-shadow: none; border-radius: 0; margin: 0; padding: 10px 0; gap: 8px;
+    }
+    .group .icon { width: 33px; height: 33px; color: var(--ink-on-orb); }
+    .group .txt { overflow-wrap: anywhere; }
+    .group .t, .group .b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+    .group .done { color: var(--accent); background: var(--accent-soft); padding: 5px 9px; border: 0; }
+    .group .sync-dismiss { padding: 5px; color: var(--ink-2); background: none; }
+    .group .sync-dismiss:hover { background: var(--line); }
+
     /* ---------- waiting reminders collect in a small orb */
     .stack {
       width: 40px; height: 40px; border-radius: 50%; background: var(--orb); color: #fff; font-weight: 750; margin: 6px;
@@ -86,7 +105,8 @@
     const run = (el, frames, ms, opts = {}) =>
       el.animate(frames, { duration: reduce ? 1 : ms, fill: "forwards", easing: "linear", ...opts }).finished;
 
-    let active = []; // {r, el}: at most one plays at a time
+    let active = []; // One animated reminder or the visible rows in a group.
+    let group = null;
     let queue = []; // {r, sound}: due reminders waiting for the current one to finish
     let folded = [];
     let listening = false;
@@ -177,17 +197,17 @@
         if (!r.sticky) return sleep(holdMs);
         el.classList.add("waiting", "clickable");
         do {
-          if (item.cancelled) return;
+          if (!current(item, el)) return;
           await new Promise(resolve => {
             item.release = resolve;
             el.addEventListener("click", resolve, { once: true });
           });
-          if (item.cancelled) return;
-        } while (!await action("reminder_done", null, { occurrenceId: r.occurrence_id }));
+          if (!current(item, el)) return;
+        } while (!await respond(item, "reminder_done"));
         el.classList.remove("waiting");
       };
       await (r.id === "posture" ? posture : blink)(el, waitForTap);
-      finish(item);
+      if (current(item, el)) finish(item);
     }
 
     function card(r) {
@@ -202,36 +222,63 @@
     async function playCard(item) {
       const { r, el } = item;
       await run(el, [{ opacity: 0, transform: "translateY(-14px) scale(.9)", filter: "blur(6px)" }, { opacity: 1, transform: "none", filter: "blur(0)", easing: SPRING }], 520);
-      if (item.cancelled) return;
+      if (!current(item, el)) return;
       await new Promise((res) => {
         item.release = res;
         const done = el.querySelector(".done");
         done.onclick = async () => {
-          done.disabled = true;
-          if (await action("reminder_done", null, { occurrenceId: r.occurrence_id })) res();
-          else done.disabled = false;
+          if (await respond(item, "reminder_done")) res();
         };
         if (!r.sticky) setTimeout(res, r.size === "large" ? 14000 : 9000);
       });
-      if (item.cancelled) return;
+      if (!current(item, el)) return;
       await run(el, [{ opacity: 1, transform: "none", filter: "blur(0)" }, { opacity: 0, transform: "translateY(-10px) scale(.95)", filter: "blur(4px)", easing: EASE }], 380);
-      finish(item);
+      if (current(item, el)) finish(item);
+    }
+
+    // A new delivery can replace an animation with a row while its click is in flight.
+    const current = (item, el) => active.includes(item) && item.el === el;
+
+    function setBusy(item, busy) {
+      item.busy = busy;
+      const done = item.el.querySelector(".done");
+      if (done) done.disabled = busy;
+      const dismiss = item.el.querySelector(".sync-dismiss");
+      if (dismiss) dismiss.disabled = busy;
+    }
+
+    async function respond(item, name) {
+      if (item.busy || !active.includes(item)) return false;
+      setBusy(item, true);
+      const ok = await action(name, null, { occurrenceId: item.r.occurrence_id });
+      if (!ok) setBusy(item, false);
+      else if (group || name === "reminder_dismiss") discard(item);
+      else item.completed = true;
+      return ok;
     }
 
     function finish(item) {
       if (!active.includes(item)) return;
       item.el.remove();
       active = active.filter((a) => a !== item);
+      if (group && !active.length) {
+        group.remove();
+        group = null;
+      }
       if (!active.some((a) => a.r.sticky) && folded.length) show(folded.splice(0), true);
       next();
       renderStack();
       fit();
     }
 
-    function discard(item) {
-      item.cancelled = true;
+    function stopPlayback(item) {
       item.release?.();
+      item.release = null;
       for (const a of item.el.getAnimations({ subtree: true })) a.cancel();
+    }
+
+    function discard(item) {
+      stopPlayback(item);
       finish(item);
     }
 
@@ -247,6 +294,15 @@
     }
 
     function show(list, quiet = false) {
+      const s = !quiet && settings.sound_enabled ? list.find((r) => r.sound && r.sound !== "none")?.sound : null;
+      // A standalone card may still be animating out after its completion was accepted.
+      if (settings.wellness?.combine && active[0]?.completed) discard(active[0]);
+      if (settings.wellness?.combine && active.length + list.length > 1) {
+        if (!active.length && s) playSound(s, settings.volume);
+        showTogether(list);
+        fit();
+        return;
+      }
       // While a reminder waits to be ticked off, newcomers collect in a small orb.
       if (active.some((a) => a.r.sticky)) {
         folded.push(...list);
@@ -254,13 +310,73 @@
         fit();
         return;
       }
-      // Reminders due together play one after another, never at the same time.
-      // The group's one sound plays when its first reminder appears.
-      const s = !quiet && settings.sound_enabled ? list.find((r) => r.sound && r.sound !== "none")?.sound : null;
       queue.push(...list.map((r, i) => ({ r, sound: i === 0 ? s : null })));
       next();
       renderStack();
       fit();
+    }
+
+    function addDismiss(item) {
+      if (item.r.occurrence_id == null) return;
+      const dismiss = document.createElement("button");
+      dismiss.className = "sync-dismiss";
+      dismiss.title = t("Dismiss reminder");
+      if (group) {
+        dismiss.innerHTML = icon("close", 16);
+        dismiss.setAttribute("aria-label", dismiss.title);
+      } else dismiss.textContent = dismiss.title;
+      dismiss.onclick = event => {
+        event.stopPropagation();
+        return respond(item, "reminder_dismiss");
+      };
+      item.el.appendChild(dismiss);
+    }
+
+    function addRow(item) {
+      const { r } = item;
+      item.el = card({ ...r, size: "medium" });
+      item.el.title = [tr(r.title), tr(r.body)].filter(Boolean).join("\n");
+      item.el.querySelector(".done").onclick = () => respond(item, "reminder_done");
+      addDismiss(item);
+      if (item.busy) setBusy(item, true);
+      group.appendChild(item.el);
+      if (!r.sticky) setTimeout(() => {
+        if (!item.busy) finish(item);
+      }, r.size === "large" ? 14000 : 9000);
+    }
+
+    function showTogether(list) {
+      if (!group) {
+        group = document.createElement("section");
+        group.className = "group";
+        const header = document.createElement("header");
+        header.textContent = t("Wellness Reminders");
+        const all = document.createElement("button");
+        all.className = "btn primary done-all";
+        all.innerHTML = icon("check", 15) + esc(t("Mark all done"));
+        all.onclick = async () => {
+          if (all.disabled) return;
+          all.disabled = true;
+          // Only acknowledge the rows the user saw at click time.
+          for (const item of [...active]) {
+            if (!item.busy && active.includes(item) && !await respond(item, "reminder_done")) break;
+          }
+          all.disabled = false;
+        };
+        header.appendChild(all);
+        group.appendChild(header);
+        wrap.appendChild(group);
+        for (const item of active) {
+          stopPlayback(item);
+          item.el.remove();
+          addRow(item);
+        }
+      }
+      for (const r of list) {
+        const item = { r };
+        active.push(item);
+        addRow(item);
+      }
     }
 
     function next() {
@@ -270,22 +386,11 @@
       const isWidget = r.id === "posture" || r.id === "blink";
       const el = isWidget ? widget(r) : card(r);
       const item = { r, el };
-      if (r.occurrence_id != null) {
-        const dismiss = document.createElement("button");
-        dismiss.className = "sync-dismiss";
-        dismiss.textContent = t("Dismiss reminder");
-        dismiss.onclick = async event => {
-          event.stopPropagation();
-          dismiss.disabled = true;
-          if (await action("reminder_dismiss", null, { occurrenceId: r.occurrence_id })) discard(item);
-          else dismiss.disabled = false;
-        };
-        el.appendChild(dismiss);
-      }
+      addDismiss(item);
       wrap.appendChild(el);
       active.push(item);
       (isWidget ? playWidget(item) : playCard(item)).catch(err => {
-        if (!item.cancelled) { console.error(err); finish(item); }
+        if (current(item, el)) { console.error(err); finish(item); }
       });
     }
 

@@ -8,7 +8,7 @@ const page = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1].replace
 
 // Run the actual reminder page with the same initially hidden window as Tauri.
 // No paint frame or entrance animation runs until the native window is shown.
-async function openReminders(take) {
+async function openReminders(take, { combine = false, action, playSound, animate } = {}) {
   const listeners = new Map();
   const cards = [];
   const sizes = [];
@@ -20,18 +20,27 @@ async function openReminders(take) {
   const document = {
     getElementById: () => windowContent,
     createElement: () => ({
-      appendChild() {},
-      animate: () => ({ finished: new Promise(() => {}) }),
+      children: [],
+      setAttribute(name, value) { this[name] = value; },
+      appendChild(el) { this.children.push(el); el.parent = this; },
+      querySelector(selector) {
+        if (selector === ".done") return this.done ??= {};
+        return this.children.find(el => el.className?.split(" ").includes(selector.slice(1)));
+      },
+      animate: animate ?? (() => ({ finished: new Promise(() => {}) })),
       getAnimations: () => [],
-      remove() { cards.splice(cards.indexOf(this), 1); },
+      remove() {
+        const list = this.parent?.children ?? cards;
+        if (list.includes(this)) list.splice(list.indexOf(this), 1);
+      },
     }),
   };
   await vm.runInNewContext(`(async () => { ${page} })()`, {
-    document, console, matchMedia: () => ({ matches: false }), requestAnimationFrame() {},
+    document, console, action, playSound, matchMedia: () => ({ matches: false }), requestAnimationFrame() {},
     initI18n() {}, applyTheme() {}, icon: () => "", t: text => text, tr: text => text,
     listen: (name, callback) => listeners.set(name, callback),
     invoke: async (name, args) => {
-      if (name === "get_settings") return {};
+      if (name === "get_settings") return { wellness: { combine }, sound_enabled: true };
       if (name === "take_reminders") return take();
       if (name === "fit_window") sizes.push([args.width, args.height]);
     },
@@ -40,6 +49,100 @@ async function openReminders(take) {
 }
 
 const reminder = (id, title) => ({ id: title, title, sticky: true, occurrence_id: id });
+
+test("combined reminders show together and one click completes each occurrence once", async () => {
+  const done = [], sounds = [];
+  const items = [
+    { ...reminder(1, "Blink"), id: "blink", sound: "pluck" },
+    { ...reminder(2, "Sit tall"), id: "posture" },
+    { ...reminder(3, "Water"), sound: "drop" },
+  ];
+  const { cards, sizes } = await openReminders(() => ({ items, active_ids: [1, 2, 3] }), {
+    combine: true, playSound: sound => sounds.push(sound),
+    action: async (name, _, args) => { done.push([name, args.occurrenceId]); return true; },
+  });
+  assert.equal(cards.length, 1);
+  const [header, blink, posture, water] = cards[0].children;
+  assert.match(blink.innerHTML, /Blink/);
+  assert.match(posture.innerHTML, /Sit tall/);
+  assert.match(water.innerHTML, /Water/);
+  assert.deepEqual(sounds, ["pluck"]);
+  const all = header.querySelector(".done-all");
+  await Promise.all([all.onclick(), all.onclick()]);
+  assert.deepEqual(done, [1, 2, 3].map(id => ["reminder_done", id]));
+  assert.equal(cards.length, 0);
+  assert.deepEqual(sizes.at(-1), [0, 0]);
+});
+
+test("a later arrival joins the open bubble and stays out of a previous bulk click", async () => {
+  const done = [];
+  let items = [reminder(1, "Water")];
+  let active_ids = [1];
+  let acknowledge;
+  const { cards, emit } = await openReminders(() => ({ items: items.splice(0), active_ids }), {
+    combine: true,
+    action: (_, __, { occurrenceId }) => {
+      done.push(occurrenceId);
+      return occurrenceId === 1 ? new Promise(resolve => { acknowledge = resolve; }) : true;
+    },
+  });
+  assert.match(cards[0].innerHTML, /Water/);
+  items.push(reminder(2, "Stretch"));
+  active_ids.push(2);
+  await emit("reminders-updated");
+  const [group] = cards;
+  assert.equal(group.children.length, 3);
+  const completing = group.children[0].querySelector(".done-all").onclick();
+  items.push(reminder(3, "Walk"));
+  active_ids = [1, 3]; // Another device already completed Stretch.
+  await emit("sync-reminders", active_ids);
+  acknowledge(true);
+  await completing;
+  assert.deepEqual(done, [1]);
+  assert.equal(cards[0], group);
+  assert.equal(group.children.length, 2);
+  assert.match(group.children[1].innerHTML, /Walk/);
+  await group.children[1].querySelector(".done").onclick();
+  assert.deepEqual(done, [1, 3]);
+  assert.equal(cards.length, 0);
+});
+
+test("dismissing one row does not credit it, and a failed completion can be retried", async () => {
+  const requests = [];
+  const { cards } = await openReminders(() => ({
+    items: [reminder(4, "Water"), reminder(5, "Walk")], active_ids: [4, 5],
+  }), {
+    combine: true,
+    action: async (name, _, { occurrenceId }) => {
+      requests.push([name, occurrenceId]);
+      return requests.length !== 2;
+    },
+  });
+  const [, water, walk] = cards[0].children;
+  await water.querySelector(".sync-dismiss").onclick({ stopPropagation() {} });
+  const button = walk.querySelector(".done");
+  await button.onclick();
+  assert.equal(button.disabled, false);
+  assert.equal(cards[0].children[1], walk);
+  await button.onclick();
+  assert.deepEqual(requests, [["reminder_dismiss", 4], ["reminder_done", 5], ["reminder_done", 5]]);
+  assert.equal(cards.length, 0);
+});
+
+test("a completed card fading out cannot reappear as a disabled row", async () => {
+  const items = [reminder(null, "Water")];
+  let entering = true;
+  const { cards, emit } = await openReminders(() => ({ items: items.splice(0), active_ids: [] }), {
+    combine: true, action: async () => true,
+    animate: () => ({ finished: entering ? Promise.resolve() : new Promise(() => {}) }),
+  });
+  entering = false;
+  await cards[0].querySelector(".done").onclick();
+  items.push(reminder(null, "Stretch"));
+  await emit("reminders-updated");
+  assert.equal(cards.length, 1);
+  assert.match(cards[0].innerHTML, /Stretch/);
+});
 
 test("a hidden window presents sticky reminders without waiting for a paint frame or ID event", async () => {
   const { cards, sizes } = await openReminders(() => ({
