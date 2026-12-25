@@ -59,19 +59,21 @@
     .card.large { border-radius: 24px; padding: 14px 16px 14px 14px; max-width: 420px; }
     .card.large .icon { width: 52px; height: 52px; } .card.large .t { font-size: 16px; }
 
-    /* One bubble for overlapping reminders, with each action still addressable. */
+    /* Unfinished reminders share one bubble after their animations. */
     .group {
-      width: 364px; max-height: 520px; overflow-y: auto; padding: 0 14px 4px; border-radius: 22px;
+      width: 364px; max-height: 520px; overflow-y: auto; padding: 0 14px 4px; border-radius: 22px; transform-origin: top center;
       background: color-mix(in srgb, var(--panel) 94%, transparent); backdrop-filter: blur(22px);
       border: 1px solid var(--line); box-shadow: var(--shadow);
     }
     .group header { display: flex; justify-content: space-between; align-items: center; padding: 11px 0; font-weight: 650; }
     .group .done-all { border-radius: 999px; font-size: 12px; padding: 5px 12px; }
+    .group:has(.card:only-of-type) .done-all { visibility: hidden; }
     .group .card {
       background: none; backdrop-filter: none; border: 0; border-top: 1px solid var(--line);
       box-shadow: none; border-radius: 0; margin: 0; padding: 10px 0; gap: 8px;
     }
-    .group .icon { width: 33px; height: 33px; color: var(--ink-on-orb); }
+    .group .icon { width: 33px; height: 33px; }
+    .group .icon, .card[inert] .icon { color: var(--ink-on-orb); }
     .group .txt { overflow-wrap: anywhere; }
     .group .t, .group .b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
     .group .done { color: var(--accent); background: var(--accent-soft); padding: 5px 9px; border: 0; }
@@ -105,8 +107,10 @@
     const run = (el, frames, ms, opts = {}) =>
       el.animate(frames, { duration: reduce ? 1 : ms, fill: "forwards", easing: "linear", ...opts }).finished;
 
-    let active = []; // One animated reminder or the visible rows in a group.
+    const combine = settings.wellness?.combine;
+    let active = []; // A standalone reminder or the unfinished rows in a group.
     let group = null;
+    let presenting = false;
     let queue = []; // {r, sound}: due reminders waiting for the current one to finish
     let folded = [];
     let listening = false;
@@ -116,6 +120,7 @@
 
     const fit = () => {
       if (!listening || pulling) return;
+      if (presenting && !active.length) return;
       if (!active.length && !queue.length && !folded.length) {
         return invoke("fit_window", { width: 0, height: 0 });
       }
@@ -127,7 +132,7 @@
     // ----------------------------------------------------------- choreography
     // A dot swells into a glass bead; the orb pops in; the glass stretches upward
     // carrying the orb while the chevron grows into an arrow; the tail catches up.
-    async function posture(stage, waitForTap) {
+    async function posture(stage, hold) {
       const tube = stage.querySelector(".tube"), orb = stage.querySelector(".orb");
       const chev = stage.querySelector(".chev"), shaft = stage.querySelector(".shaft");
       const T = (top, h, w, o = 1) => ({ top: top + "px", height: h + "px", width: w + "px", opacity: o, easing: EASE });
@@ -144,7 +149,7 @@
         run(chev, [{ opacity: 0, offset: 0 }, { opacity: 0, offset: .32 }, { opacity: 1, offset: .42 }, { opacity: 1, offset: 1 }], 1900),
         run(shaft, [{ strokeDashoffset: 1, offset: 0 }, { strokeDashoffset: 1, offset: .55, easing: EASE }, { strokeDashoffset: 0, offset: .88 }, { strokeDashoffset: 0, offset: 1 }], 1900),
       ]);
-      await waitForTap(1100);
+      await hold(1100);
       await Promise.all([
         run(orb, [{ transform: "scale(1)", opacity: 1, easing: EASE }, { transform: "scale(.4)", opacity: 0, offset: .45 }, { transform: "scale(.4)", opacity: 0 }], 800),
         run(tube, [
@@ -154,7 +159,7 @@
     }
 
     // A glass bead appears, the orb's face blinks twice, then it all shrinks away.
-    async function blink(stage, waitForTap) {
+    async function blink(stage, hold) {
       const tube = stage.querySelector(".tube"), orb = stage.querySelector(".orb");
       const eyes = stage.querySelectorAll(".eye");
       const T = (top, s, o = 1) => ({ top: top + "px", height: s + "px", width: s + "px", opacity: o, easing: EASE });
@@ -168,9 +173,8 @@
         { transform: "scaleY(1)", offset: .48, easing: "ease-in" }, { transform: "scaleY(.08)", offset: .56, easing: "ease-out" },
         { transform: "scaleY(1)", offset: .66 }, { transform: "scaleY(1)", offset: 1 },
       ];
-      eyes.forEach((e) => run(e, blinkFrames, 1900));
-      await sleep(reduce ? 0 : 1900);
-      await waitForTap(200);
+      await Promise.all(Array.from(eyes, e => run(e, blinkFrames, 1900)));
+      await hold(200);
       await Promise.all([
         run(orb, [{ transform: "scale(1)", opacity: 1, easing: EASE }, { transform: "scale(.4)", opacity: 0, offset: .45 }, { transform: "scale(.4)", opacity: 0 }], 800),
         run(tube, [{ ...T(24, 64), offset: 0 }, { ...T(24, 64), offset: .25 }, { ...T(38, 36), offset: .6 }, { ...T(52, 8, 0), offset: 1 }], 800),
@@ -236,7 +240,7 @@
       if (current(item, el)) finish(item);
     }
 
-    // A new delivery can replace an animation with a row while its click is in flight.
+    // A synced reminder can be retired during an animation or click.
     const current = (item, el) => active.includes(item) && item.el === el;
 
     function setBusy(item, busy) {
@@ -253,7 +257,6 @@
       const ok = await action(name, null, { occurrenceId: item.r.occurrence_id });
       if (!ok) setBusy(item, false);
       else if (group || name === "reminder_dismiss") discard(item);
-      else item.completed = true;
       return ok;
     }
 
@@ -262,23 +265,21 @@
       item.el.remove();
       active = active.filter((a) => a !== item);
       if (group && !active.length) {
+        for (const animation of group.getAnimations()) animation.cancel();
         group.remove();
         group = null;
       }
-      if (!active.some((a) => a.r.sticky) && folded.length) show(folded.splice(0), true);
-      next();
-      renderStack();
+      if (!combine) {
+        if (!active.some((a) => a.r.sticky) && folded.length) show(folded.splice(0), true);
+        next();
+        renderStack();
+      }
       fit();
     }
 
-    function stopPlayback(item) {
-      item.release?.();
-      item.release = null;
-      for (const a of item.el.getAnimations({ subtree: true })) a.cancel();
-    }
-
     function discard(item) {
-      stopPlayback(item);
+      item.release?.();
+      for (const a of (item.preview ?? item.el).getAnimations({ subtree: true })) a.cancel();
       finish(item);
     }
 
@@ -294,13 +295,24 @@
     }
 
     function show(list, quiet = false) {
+      if (combine) {
+        // An occurrence can be in the bubble, on screen, or still waiting to play.
+        const seen = new Set([...active, ...queue].map(item => item.r.occurrence_id));
+        list = list.filter(r => {
+          if (r.occurrence_id == null) return true;
+          if (seen.has(r.occurrence_id)) return false;
+          seen.add(r.occurrence_id);
+          return true;
+        });
+        if (!list.length) return;
+      }
       const s = !quiet && settings.sound_enabled ? list.find((r) => r.sound && r.sound !== "none")?.sound : null;
-      // A standalone card may still be animating out after its completion was accepted.
-      if (settings.wellness?.combine && active[0]?.completed) discard(active[0]);
-      if (settings.wellness?.combine && active.length + list.length > 1) {
-        if (!active.length && s) playSound(s, settings.volume);
-        showTogether(list);
-        fit();
+      if (combine) {
+        queue.push(...list.map(r => ({ r })));
+        if (!presenting) {
+          if (s) playSound(s, settings.volume);
+          void presentGroup();
+        }
         return;
       }
       // While a reminder waits to be ticked off, newcomers collect in a small orb.
@@ -338,44 +350,102 @@
       item.el.title = [tr(r.title), tr(r.body)].filter(Boolean).join("\n");
       item.el.querySelector(".done").onclick = () => respond(item, "reminder_done");
       addDismiss(item);
-      if (item.busy) setBusy(item, true);
       group.appendChild(item.el);
-      if (!r.sticky) setTimeout(() => {
-        if (!item.busy) finish(item);
-      }, r.size === "large" ? 14000 : 9000);
+      active.push(item);
     }
 
-    function showTogether(list) {
-      if (!group) {
-        group = document.createElement("section");
-        group.className = "group";
-        const header = document.createElement("header");
-        header.textContent = t("Wellness Reminders");
-        const all = document.createElement("button");
-        all.className = "btn primary done-all";
-        all.innerHTML = icon("check", 15) + esc(t("Mark all done"));
-        all.onclick = async () => {
-          if (all.disabled) return;
-          all.disabled = true;
-          // Only acknowledge the rows the user saw at click time.
-          for (const item of [...active]) {
-            if (!item.busy && active.includes(item) && !await respond(item, "reminder_done")) break;
-          }
-          all.disabled = false;
-        };
-        header.appendChild(all);
-        group.appendChild(header);
-        wrap.appendChild(group);
-        for (const item of active) {
-          stopPlayback(item);
-          item.el.remove();
-          addRow(item);
+    function createGroup() {
+      group = document.createElement("section");
+      group.className = "group";
+      group.hidden = true;
+      const header = document.createElement("header");
+      header.textContent = t("Wellness Reminders");
+      const all = document.createElement("button");
+      all.className = "btn primary done-all";
+      all.innerHTML = icon("check", 15) + esc(t("Mark all done"));
+      all.onclick = async () => {
+        if (all.disabled) return;
+        all.disabled = true;
+        // Only acknowledge the rows the user saw at click time.
+        for (const item of [...active]) {
+          if (!item.busy && active.includes(item) && !await respond(item, "reminder_done")) break;
         }
+        all.disabled = false;
+      };
+      header.appendChild(all);
+      group.appendChild(header);
+      wrap.appendChild(group);
+    }
+
+    async function transitionGroup(bubble, opening) {
+      const small = { opacity: 0, transform: "translateY(-8px) scale(.96)" };
+      const full = { opacity: 1, transform: "none" };
+      bubble.inert = !opening;
+      if (opening) {
+        bubble.hidden = false;
+        fit();
       }
-      for (const r of list) {
-        const item = { r };
-        active.push(item);
-        addRow(item);
+      try {
+        await run(bubble, opening ? [small, full] : [full, small], opening ? 260 : 180,
+          { easing: opening ? "ease-out" : "ease-in", fill: "none" });
+      } catch (err) {
+        if (err.name !== "AbortError") console.error(err);
+      }
+      if (!opening) bubble.hidden = true;
+    }
+
+    async function preview(item) {
+      const { r } = item;
+      const motion = r.id === "posture" ? posture : r.id === "blink" ? blink : null;
+      const el = motion && !reduce ? widget({ ...r, sticky: false }) : card(r);
+      el.inert = true;
+      const done = el.querySelector(".done");
+      if (done) done.hidden = true;
+      item.preview = el;
+      wrap.appendChild(el);
+      fit();
+      // The hold is cancellable too, so a remote completion advances immediately.
+      const hold = duration => el.animate([{ opacity: 1 }, { opacity: 1 }], { duration }).finished;
+      try {
+        if (reduce) await hold(1400);
+        else if (motion) await motion(el, hold);
+        else await run(el, [
+          { opacity: 0, transform: "translateY(-14px) scale(.9)", offset: 0, easing: SPRING },
+          { opacity: 1, transform: "none", offset: .18 },
+          { opacity: 1, transform: "none", offset: .87, easing: EASE },
+          { opacity: 0, transform: "translateY(-10px) scale(.95)", offset: 1 },
+        ], 2900);
+      } catch (err) {
+        if (err.name !== "AbortError") console.error(err);
+      } finally {
+        el.remove();
+        item.preview = null;
+      }
+    }
+
+    // Only deliveries enter the playback queue. Keep the old rows intact and
+    // keep taking updates while each new reminder has the screen to itself.
+    async function presentGroup() {
+      presenting = true;
+      try {
+        while (queue.length) {
+          if (group) await transitionGroup(group, false);
+          while (queue.length) {
+            const item = queue.shift();
+            if (!group) createGroup();
+            addRow(item);
+            await preview(item);
+          }
+          if (!group) break;
+          for (const item of active) {
+            if (item.r.sticky || item.timeout) continue;
+            item.timeout = setTimeout(() => finish(item), item.r.size === "large" ? 14000 : 9000);
+          }
+          await transitionGroup(group, true);
+        }
+      } finally {
+        presenting = false;
+        fit();
       }
     }
 

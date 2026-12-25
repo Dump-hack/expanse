@@ -161,7 +161,7 @@
   "Create new": "新規作成",
   "Timing": "タイミング",
   "Combine reminders that are due together": "同時に届くリマインダーをまとめる",
-  "Show them in one bubble with a single sound.": "1つの吹き出しにまとめて表示し、音は1回だけ鳴らします。",
+  "Animate new reminders in turn, then show them in one bubble. Play one sound per batch.": "新しいリマインダーのアニメーションを順番に再生し、1つの吹き出しにまとめます。音はまとめて1回だけ鳴ります。",
   "Mark all done": "すべて完了",
   "Reset reminder timers after a break": "休憩後にリマインダーのタイマーをリセット",
   "Otherwise they keep counting through breaks.": "オフの場合、休憩中もカウントが続きます。",

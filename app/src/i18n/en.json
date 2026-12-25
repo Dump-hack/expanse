@@ -181,7 +181,7 @@
   "Create new": "Create new",
   "Timing": "Timing",
   "Combine reminders that are due together": "Combine reminders that are due together",
-  "Show them in one bubble with a single sound.": "Show them in one bubble with a single sound.",
+  "Animate new reminders in turn, then show them in one bubble. Play one sound per batch.": "Animate new reminders in turn, then show them in one bubble. Play one sound per batch.",
   "Mark all done": "Mark all done",
   "Reset reminder timers after a break": "Reset reminder timers after a break",
   "Otherwise they keep counting through breaks.": "Otherwise they keep counting through breaks.",

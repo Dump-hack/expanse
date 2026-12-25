@@ -1384,13 +1384,13 @@ impl Core {
         let held = self.e.smart_reason.is_some() && !self.e.hold_overdue;
         if !on_break && !held && !self.e.pending_reminders.is_empty() {
             let mut list = std::mem::take(&mut self.e.pending_reminders);
-            // Reminders due together don't pile up: of the ones that just come and go,
-            // only the one that has waited longest since it last showed appears; the
-            // others are skipped until their next turn. Sticky ones (ticked off with
-            // Done) always show.
-            let shown_at = |r: &Reminder| self.e.reminder_shown_at.get(&r.id).copied().unwrap_or(0);
-            if let Some(keep) = list.iter().filter(|r| !r.sticky).min_by_key(|r| shown_at(r)).map(|r| r.id.clone()) {
-                list.retain(|r| r.sticky || r.id == keep);
+            // A combined bubble plays every new item in delivery order. Separate
+            // popups keep all sticky items and the longest-waiting transient one.
+            if !self.settings.wellness.combine {
+                let shown_at = |r: &Reminder| self.e.reminder_shown_at.get(&r.id).copied().unwrap_or(0);
+                if let Some(keep) = list.iter().filter(|r| !r.sticky).min_by_key(|r| shown_at(r)).map(|r| r.id.clone()) {
+                    list.retain(|r| r.sticky || r.id == keep);
+                }
             }
             for r in &list {
                 self.e.reminder_seq += 1;

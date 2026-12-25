@@ -1339,8 +1339,34 @@ fn pause_and_cancelled_manual_break_keep_work_focus_and_reminders_aligned() {
 }
 
 #[test]
-fn reminders_due_together_show_the_one_that_waited_longest() {
+fn combined_reminders_deliver_every_due_item_in_order_even_without_sticky_rows() {
+    for shared in [false, true] {
+        let mut s = wellness_settings();
+        s.wellness.combine = true;
+        s.wellness.posture.sticky = false;
+        s.wellness.blink.sticky = false;
+        s.wellness.custom[0].sticky = false;
+        s.wellness.posture.interval_mins = 1;
+        s.wellness.blink.interval_mins = 1;
+        s.wellness.custom[0].interval_mins = 1;
+        let mut c = core(s);
+        for second in 1..=61 {
+            let fx = if shared { c.tick_group(Some(0), None, second, 1) } else { c.tick(0, None) };
+            if second == 60 {
+                assert_eq!(shown_reminders(&fx), 1);
+                assert_eq!(shown_ids(&fx), ["posture", "blink", "water"]);
+            } else {
+                assert!(shown_ids(&fx).is_empty());
+            }
+        }
+        assert_eq!(c.stats.today().reminders_shown, 3);
+    }
+}
+
+#[test]
+fn separate_reminders_due_together_show_the_one_that_waited_longest() {
     let mut s = test_settings();
+    s.wellness.combine = false;
     s.work_mins = 120;
     s.wellness.posture.enabled = true;
     s.wellness.posture.interval_mins = 2;
@@ -1359,6 +1385,7 @@ fn reminders_due_together_show_the_one_that_waited_longest() {
 #[test]
 fn sticky_reminders_are_never_skipped() {
     let mut s = test_settings();
+    s.wellness.combine = false;
     s.work_mins = 120;
     s.wellness.posture.enabled = true;
     s.wellness.posture.interval_mins = 1;

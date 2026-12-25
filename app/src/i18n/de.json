@@ -161,7 +161,7 @@
   "Create new": "Neu erstellen",
   "Timing": "Zeitsteuerung",
   "Combine reminders that are due together": "Gleichzeitige Erinnerungen zusammenfassen",
-  "Show them in one bubble with a single sound.": "Gemeinsam in einer Sprechblase mit nur einem Hinweiston anzeigen.",
+  "Animate new reminders in turn, then show them in one bubble. Play one sound per batch.": "Neue Erinnerungen nacheinander animieren, dann zusammen in einer Sprechblase anzeigen. Ein Ton pro Gruppe.",
   "Mark all done": "Alle erledigt",
   "Reset reminder timers after a break": "Erinnerungs-Timer nach einer Pause zurücksetzen",
   "Otherwise they keep counting through breaks.": "Sonst laufen sie während der Pausen weiter.",
