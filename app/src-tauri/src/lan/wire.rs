@@ -824,6 +824,26 @@ async fn wait_for_leave_ack<T: AsyncRead + AsyncWrite + Unpin>(
     Err("The host disconnected before confirming device removal.".into())
 }
 
+/// Dropping a socket with an unread heartbeat can reset the connection on
+/// Windows before the peer reads the final membership notice. Let the peer
+/// finish closing, without dispatching further messages or waiting indefinitely.
+async fn finish_membership_notice<T: AsyncRead + AsyncWrite + Unpin>(
+    ws: &mut WebSocketStream<T>,
+    notice: Frame,
+) -> Result<()> {
+    send_frame(ws, notice).await?;
+    let _ = timeout(HANDSHAKE, async {
+        ws.close(None).await?;
+        while let Some(Ok(msg)) = ws.next().await {
+            if msg.is_close() {
+                break;
+            }
+        }
+        Ok::<_, tokio_tungstenite::tungstenite::Error>(())
+    }).await;
+    Ok(())
+}
+
 fn input_full(state: &Inner, session: Uuid) -> bool {
     if state.profile.role == "client" {
         state.events.len() >= QUEUE
@@ -851,8 +871,10 @@ async fn exchange<T: AsyncRead + AsyncWrite + Unpin>(
             biased;
             close = &mut channels.close => {
                 if let Ok(Close {revoke, done}) = close {
-                    send_frame(ws, if revoke { Frame::Revoked } else { Frame::Leave }).await?;
-                    if !revoke {
+                    if revoke {
+                        finish_membership_notice(ws, Frame::Revoked).await?;
+                    } else {
+                        send_frame(ws, Frame::Leave).await?;
                         timeout(HANDSHAKE, wait_for_leave_ack(ws)).await.map_err(|_| "The host did not confirm device removal.")??;
                     }
                     if let Some(done) = done { let _ = done.send(()); }
@@ -930,8 +952,7 @@ async fn exchange<T: AsyncRead + AsyncWrite + Unpin>(
                         _ => return Err("Unexpected authenticated LAN message.".into()),
                     }
                 }
-                send_frame(ws, Frame::Left).await?;
-                return Ok(());
+                return finish_membership_notice(ws, Frame::Left).await;
             }
         }
     }
@@ -940,6 +961,32 @@ async fn exchange<T: AsyncRead + AsyncWrite + Unpin>(
 #[cfg(test)]
 mod pairing_tests {
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn host_keeps_revocation_connection_open_until_the_peer_reads_it() {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        let dir = tempfile::tempdir().unwrap();
+        let lan = Lan::new(dir.path().into());
+        let (id, channels) = open_session(&mut lan.0.lock().unwrap(), "member".into());
+        let session = lan.0.lock().unwrap().sessions.remove(&id).unwrap();
+        let (done, finished) = std::sync::mpsc::channel();
+        assert!(session.close.send(Close { revoke: true, done: Some(done) }).is_ok());
+
+        let (server, client) = tokio::io::duplex(1024);
+        let mut host = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+        let mut peer = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+        let leave = exchange(&lan, 0, id, channels, "host", &mut host);
+        let receive_notice = async {
+            // A heartbeat may still be in flight when the host leaves.
+            peer.send(Message::Ping(Vec::new().into())).await.unwrap();
+            assert!(matches!(receive(&mut peer).await.unwrap(), Frame::Revoked));
+            assert!(finished.try_recv().is_err(), "host already stopped the worker");
+            drop(peer);
+        };
+        let (result, ()) = tokio::join!(leave, receive_notice);
+        result.unwrap();
+        assert_eq!(finished.try_recv(), Ok(()));
+    }
 
     #[test]
     fn a_legacy_hello_never_consumes_an_invitation_or_reserves_a_peer() {
