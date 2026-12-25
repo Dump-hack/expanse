@@ -1355,11 +1355,15 @@ impl Core {
         })
     }
 
+    fn reset_reminder_timers(&mut self) {
+        self.e.reminder_elapsed.clear();
+        // Held reminders belong to the previous stretch of work.
+        self.e.pending_reminders.clear();
+    }
+
     fn reset_reminders_after_break(&mut self) {
         if self.settings.wellness.reset_after_break {
-            self.e.reminder_elapsed.clear();
-            // Held reminders belong to the previous stretch of work.
-            self.e.pending_reminders.clear();
+            self.reset_reminder_timers();
         }
     }
 
@@ -1646,6 +1650,8 @@ impl Core {
             return fx;
         }
         self.pass_break(false, &mut fx);
+        // An explicit skip starts a fresh cycle even if reminders count through breaks.
+        self.reset_reminder_timers();
         fx
     }
 

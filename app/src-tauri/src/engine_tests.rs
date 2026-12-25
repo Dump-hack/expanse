@@ -1324,19 +1324,64 @@ fn wellness_settings() -> Settings {
     s
 }
 
+fn assert_fresh_reminder_schedule(c: &mut Core) {
+    assert!(shown_ids(&tick_n(c, 3 * 60, 0)).is_empty());
+    assert!(shown_ids(&tick_n(c, 12 * 60 - 1, 0)).is_empty());
+    assert_eq!(shown_ids(&c.tick(0, None)), ["blink"]);
+    assert!(shown_ids(&tick_n(c, 5 * 60 - 1, 0)).is_empty());
+    assert_eq!(shown_ids(&c.tick(0, None)), ["posture"]);
+    assert!(shown_ids(&tick_n(c, 10 * 60 - 1, 0)).is_empty());
+    assert_eq!(shown_ids(&c.tick(0, None)), ["blink", "water"]);
+}
+
+#[test]
+fn skip_next_restarts_all_reminder_intervals() {
+    for reset_after_break in [false, true] {
+        let mut s = wellness_settings();
+        s.wellness.reset_after_break = reset_after_break;
+        let mut c = core(s);
+        tick_n(&mut c, 12 * 60, 0);
+        c.skip_next();
+        assert_eq!(c.snapshot().next_break_in, 50 * 60);
+        assert_fresh_reminder_schedule(&mut c);
+    }
+}
+
+#[test]
+fn skip_next_discards_reminders_held_for_the_previous_cycle() {
+    let mut s = wellness_settings();
+    s.smart.cooldown_secs = 0;
+    s.wellness.reset_after_break = false;
+    let mut c = core(s);
+    assert!(shown_ids(&tick_smart(&mut c, 30 * 60)).is_empty());
+    c.skip_next();
+    assert!(shown_ids(&tick_n(&mut c, 899, 0)).is_empty());
+    assert_eq!(shown_ids(&c.tick(0, None)), ["blink"]);
+    assert_eq!(c.stats.today().reminders_shown, 1);
+    assert_eq!(c.stats.today().reminders_done, 0);
+}
+
 #[test]
 fn natural_break_restarts_enabled_reminder_timers() {
     let mut c = core(wellness_settings());
     tick_n(&mut c, 12 * 60, 0);
     tick_n(&mut c, 1, 5 * 60);
     assert_eq!(c.stats.today().natural_breaks, 1);
-    assert!(shown_ids(&tick_n(&mut c, 3 * 60, 0)).is_empty());
-    assert!(shown_ids(&tick_n(&mut c, 12 * 60 - 1, 0)).is_empty());
-    assert_eq!(shown_ids(&c.tick(0, None)), ["blink"]);
-    assert!(shown_ids(&tick_n(&mut c, 5 * 60 - 1, 0)).is_empty());
-    assert_eq!(shown_ids(&c.tick(0, None)), ["posture"]);
-    assert!(shown_ids(&tick_n(&mut c, 10 * 60 - 1, 0)).is_empty());
-    assert_eq!(shown_ids(&c.tick(0, None)), ["blink", "water"]);
+    assert_fresh_reminder_schedule(&mut c);
+}
+
+#[test]
+fn skip_next_clears_shared_reminder_progress_before_offline_handoff() {
+    let mut c = core(wellness_settings());
+    c.extend_break_countdown(15);
+    for second in 1..=57 * 60 {
+        c.tick_group(Some(0), None, second, 1);
+    }
+    assert_eq!(c.snapshot().next_break_in, 8 * 60);
+    c.skip_next();
+    let mut offline = core(c.settings.clone());
+    offline.resume_offline(Some(&c.offline_cadence()), &c.snapshot(), 0, Duration::ZERO);
+    assert_fresh_reminder_schedule(&mut offline);
 }
 
 #[test]
