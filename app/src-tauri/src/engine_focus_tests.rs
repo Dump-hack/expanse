@@ -238,6 +238,62 @@ fn focus_break_can_be_skipped_and_still_advances() {
 }
 
 #[test]
+fn snoozing_a_merged_focus_break_keeps_the_eye_break_from_firing_early() {
+    let mut c = focus_core(23);
+    tick_n(&mut c, 1450, 0);
+    assert_eq!(c.snapshot().next_break_in, 50);
+    c.snooze(5);
+    assert_eq!(c.snapshot().next_break_in, 300);
+    let saved = c.saved_state();
+    let mut c = Core::new(c.settings.clone(), Stats::default());
+    assert!(c.restore(&saved, saved.saved_at + 5));
+    assert_eq!(c.snapshot().next_break_in, 300);
+    assert_eq!(c.e.focus.as_ref().unwrap().work_elapsed, 1450);
+    assert_eq!(starts(&tick_n(&mut c, 299, 0)), 0);
+    assert_eq!(starts(&c.tick(0, None)), 1);
+    assert_eq!(break_kind(&c).as_deref(), Some("focus"));
+}
+
+#[test]
+fn snoozing_focus_from_a_preview_never_moves_an_upcoming_break_earlier() {
+    let mut c = focus_core(200);
+    tick_n(&mut c, 45, 0);
+    c.snooze(1);
+    assert_eq!(c.snapshot().next_break_in, 1455);
+}
+
+#[test]
+fn snooze_can_exceed_a_short_focus_period_without_changing_work_or_reminder_progress() {
+    let mut c = focus_core(200);
+    c.start_focus_for(Some(1));
+    c.settings.wellness.blink.enabled = true;
+    c.settings.wellness.blink.interval_mins = 1;
+    tick_n(&mut c, 55, 0);
+    c.snooze(5);
+    assert_eq!(c.snapshot().next_break_in, 300);
+    assert_eq!(c.e.focus.as_ref().unwrap().work_elapsed, 55);
+    assert_eq!(c.e.work_secs, 55);
+    let fx = tick_n(&mut c, 5, 0);
+    assert!(fx.iter().any(|e| matches!(e, Effect::ShowReminders(_))));
+    assert_eq!(starts(&tick_n(&mut c, 294, 0)), 0);
+    assert_eq!(starts(&c.tick(0, None)), 1);
+    assert_eq!(ends(&tick_n(&mut c, 300, 0)), 1);
+    assert_eq!(c.snapshot().next_break_in, 60);
+}
+
+#[test]
+fn snoozing_an_eye_break_past_focus_keeps_the_full_delay() {
+    let mut c = focus_core(20);
+    tick_n(&mut c, 1199, 0);
+    assert_eq!(c.snapshot().next_break_in, 1);
+    c.snooze(15);
+    assert_eq!(c.snapshot().next_break_in, 900);
+    assert_eq!(starts(&tick_n(&mut c, 899, 0)), 0);
+    assert_eq!(starts(&c.tick(0, None)), 1);
+    assert_eq!(break_kind(&c).as_deref(), Some("focus"));
+}
+
+#[test]
 fn short_focus_snooze_keeps_the_heads_up_closed_until_the_break() {
     let mut c = focus_core(200);
     c.settings.prebreak_enabled = true;

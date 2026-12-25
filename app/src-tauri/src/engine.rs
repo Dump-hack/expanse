@@ -747,47 +747,46 @@ impl Core {
         }
 
         let target = remaining.saturating_add(mins * 60);
-        let display_total = self.countdown_total(focus_next).max(target as u64);
-        let merge_window = self.settings.focus.merge_window_mins as i64 * 60;
-        let eye_remaining = signed_remaining(self.interval_secs(), self.e.work_secs);
-        let focus_total = self.countdown_total(true);
-        let focus_remaining = self.e.focus.as_ref().map(|focus| {
-            signed_remaining(self.focus_work_secs(), focus.work_elapsed)
-        });
         if focus_next {
-            if let Some(focus) = &mut self.e.focus {
-                let delay = (target - remaining) as u64;
-                if self.using_offline_cadence {
-                    focus.offline_extension.record(delay, focus.countdown_total_secs);
-                }
-                focus.extend_secs = focus.extend_secs.saturating_add(delay);
-                focus.countdown_total_secs = display_total;
-            }
-            // When the focus timer itself is inside the merge window, an overdue
-            // eye break already merges with it, so it needs no additional delay.
-            if target > merge_window {
-                self.extend_eye_by(target.saturating_sub(merge_window).saturating_sub(eye_remaining));
-            }
+            self.extend_merged_focus_to(target);
         } else {
             self.extend_eye_by(target - remaining);
-            self.e.countdown_total_secs = display_total;
-            if let (Some(focus), Some(focus_remaining)) = (&mut self.e.focus, focus_remaining) {
-                let earliest_focus = target.saturating_add(merge_window).saturating_add(1);
-                let delay = earliest_focus.saturating_sub(focus_remaining).max(0) as u64;
-                if delay > 0 {
-                    if self.using_offline_cadence {
-                        focus.offline_extension.record(delay, focus.countdown_total_secs);
-                    }
-                    focus.extend_secs = focus.extend_secs.saturating_add(delay);
-                    focus.countdown_total_secs = focus_total.max(earliest_focus as u64);
-                }
-            }
+            // Tray extensions preserve the selected break type.
+            let merge_window = self.settings.focus.merge_window_mins as i64 * 60;
+            self.extend_focus_to(target.saturating_add(merge_window).saturating_add(1));
         }
         let mut effects = Vec::new();
         if target > self.settings.prebreak_secs as i64 {
             self.hide_prebreak(&mut effects);
         }
         effects
+    }
+
+    fn extend_merged_focus_to(&mut self, target: i64) {
+        self.extend_focus_to(target);
+        // Keep an earlier eye break inside the merge window. An overdue one
+        // already merges when the target itself is within the window.
+        let merge_window = self.settings.focus.merge_window_mins as i64 * 60;
+        if target > merge_window {
+            let eye_remaining = signed_remaining(self.interval_secs(), self.e.work_secs);
+            self.extend_eye_by((target - merge_window).saturating_sub(eye_remaining));
+        }
+    }
+
+    fn extend_focus_to(&mut self, target: i64) {
+        let total = self.focus_work_secs();
+        let display_total = self.countdown_total(true);
+        let Some(focus) = &mut self.e.focus else { return };
+        let remaining = signed_remaining(total, focus.work_elapsed);
+        if target <= remaining {
+            return;
+        }
+        let delay = target.saturating_sub(remaining) as u64;
+        if self.using_offline_cadence {
+            focus.offline_extension.record(delay, focus.countdown_total_secs);
+        }
+        focus.extend_secs = focus.extend_secs.saturating_add(delay);
+        focus.countdown_total_secs = display_total.max(target as u64);
     }
 
     fn extend_eye_by(&mut self, delay: i64) {
@@ -1666,19 +1665,18 @@ impl Core {
         if self.settings.skip_difficulty == "hardcore" {
             return fx;
         }
-        // The next break now happens `mins` minutes from now (counting active time).
+        // Snooze from now in active time, without rewriting work already done.
         let delay = mins as u64 * 60;
         if self.next_break().1 {
-            let total = self.focus_work_secs();
-            if let Some(f) = &mut self.e.focus {
-                f.work_elapsed = total.saturating_sub(delay);
-            }
+            self.extend_merged_focus_to(delay as i64);
         } else {
             let base = self.e.group_work_mins.unwrap_or(self.settings.work_mins).max(1) as u64 * 60;
             self.e.snooze_secs = (self.e.work_secs + delay).saturating_sub(base);
             self.e.extend_secs = 0;
             self.e.countdown_total_secs = 0;
             self.e.offline_extension = OfflineExtension::default();
+            // A focus break inside the snooze can merge at the new deadline.
+            self.extend_focus_to(delay as i64);
         }
         self.advance_tray_cycle();
         self.reset_hold();
