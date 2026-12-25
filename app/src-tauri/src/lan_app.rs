@@ -1233,6 +1233,25 @@ impl LanApp {
         });
     }
 
+    fn prepare_group_settings(
+        &self,
+        group_id: &str,
+        settings: &Settings,
+        config: &mut LocalConfig,
+    ) -> Result<bool, String> {
+        // A saved membership resumes with shared settings already applied. Only
+        // an explicit new join has fresh local settings to save for a later leave.
+        if config.group.as_ref().is_some_and(|group| group.id == group_id) {
+            return Ok(false);
+        }
+        config.group = None;
+        let backup = self.group_path(group_id, "prejoin-settings.json");
+        lan_state::write(&backup, &SettingsFile { settings, config })
+            .map_err(|error| format!("Cannot back up pre-join settings: {error}"))?;
+        config.group = Some(GroupSettings { id: group_id.to_owned(), ..Default::default() });
+        Ok(true)
+    }
+
     // Preserve the original single-Mac timer and history while sharing the effective settings.
     fn ensure_role(&self, app: &AppHandle) -> Result<(), String> {
         let status = self.network.status();
@@ -1248,17 +1267,8 @@ impl LanApp {
         let st = state(app);
         let mut core = st.core.lock().unwrap();
         let mut config = runtime.local_config.clone();
-        let new_group = role != "standalone" && config.group.as_ref()
-            .is_none_or(|group| group.id != status.group_id);
-        if new_group {
-            config.group = None;
-            let backup = self.group_path(&status.group_id, "prejoin-settings.json");
-            if !backup.exists() {
-                lan_state::write(&backup, &SettingsFile { settings: &core.settings, config: &config })
-                    .map_err(|error| format!("Cannot back up pre-join settings: {error}"))?;
-            }
-            config.group = Some(GroupSettings { id: status.group_id.clone(), ..Default::default() });
-        }
+        let new_group = role != "standalone"
+            && self.prepare_group_settings(&status.group_id, &core.settings, &mut config)?;
         match role {
             "host" => {
                 let group_id = status.group_id.clone();
@@ -3986,6 +3996,31 @@ fn validate_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejoining_refreshes_prejoin_settings_but_resuming_keeps_the_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = LanApp::new(dir.path().into(), &dir.path().join("settings.json"));
+        let id = uuid::Uuid::new_v4().to_string();
+        let backup = app.group_path(&id, "prejoin-settings.json");
+        let mut config = LocalConfig::default();
+        let mut settings = Settings { work_mins: 20, ..Default::default() };
+        assert!(app.prepare_group_settings(&id, &settings, &mut config).unwrap());
+        assert_eq!(Settings::load(&backup).work_mins, 20);
+
+        // Leave, change the local interval, then pair with the same host again.
+        config.group = None;
+        settings.work_mins = 27;
+        assert!(app.prepare_group_settings(&id, &settings, &mut config).unwrap());
+        assert_eq!(Settings::load(&backup).work_mins, 27);
+
+        // Resuming a saved membership must not back up the host's shared values.
+        settings.work_mins = 34;
+        assert!(!app.prepare_group_settings(&id, &settings, &mut config).unwrap());
+        assert_eq!(Settings::load(&backup).work_mins, 27);
+        let metadata: SettingsFileMetadata = lan_state::read(&backup).unwrap();
+        assert!(metadata.config.group.is_none());
+    }
 
     #[test]
     fn combined_reminder_expiry_allows_the_whole_queue_and_bubble() {
