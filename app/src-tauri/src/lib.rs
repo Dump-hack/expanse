@@ -2456,7 +2456,7 @@ fn spawn_ticker(app: AppHandle) {
                 "a fullscreen app is running" if *fullscreen => lan_state::Protection::Fullscreen,
                 _ => lan_state::Protection::App,
             });
-            if state(&app).lan.tick(&app, observed_idle, protection) {
+            if state(&app).lan.tick(&app, observed_idle, protection, frame) {
                 if on_break && frame % 2 == 0 { sync_break_windows(&app); }
                 continue;
             }
