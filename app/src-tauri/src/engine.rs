@@ -298,9 +298,6 @@ mod pause_state {
     }
 }
 
-/// A snapshot older than this is ignored on startup (the gap counts as a break).
-pub const RESTORE_MAX_AGE_SECS: i64 = 10 * 60;
-
 /// The small part of the engine worth surviving a restart, kept in `state.json`.
 /// Never describes an active break: those are saved as a fresh countdown.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -610,28 +607,25 @@ impl Core {
         }
     }
 
-    /// Restore a snapshot at startup. Returns false when it was too old (or from
-    /// the future) and the engine starts fresh. The time since the snapshot counts
-    /// as away: it is not added to the countdown, and if it is at least the
-    /// idle-reset threshold it counts as a natural break.
+    fn idle_reset_secs(&self) -> u64 {
+        u64::from(self.settings.idle_reset_mins.max(1)) * 60
+    }
+
+    /// Reject future snapshots. Unpaused downtime counts as time away and
+    /// uses the same natural-break threshold as a running timer.
     pub fn restore(&mut self, saved: &SavedState, now: i64) -> bool {
         if now < saved.saved_at {
             return false;
         }
-        // Only the time after a saved pause expires counts toward away and idle limits.
         let away_since = if saved.paused {
             saved.pause_until.unwrap_or(now).max(saved.saved_at)
         } else {
             saved.saved_at
         };
-        let gap = now.saturating_sub(away_since).max(0);
-        if gap >= RESTORE_MAX_AGE_SECS {
-            return false;
-        }
+        let gap = now.saturating_sub(away_since).max(0) as u64;
         self.e.short_count = saved.short_count;
         self.e.reminder_elapsed = saved.reminder_elapsed.clone();
-        let reset_after = self.settings.idle_reset_mins.max(1) as i64 * 60;
-        if gap >= reset_after {
+        if gap >= self.idle_reset_secs() {
             if saved.work_secs > 0 {
                 self.stats.today().natural_breaks += 1;
             }
@@ -1174,8 +1168,7 @@ impl Core {
         }
 
         // Idle handling: away for long enough counts as a natural break.
-        let reset_after = self.settings.idle_reset_mins.max(1) as u64 * 60;
-        if idle.natural.is_some_and(|seconds| seconds >= reset_after)
+        if idle.natural.is_some_and(|seconds| seconds >= self.idle_reset_secs())
             && !(group && self.e.smart_reason.is_some())
         {
             if !self.e.natural_counted && self.e.work_secs > 0 {

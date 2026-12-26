@@ -1165,13 +1165,60 @@ fn restore_recent_snapshot_keeps_countdown() {
 }
 
 #[test]
-fn restore_old_snapshot_starts_fresh() {
+fn restore_uses_the_configured_idle_threshold_for_work_and_reminders() {
+    let mut working = core(wellness_settings());
+    tick_n(&mut working, 12 * 60, 0);
+    let saved = working.saved_state();
+    for mins in [15, 10, 5, 3, 2] {
+        let limit = i64::from(mins) * 60;
+        for gap in [10 * 60, limit - 1, limit, limit + 1] {
+            let mut settings = working.settings.clone();
+            settings.idle_reset_mins = mins;
+            let mut restarted = core(settings);
+            assert!(restarted.restore(&saved, saved.saved_at + gap), "{mins} min, {gap}s away");
+            if gap < limit {
+                assert_eq!(restarted.snapshot().next_break_in, 38 * 60);
+                assert_eq!(restarted.e.reminder_elapsed, saved.reminder_elapsed);
+                assert!(restarted.stats.days.is_empty());
+            } else {
+                assert_eq!(restarted.snapshot().next_break_in, 50 * 60);
+                assert!(restarted.e.reminder_elapsed.is_empty());
+                restarted.tick(gap as u64, None);
+                assert_eq!(restarted.stats.today().natural_breaks, 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn restore_rejects_a_future_snapshot() {
     let mut a = core(test_settings());
     tick_n(&mut a, 30, 0);
-    let saved = saved_at(&a, RESTORE_MAX_AGE_SECS + 5);
+    let saved = a.saved_state();
     let mut b = core(test_settings());
-    assert!(!b.restore(&saved, now_epoch()));
+    assert!(!b.restore(&saved, saved.saved_at - 1));
     assert_eq!(b.e.work_secs, 0);
+    assert!(b.stats.days.is_empty());
+}
+
+#[test]
+fn restore_long_break_respects_disabled_reminder_reset_and_counts_only_once() {
+    let mut settings = wellness_settings();
+    settings.wellness.reset_after_break = false;
+    let mut working = core(settings.clone());
+    tick_n(&mut working, 15 * 60 - 1, 0);
+    let saved = working.saved_state();
+
+    let mut rested = core(settings.clone());
+    assert!(rested.restore(&saved, saved.saved_at + 60 * 60));
+    assert_eq!(rested.snapshot().next_break_in, 50 * 60);
+    assert_eq!(rested.stats.today().natural_breaks, 1);
+
+    let saved = rested.saved_state();
+    let mut reopened = Core::new(settings, rested.stats);
+    assert!(reopened.restore(&saved, saved.saved_at + 60 * 60));
+    assert_eq!(reopened.stats.today().natural_breaks, 1);
+    assert_eq!(shown_ids(&reopened.tick(0, None)), ["blink"]);
 }
 
 #[test]
@@ -1192,7 +1239,7 @@ fn restore_keeps_manual_and_timed_pauses_after_long_downtime() {
     let now = now_epoch();
     for remaining in [None, Some(60)] {
         let saved = SavedState {
-            saved_at: now - RESTORE_MAX_AGE_SECS - 1,
+            saved_at: now - 30 * 60,
             work_secs: 22,
             paused: true,
             pause_until: remaining.map(|seconds| now + seconds),
@@ -1209,6 +1256,8 @@ fn restore_keeps_manual_and_timed_pauses_after_long_downtime() {
 #[test]
 fn restore_only_counts_the_downtime_after_a_timed_pause_expires() {
     let deadline = now_epoch();
+    let mut settings = test_settings();
+    settings.idle_reset_mins = 15;
     let saved = SavedState {
         saved_at: deadline - 30 * 60,
         work_secs: 22,
@@ -1216,19 +1265,16 @@ fn restore_only_counts_the_downtime_after_a_timed_pause_expires() {
         pause_until: Some(deadline),
         ..SavedState::default()
     };
-    let mut restored = core(test_settings());
-    assert!(restored.restore(&saved, deadline + 60));
+    let mut restored = core(settings.clone());
+    assert!(restored.restore(&saved, deadline + 10 * 60));
     assert_eq!(restored.snapshot().phase, "working");
     assert_eq!(restored.snapshot().next_break_in, 38);
     assert!(restored.stats.days.is_empty());
 
-    let mut rested = core(test_settings());
-    assert!(rested.restore(&saved, deadline + 120));
+    let mut rested = core(settings);
+    assert!(rested.restore(&saved, deadline + 15 * 60));
     assert_eq!(rested.snapshot().next_break_in, 60);
     assert_eq!(rested.stats.today().natural_breaks, 1);
-
-    let mut stale = core(test_settings());
-    assert!(!stale.restore(&saved, deadline + RESTORE_MAX_AGE_SECS));
 }
 
 #[test]
