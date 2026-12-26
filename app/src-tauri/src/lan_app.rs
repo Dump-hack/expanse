@@ -402,7 +402,7 @@ struct Runtime {
     received: Option<SnapshotReceipt>,
     last_snapshot: Instant,
     one_way_delay: Duration,
-    last_heartbeat: Option<Instant>,
+    last_heartbeat: Option<(u64, Instant)>,
     last_sent_activity: Option<DeviceStatus>,
     last_checkpoint: Instant,
     #[cfg(debug_assertions)]
@@ -699,6 +699,25 @@ impl Runtime {
         };
         self.activity = DeviceStatus { presence, protection };
         self.observe_local_activity(now);
+    }
+
+    fn report_device_status(&mut self, frame: u64, now: Instant, send: impl FnOnce(DeviceStatus) -> bool) {
+        let activity = self.peer_device_status();
+        let changed = self.last_sent_activity.map_or(true, |old| {
+            std::mem::discriminant(&old.presence) != std::mem::discriminant(&activity.presence)
+                || old.protection != activity.protection
+        });
+        // A one-second ticker may run slightly earlier on its second frame.
+        // Waiting for another frame would consume the host's entire freshness
+        // margin and interrupt a continuous idle period. Also send after a stall.
+        let due = self.last_heartbeat.map_or(true, |(last_frame, sent)| {
+            frame.saturating_sub(last_frame) >= DEVICE_STATUS_INTERVAL.as_secs()
+                || now.saturating_duration_since(sent) >= DEVICE_STATUS_INTERVAL
+        });
+        if (changed || due) && send(activity) {
+            self.last_heartbeat = Some((frame, now));
+            self.last_sent_activity = Some(activity);
+        }
     }
 
     fn peer_device_status(&self) -> DeviceStatus {
@@ -2822,7 +2841,7 @@ impl LanApp {
         let _ = self.network.send_for_session(session, "VIDEO_ACTIVITY_REPLY", json!(reply));
     }
 
-    pub fn tick(&self, app: &AppHandle, input: Option<u64>, protection: Option<Protection>) -> bool {
+    pub fn tick(&self, app: &AppHandle, input: Option<u64>, protection: Option<Protection>, frame: u64) -> bool {
         let mut runtime = self.runtime.lock().unwrap();
         if runtime.role == "standalone" {
             return false;
@@ -2894,21 +2913,9 @@ impl LanApp {
             runtime.last_checkpoint = now;
         }
         if runtime.role == "client" {
-            let activity = runtime.peer_device_status();
-            let changed = runtime.last_sent_activity.map_or(true, |old| {
-                std::mem::discriminant(&old.presence) != std::mem::discriminant(&activity.presence)
-                    || old.protection != activity.protection
+            runtime.report_device_status(frame, now, |activity| {
+                self.network.send("DEVICE_STATUS", json!(activity)).is_ok()
             });
-            if changed
-                || runtime
-                    .last_heartbeat
-                    .map_or(true, |t| t.elapsed() >= DEVICE_STATUS_INTERVAL)
-            {
-                if self.network.send("DEVICE_STATUS", json!(activity)).is_ok() {
-                    runtime.last_heartbeat = Some(Instant::now());
-                    runtime.last_sent_activity = Some(activity);
-                }
-            }
             let active = runtime.temporary.is_none();
             drop(runtime);
             if active {
@@ -4444,6 +4451,63 @@ mod tests {
         })).unwrap();
         assert!(matches!(request, Control::Host { device_name: Some(name), ip: Some(ip), port: Some(17687) }
             if name == "Study Mac" && ip == "192.168.1.10"));
+    }
+
+    #[test]
+    fn jittery_device_reports_still_allow_a_shared_natural_break() {
+        let settings = Settings { work_mins: 50, idle_reset_mins: 5, ..Default::default() };
+        let mut core = Core::new(settings, Stats::default());
+        core.e.work_secs = 9 * 60 + 1;
+        let mut client = Runtime::new();
+        let mut host = Runtime::new();
+        let session = Uuid::new_v4();
+        let idle = DeviceStatus { presence: Presence::Idle, protection: None };
+        client.activity = idle;
+        let start = Instant::now();
+
+        // Both tickers run once a second. Sample on the host just before this
+        // frame's report arrives, with up to 40 ms of scheduling jitter.
+        for frame in 0..=310 {
+            let delay = [10, 0, 0, 40, 0, 0][frame as usize % 6];
+            let now = start + Duration::from_millis(frame * 1000 + delay);
+            let peer = host.fresh_client(Some(session), now, MISSED_DEVICE_STATUS).unwrap_or_default();
+            let (sample, _, _) = host.clock.sample(now, idle, [peer]);
+            core.tick_group(sample, None, frame as i64, 1);
+            client.report_device_status(frame, now, |activity| {
+                host.clients.entry(session).or_default().accept_activity(now, activity);
+                true
+            });
+        }
+        // Four minutes after returning, no work from before the absence remains.
+        for second in 311..=550 {
+            core.tick_group(Some(0), None, second, 1);
+        }
+        assert_eq!(core.snapshot().next_break_in, 46 * 60);
+        assert_eq!(core.stats.days.values().map(|day| day.natural_breaks).sum::<u32>(), 1);
+    }
+
+    #[test]
+    fn device_reports_retry_failures_and_send_changes_without_waiting() {
+        let mut client = Runtime::new();
+        let start = Instant::now();
+        let mut reports = Vec::new();
+        for (frame, millis, presence, protection, ok) in [
+            (1, 0, Presence::Active(1), None, true),
+            (2, 990, Presence::Active(2), None, true),
+            (3, 1990, Presence::Active(3), None, true),
+            (4, 3000, Presence::Idle, None, true),
+            (5, 4000, Presence::Idle, Some(Protection::Focus), true),
+            (6, 6700, Presence::Idle, Some(Protection::Focus), false),
+            (7, 7000, Presence::Idle, Some(Protection::Focus), true),
+            (8, 8000, Presence::Idle, Some(Protection::Focus), true),
+        ] {
+            client.activity = DeviceStatus { presence, protection };
+            client.report_device_status(frame, start + Duration::from_millis(millis), |_| {
+                reports.push(frame);
+                ok
+            });
+        }
+        assert_eq!(reports, [1, 3, 4, 5, 6, 7]);
     }
 
     #[test]
