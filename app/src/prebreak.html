@@ -4,23 +4,15 @@
   <meta charset="utf-8" />
   <title>Expanse heads-up</title>
   <link rel="stylesheet" href="css/base.css" />
+  <link rel="stylesheet" href="css/notice-card.css" />
   <style>
     html, body { background: transparent; overflow: hidden; }
     /* the card is centered in its window, and the window is centered on screen,
        so resizing the window never moves the card */
     body { display: flex; justify-content: center; align-items: flex-start; }
-    :root { --e: cubic-bezier(.22,.8,.2,1); --fg: #F1F6F5; --fg-2: rgba(241,246,245,.62); --edge: rgba(255,255,255,.11); }
-    /* Always a dark glass card: it sits over any wallpaper and reads like part of the OS. */
     .card {
       /* flex: none, or the card shrinks to the window and the window is then fitted to it, clipping the buttons */
       flex: none; margin: 26px; padding: 16px 18px 16px 16px; width: max-content; min-width: 360px; max-width: 500px; box-sizing: border-box;
-      color: var(--fg);
-      background:
-        radial-gradient(120% 140% at 0% 0%, rgba(255,255,255,.07), transparent 55%),
-        linear-gradient(180deg, rgba(22, 46, 56, .74), rgba(8, 22, 28, .82));
-      backdrop-filter: blur(30px) saturate(1.8);
-      border: 1px solid var(--edge); border-radius: 24px;
-      box-shadow: inset 0 1px 0 rgba(255,255,255,.07), 0 8px 18px rgba(0,0,0,.28), 0 1px 4px rgba(0,0,0,.18);
       animation: drop .6s var(--e) both;
       overflow: hidden;
     }
@@ -33,16 +25,7 @@
     .msg { font-size: 13px; color: var(--fg-2); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .row { display: flex; align-items: center; gap: 8px; margin-top: 14px; max-height: 40px; overflow: hidden;
       transition: opacity .3s, max-height .45s var(--e), margin .45s var(--e); }
-    .pill {
-      height: 34px; padding: 0 15px; border-radius: 999px; font-size: 13px; font-weight: 600; white-space: nowrap; color: var(--fg);
-      border: 1px solid rgba(255,255,255,.17); background: transparent;
-      transition: background .15s, border-color .15s, transform .1s var(--e);
-    }
-    .pill:hover { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.26); }
-    .pill:active { transform: scale(.96); }
-    .pill:disabled { opacity: .45; cursor: default; }
-    .pill.main { background: rgba(255,255,255,.13); border-color: transparent; }
-    .pill.main:hover { background: rgba(255,255,255,.2); }
+    .pill { height: 34px; padding: 0 15px; font-size: 13px; }
     .skip { margin-left: 2px; border: 0; background: none; color: var(--fg-2); font-size: 12.5px; font-weight: 600; padding: 0 6px; height: 34px; border-radius: 999px; }
     .skip:hover { color: var(--fg); }
     /* compact: just the clock and the time; click to expand */
@@ -55,7 +38,7 @@
   </style>
 </head>
 <body>
-  <div class="card" id="card">
+  <div class="card notice-card" id="card">
     <div class="top">
       <div class="badge" id="badge"></div>
       <div class="txt">

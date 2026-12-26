@@ -1,0 +1,30 @@
+/* Floating notices stay dark over any wallpaper, regardless of the app theme. */
+.notice-card {
+  --fg: #F1F6F5;
+  --fg-2: rgba(241,246,245,.62);
+  --e: cubic-bezier(.22,.8,.2,1);
+  color-scheme: dark;
+  color: var(--fg);
+  background:
+    radial-gradient(120% 140% at 0% 0%, rgba(255,255,255,.07), transparent 55%),
+    linear-gradient(180deg, rgba(22,46,56,.74), rgba(8,22,28,.82));
+  backdrop-filter: blur(30px) saturate(1.8);
+  border: 1px solid rgba(255,255,255,.11);
+  border-radius: 24px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.07), 0 8px 18px rgba(0,0,0,.28), 0 1px 4px rgba(0,0,0,.18);
+}
+
+.notice-card .pill {
+  border-radius: 999px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--fg);
+  border: 1px solid rgba(255,255,255,.17);
+  background: transparent;
+  transition: background .15s, border-color .15s, transform .1s var(--e);
+}
+.notice-card .pill:hover { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.26); }
+.notice-card .pill:active { transform: scale(.96); }
+.notice-card .pill.main { background: rgba(255,255,255,.13); border-color: transparent; }
+.notice-card .pill.main:hover { background: rgba(255,255,255,.2); }
+.notice-card button:disabled { opacity: .45; cursor: default; }

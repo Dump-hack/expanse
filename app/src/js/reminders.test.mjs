@@ -157,7 +157,7 @@ test("simultaneous arrivals play the full blink, posture and card animations bef
   for (const duration of [1900, 1100, 800]) await clock.finish(visible(), duration);
   assert.match(visible().innerHTML, /Water/);
   await clock.custom(visible());
-  assert.equal(visible().className, "group");
+  assert.match(visible().className, /\bgroup\b/);
   await clock.finish(visible(), 260);
   assert.deepEqual(done, []);
   assert.equal(cards.length, 1);
@@ -171,6 +171,31 @@ test("simultaneous arrivals play the full blink, posture and card animations bef
   assert.deepEqual(done, [1, 2, 3].map(id => ["reminder_done", id]));
   assert.equal(cards.length, 0);
   assert.deepEqual(sizes.at(-1), [0, 0]);
+});
+
+test("the glass summary keeps the row action and exposes a close button only for shared reminders", async () => {
+  for (const shared of [false, true]) {
+    const items = [
+      reminder(shared ? 1 : null, "Blink"),
+      { ...reminder(shared ? 2 : null, "Water"), sticky: false },
+    ];
+    const { visible } = await openReminders(() => ({ items, active_ids: shared ? [1, 2] : [] }), {
+      combine: true, setTimeout() {}, action: assert.fail,
+    });
+    await flush();
+    const group = visible();
+    assert.match(group.className, /\bnotice-card\b/);
+    const [header, sticky, transient] = group.children;
+    assert.match(header.querySelector(".done-all").className, /\bmain\b/);
+    assert.match(sticky.querySelector(".done").innerHTML, /Done/);
+    assert.equal(transient.querySelector(".done").innerHTML, "OK");
+    for (const row of [sticky, transient]) {
+      assert.doesNotMatch(row.className, /\bnotice-card\b/, "rows share the summary's surface");
+      const close = row.querySelector(".sync-dismiss");
+      assert.equal(!!close, shared);
+      if (shared) assert.equal(close["aria-label"], "Dismiss reminder");
+    }
+  }
 });
 
 test("a later arrival joins the open bubble and stays out of a previous bulk click", async () => {
@@ -247,12 +272,14 @@ test("a single sticky reminder keeps its own visual and a Done button in either 
       });
       const el = visible();
       assert.equal(el.inert, true);
+      assert.equal(el.className.includes("notice-card"), id === "Water");
       assert.equal(el.querySelector(".done-pill"), undefined);
       const durations = id === "blink" ? [1000, 1900, 200] : id === "posture" ? [1900, 1100] : [520, 2000];
       for (const duration of durations) await clock.finish(el, duration);
       assert.equal(visible(), el);
       assert.equal(el.inert, false);
       assert.match(el.className, /still waiting/);
+      assert.match(el.querySelector(".done-pill").className, /\bnotice-card\b/);
       assert.match(el.querySelector(".done-pill").innerHTML, /Done/);
       assert.equal(el.querySelector(".sync-dismiss"), undefined);
       assert.equal(el.querySelector(".done"), undefined);
@@ -348,7 +375,7 @@ test("the next delivery uses the new grouping setting without replaying older re
   await clock.custom(visible());
   await clock.custom(visible());
   await clock.finish(visible(), 260);
-  assert.equal(visible().className, "group");
+  assert.match(visible().className, /\bgroup\b/);
 
   combine = false;
   items.push(reminder(null, "Stretch"));

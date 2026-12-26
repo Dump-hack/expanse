@@ -85,7 +85,7 @@ Rust 352 项通过，4 项既有忽略。前端 63 项通过。使用单机临�
 
 ### 实现与后续计时
 
-修改前，[预告](../app/src/prebreak.html#L192)与[托盘](../app/src/js/tray-current.js#L223)都通过 [Tauri action](../app/src-tauri/src/lib.rs#L1669) 分发到 [timer_action_on](../app/src-tauri/src/lib.rs#L1420)。协同请求由[主机校验、去重并执行](../app/src-tauri/src/lan_app.rs#L2328)。当时只有托盘另带[会话、周期和目标阶段](../app/src-tauri/src/lan_app.rs#L2185)。托盘连续加时按顺序提交，预告在等待回执时只接受一次操作。
+修改前，[预告](../app/src/prebreak.html#L175)与[托盘](../app/src/js/tray-current.js#L223)都通过 [Tauri action](../app/src-tauri/src/lib.rs#L1669) 分发到 [timer_action_on](../app/src-tauri/src/lib.rs#L1420)。协同请求由[主机校验、去重并执行](../app/src-tauri/src/lan_app.rs#L2328)。当时只有托盘另带[会话、周期和目标阶段](../app/src-tauri/src/lan_app.rs#L2185)。托盘连续加时按顺序提交，预告在等待回执时只接受一次操作。
 
 - [提前开始计划休息](../app/src-tauri/src/engine.rs#L1475)与[手动休息](../app/src-tauri/src/engine.rs#L1576)共用启动和[结算](../app/src-tauri/src/engine.rs#L1527)代码。完整休息后，两者都重置普通工作倒计时。计划短休息会累计一次，计划长休息会清零短休息次数，手动休息不改变该计数。计划专注休息会推进轮次或结束会话。若专注还剩 55 秒时改用托盘手动休息，休息完成后专注仍剩 55 秒，随后会再预告并进入专注休息。
 - 逐秒测试中，平衡模式下计划短休息开始 15 秒后跳过，下一轮从 50:00 开始。相同时点过早结束手动休息，原倒计时从 00:55 继续，下一秒又能看到预告。单机和协同窗口都复现了过早结束手动休息后重新预告。
@@ -129,3 +129,11 @@ Rust 352 项通过，4 项既有忽略。前端 63 项通过。使用单机临�
 - Parallels Windows 11 ARM64（26300）单机通过 11 个用例，覆盖两个入口的三档加时、跳过、计划长休息和预告前的手动短休息。
 - 使用独立的 1.1.0 dev 测试副本预置工作进度并模拟持续活跃，由正常计时触发预告，测试入口打开托盘，通过实际 WebView 的按钮 `click()` 提交。核对后端执行次数、前后状态和窗口快照。休息开始后，待按钮可用即提前结束，未逐轮等待 5 至 20 分钟。双机联测后仅调整了预告提示语的切换，该项分别在 macOS 和 Windows 单机复测。本轮未测鼠标坐标命中、断网接续或新版 Windows 与 Mac 联机。
 - 前端 73 项通过。macOS Rust 374 项通过、4 项按原标记忽略。逐秒验证[普通和专注倒计时再次预告并准时触发](../app/src-tauri/src/engine_tests.rs#L404)、[加时后恰好等于预告时长](../app/src-tauri/src/engine_tests.rs#L435)以及[主机拒绝已过期的提前休息请求](../app/src-tauri/src/lan_app.rs#L4727)。macOS dev 构建及签名校验通过。
+
+## 2026-12-26 · 预告与健康提醒共用卡片样式
+
+[休息预告](../app/src/prebreak.html)和[健康提醒](../app/src/reminders.html)改用[同一份卡片样式](../app/src/css/notice-card.css)。本轮检查两种主题、窗口尺寸、加时和跳过。健康提醒的单项、合并与跨设备结果见[FR-06 复测](Yonder_LAN_Sync_P0_验收记录.md#wellness-glass)。
+
+- macOS 27.3、macOS 15.7.3 和 Windows 11 ARM64 虚拟机分别在单机模式下运行 1.1.0 dev。预置还剩 58 秒，等待预告窗口展开，逐端对比浅色及深色主题的背景、边框、圆角、按钮和尺寸。两种主题的计算样式相同，按钮未裁切，背景渐变与喝水胶囊一致。
+- 六轮均在实际 WebView 触发「+1 分」，随后点「跳过」。两种主题下，主机 Mac 与 Windows 均从 57 秒读到 116 秒，另一台 Mac 从 56 秒读到 116 秒。两次读数间倒计时继续推进。跳过后预告都收起，剩余时间重置为 3000 秒。
+- 本轮沿用前述隔离与计时预置方法，按键通过页面的 `click()` 触发。未改预告事件处理和后端计时，其他入口的按钮逻辑由自动化用例回归。
