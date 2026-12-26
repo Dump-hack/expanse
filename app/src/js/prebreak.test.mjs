@@ -10,7 +10,7 @@ async function openCard(action, nextBreak = 1200, { preview = true, lead = 60 } 
   const buttons = [...html.matchAll(/<button [^>]*data-snooze="(\d+)"/g)]
     .map(([, snooze]) => ({ dataset: { snooze } }));
   const elements = {
-    card: { offsetWidth: 400, offsetHeight: 126, addEventListener() {} },
+    card: { offsetWidth: 400, offsetHeight: 126, addEventListener() {}, classList: { contains: () => false } },
     badge: {}, msg: {}, count: {}, now: {},
     skip: { addEventListener(type, fn) { this["on" + type] = fn; } },
   };
@@ -34,7 +34,7 @@ async function openCard(action, nextBreak = 1200, { preview = true, lead = 60 } 
   });
   const click = id => (elements[id] ?? buttons.find(b => b.dataset.snooze === id))
     .onclick({ stopPropagation() {} });
-  return { click, sizes, context, buttons, update: patch => render({ ...state, ...patch }) };
+  return { click, sizes, context, buttons, message: elements.msg, update: patch => render({ ...state, ...patch }) };
 }
 
 const actions = [
@@ -113,4 +113,16 @@ test("a two-minute heads-up stays usable after +1 inside its lead and respects e
   assert.ok(buttons.every(b => b.disabled));
   update({});
   assert.ok(buttons.every(b => !b.disabled));
+});
+
+test("adding a minute in the last ten seconds resets the imminent break message until it is due again", async () => {
+  const { click, update, message } = await openCard(async () => true, 55, { preview: false, lead: 120 });
+  const initial = message.textContent;
+  update({ next_break_in: 9 });
+  assert.equal(message.textContent, "Starting in a few seconds.");
+  await click("1");
+  update({ next_break_in: 69 });
+  assert.equal(message.textContent, initial);
+  update({ next_break_in: 10 });
+  assert.equal(message.textContent, "Starting in a few seconds.");
 });

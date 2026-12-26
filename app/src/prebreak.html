@@ -93,7 +93,8 @@
       "A short break is coming up.",
       "Save your work, a breather is near.",
     ];
-    $("msg").textContent = t(MESSAGES[Math.floor(Math.random() * MESSAGES.length)]);
+    const initialMessage = t(MESSAGES[Math.floor(Math.random() * MESSAGES.length)]);
+    $("msg").textContent = initialMessage;
 
     const fitTo = (r) => invoke("fit_window", { width: Math.ceil(r.width + 53), height: Math.ceil(r.height + 53), align: "center" });
     // Layout size, not getBoundingClientRect: that one includes the drop-in scale animation.
@@ -147,7 +148,12 @@
       $("count").textContent = `${pad(Math.floor(left / 60))}:${pad(left % 60)}`;
       // the hand sweeps once around as the break approaches
       setClock(card, 1 - Math.min(1, left / lead));
-      if (left <= 10 && !finalShown) {
+      // Adding time can keep this same card open past the final countdown.
+      if (left > 10 && finalShown) {
+        finalShown = false;
+        holdingShown = false;
+        $("msg").textContent = initialMessage;
+      } else if (left <= 10 && !finalShown) {
         finalShown = true;
         $("msg").textContent = t(s.next_is_long ? "Long break in a few seconds." : "Starting in a few seconds.");
         if (card.classList.contains("mini")) mini(false);
