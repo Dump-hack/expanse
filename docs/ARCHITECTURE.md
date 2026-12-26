@@ -27,7 +27,9 @@ flowchart TD
 
 **计时由 Rust 驱动。** 后台线程 `spawn_ticker` 约每秒读取输入空闲时长与智能暂停状态，交给 `Core::tick`。`Core` 持有设置、统计和计时状态。它更新内存中的数据，并返回一组待执行的操作（`Effect`）。主模块释放核心状态的互斥锁后执行这些操作，例如显示预告、打开休息窗口或保存统计。随后它更新托盘，并向已打开的 WebView 广播状态快照（`Snapshot`）。[计时状态机](../app/src-tauri/src/engine.rs) · [线程、效果执行与广播](../app/src-tauri/src/lib.rs)
 
-**从“立即休息”按钮可以追到两端的源码。** 托盘弹窗点击该按钮后，JavaScript 把 `take_break` 作为参数传给 Tauri 的 `action` 命令。Rust 的 `run_action` 调用 `Core::take_break_now`，引擎返回 `Effect::StartBreak`。在使用休息覆盖层时，主模块为每块显示器打开加载 `break.html` 的窗口。该页通过 `get_state` 取初始快照，之后监听 `state` 更新倒计时。选择「仅通知」样式时，主模块改发系统通知。[按钮](../app/src/popover.html) · [JS 通信封装](../app/src/js/api.js) · [Rust 命令处理](../app/src-tauri/src/lib.rs) · [休息页渲染](../app/src/js/break.js)
+**托盘和正式预告卡片共用计时动作。** 托盘发送 `take_break`。当发起设备上的 `prebreak` 窗口可见时，Tauri 将它转为预告使用的 `start_now`，提前执行计划休息。其他情况下保留手动短休息。设置预览使用独立的 `prebreak-preview` 窗口，鼠标旁提示使用 `cursor`。两者都不会触发托盘切换。[窗口创建](../app/src-tauri/src/lib.rs#L427) · [操作入口](../app/src-tauri/src/lib.rs#L1694)
+
+引擎返回 `Effect::StartBreak` 后，主模块为每块显示器打开加载 `break.html` 的窗口。该页通过 `get_state` 取初始快照，之后监听 `state` 更新倒计时。选择「仅通知」样式时，主模块改发系统通知。[休息页渲染](../app/src/js/break.js)
 
 ## 2. 桌面界面
 

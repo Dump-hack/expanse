@@ -424,20 +424,21 @@ fn size_on(win: &WebviewWindow, to: f64, fallback: (u32, u32)) -> (u32, u32) {
 }
 
 /// The heads-up before a break, in the style picked in Settings.
-fn show_heads_up(app: &AppHandle) {
+fn show_heads_up(app: &AppHandle, preview: bool) {
     let card = state(app).core.lock().unwrap().settings.prebreak_style == "card";
-    if card {
-        show_prebreak(app);
-    } else {
-        show_cursor_pill(app);
+    if !preview {
+        close_window(app, "prebreak-preview");
     }
-}
-
-fn show_prebreak(app: &AppHandle) {
-    if app.get_webview_window("prebreak").is_some() {
+    if !card {
+        return show_cursor_pill(app);
+    }
+    if app.get_webview_window("prebreak").is_some()
+        || (preview && app.get_webview_window("prebreak-preview").is_some())
+    {
         return;
     }
-    if let Some(w) = floating_window(app, "prebreak", "prebreak.html", 400.0, 140.0) {
+    let label = if preview { "prebreak-preview" } else { "prebreak" };
+    if let Some(w) = floating_window(app, label, "prebreak.html", 400.0, 140.0) {
         place_top(app, &w, false);
         // shown by the page (fit_window) once it has laid out, so no empty frame flashes
     }
@@ -946,10 +947,18 @@ fn notify_break_quiet(app: &AppHandle) {
     }
 }
 
+const HEADS_UP_WINDOWS: [&str; 3] = ["prebreak", "prebreak-preview", "cursor"];
+
+fn close_heads_up(app: &AppHandle) {
+    for label in HEADS_UP_WINDOWS {
+        close_window(app, label);
+    }
+}
+
 fn start_break_windows(app: &AppHandle) {
     // The heads-up card and the cursor countdown go away when a break starts, and must be
     // gone from the screen before we photograph the desktop.
-    let overlays: Vec<&str> = ["prebreak", "cursor"].into_iter().filter(|l| app.get_webview_window(l).is_some()).collect();
+    let overlays: Vec<&str> = HEADS_UP_WINDOWS.into_iter().filter(|l| app.get_webview_window(l).is_some()).collect();
     for label in &overlays {
         close_window(app, label);
     }
@@ -1226,12 +1235,9 @@ fn apply(app: &AppHandle, fx: Vec<Effect>) {
         match f {
             Effect::ShowPrebreak => {
                 log_debug!("heads-up shown");
-                show_heads_up(app)
+                show_heads_up(app, false)
             }
-            Effect::HidePrebreak => {
-                close_window(app, "prebreak");
-                close_window(app, "cursor");
-            }
+            Effect::HidePrebreak => close_heads_up(app),
             Effect::StartBreak => {
                 #[cfg(debug_assertions)]
                 {
@@ -1462,7 +1468,7 @@ fn run_local_action(app: &AppHandle, name: &str, arg: Option<i64>) {
             evening_tick(app);
         }
         "lock" => platform::lock_screen(),
-        "test_prebreak" => show_heads_up(app),
+        "test_prebreak" => show_heads_up(app, true),
         "test_reminder" => {
             let r = state(app).core.lock().unwrap().settings.wellness.posture.clone();
             show_reminders(app, vec![r]);
@@ -1685,9 +1691,18 @@ async fn action(
             }
             return state(&app).lan.lock_break_screens(&app, break_id).map(|_| None);
         }
-        let result = state(&app).lan.timer_action(&app, &name, arg, break_id, occurrence_id, true, tray_context.as_ref())
+        // Only a real card on the requesting device changes the tray shortcut.
+        // A cursor pill, settings preview, CLI or hotkey keeps its own behavior.
+        let name = if window.label() == "popover" && name == "take_break"
+            && app.get_webview_window("prebreak").is_some_and(|w| w.is_visible().unwrap_or(false))
+        {
+            "start_now"
+        } else {
+            name.as_str()
+        };
+        let result = state(&app).lan.timer_action(&app, name, arg, break_id, occurrence_id, true, tray_context.as_ref())
             .unwrap_or_else(|| {
-                run_local_action(&app, &name, arg);
+                run_local_action(&app, name, arg);
                 Ok(None)
             });
         if result.is_ok() && name == "reminder_done" && occurrence_id.is_none() && window.label() == "reminders" {

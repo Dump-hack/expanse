@@ -84,6 +84,7 @@
     $("badge").innerHTML = clockBadge(44);
     if (settings.skip_difficulty === "hardcore") document.querySelectorAll("[data-snooze],#skip").forEach((b) => b.remove());
 
+    const preview = window.__TAURI__.window.getCurrentWindow().label === "prebreak-preview";
     const MESSAGES = [
       "Almost time. Wrap up your thought.",
       "Finish your sentence. Your eyes are next.",
@@ -157,7 +158,6 @@
     render(first);
     listen("state", render);
     const close = () => invoke("fit_window", { width: 0, height: 0 });
-    const preview = first.next_break_in > first.prebreak_secs + 5;
     let previewTimer = preview ? setTimeout(close, 9000) : null;
     if (settings.sound_enabled) playSound("pop", settings.volume * 0.6);
 

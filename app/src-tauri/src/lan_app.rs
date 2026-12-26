@@ -1480,8 +1480,7 @@ impl LanApp {
         drop(core);
         drop(runtime);
         super::end_break_windows(app, 0);
-        super::close_window(app, "prebreak");
-        super::close_window(app, "cursor");
+        super::close_heads_up(app);
         super::refresh_local_settings(app);
         Ok(())
     }
@@ -1969,8 +1968,7 @@ impl LanApp {
             }
             super::end_break_windows(app, 0);
         }
-        super::close_window(app, "prebreak");
-        super::close_window(app, "cursor");
+        super::close_heads_up(app);
         let _ = app.emit("sync-reminders", Vec::<u64>::new());
         super::refresh_local_settings(app);
         drop(_presentation);
@@ -3923,13 +3921,14 @@ fn validate_tray_action(core: &Core, name: &str, arg: Option<i64>) -> Result<(),
     match name {
         "extend_break_countdown" => return validate_extend(core, arg),
         "pause" if matches!(arg, None | Some(30 | 60 | 120)) => {}
-        "take_break" | "skip" | "resume" | "pause_tomorrow" | "toggle_focus" if arg.is_none() => {}
+        "take_break" | "start_now" | "skip" | "resume" | "pause_tomorrow" | "toggle_focus" if arg.is_none() => {}
         _ => return Err("Invalid timer action"),
     }
     match name {
-        "take_break" | "skip" | "pause" | "pause_tomorrow" | "resume" if core.e.brk.is_some() => {
+        "take_break" | "start_now" | "skip" | "pause" | "pause_tomorrow" | "resume" if core.e.brk.is_some() => {
             Err("A break is already running")
         }
+        "start_now" if !core.e.prebreak_shown => Err("State updated"),
         "skip" if core.settings.skip_difficulty == "hardcore" => Err("This break cannot be skipped yet"),
         "pause" | "pause_tomorrow" if core.e.pause.is_some() => Err("State updated"),
         "resume" if core.e.pause.is_none() => Err("State updated"),
@@ -3957,6 +3956,9 @@ fn validate_action(
             return Err("State updated");
         }
         if let Some(target) = &request.tray_target {
+            if request.name == "start_now" && !group.prebreak_visible {
+                return Err("State updated");
+            }
             let actual = TrayActionTarget::from(&core.snapshot());
             if target.phase != actual.phase
                 || (target.next_kind.is_some() && target.next_kind != actual.next_kind)
@@ -4719,6 +4721,37 @@ mod tests {
             new_authority("test".into(), &settings),
             Core::new(settings, Stats::default()),
         )
+    }
+
+    #[test]
+    fn scheduled_start_requires_a_current_warning_and_valid_card_target() {
+        let (mut group, mut core) = heads_up_fixture();
+        let mut request = ActionRequest {
+            request_id: "warned-break".into(),
+            host_epoch: group.host_epoch,
+            cycle_id: group.cycle_id,
+            break_id: None,
+            occurrence_id: None,
+            name: "start_now".into(),
+            arg: None,
+            tray_target: Some((&core.snapshot()).into()),
+        };
+        assert!(validate_action(&group, &core, &request).is_err());
+        for second in 1..=65 {
+            group.update_prebreak(&core.tick_group(Some(0), None, second, 1));
+        }
+        assert_eq!(core.snapshot().next_break_in, 55);
+        assert_eq!(validate_action(&group, &core, &request), Ok(()));
+        request.cycle_id += 1;
+        assert_eq!(validate_action(&group, &core, &request), Err("State updated"));
+        request.cycle_id -= 1;
+        request.arg = Some(5);
+        assert!(validate_action(&group, &core, &request).is_err());
+        request.arg = None;
+        group.update_prebreak(&crate::timer_action_on(&mut core, "extend_break_countdown", Some(1)));
+        assert_eq!(core.snapshot().next_break_in, 115);
+        assert!(!group.prebreak_visible);
+        assert_eq!(validate_action(&group, &core, &request), Err("State updated"));
     }
 
     #[test]
