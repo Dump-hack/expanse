@@ -194,6 +194,7 @@ test("a later arrival joins the open bubble and stays out of a previous bulk cli
   await flush();
   const [group] = cards;
   assert.equal(group.children.length, 3);
+  assert.equal(group["data-count"], "2");
   const completing = group.children[0].querySelector(".done-all").onclick();
   items.push(reminder(3, "Walk"));
   active_ids = [1, 3]; // Another device already completed Stretch.
@@ -222,10 +223,13 @@ test("dismissing one row does not credit it, and a failed completion can be retr
   });
   await flush();
   const [, water, walk] = cards[0].children;
+  assert.equal(cards[0]["data-count"], "2");
   await water.querySelector(".sync-dismiss").onclick({ stopPropagation() {} });
+  assert.equal(cards[0]["data-count"], "1");
   const button = walk.querySelector(".done");
   await button.onclick();
   assert.equal(button.disabled, false);
+  assert.equal(cards[0]["data-count"], "1");
   assert.equal(cards[0].children[1], walk);
   await button.onclick();
   assert.deepEqual(requests, [["reminder_dismiss", 4], ["reminder_done", 5], ["reminder_done", 5]]);

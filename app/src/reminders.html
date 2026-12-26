@@ -77,7 +77,7 @@
     }
     .group header { display: flex; justify-content: space-between; align-items: center; padding: 11px 0; font-weight: 650; }
     .group .done-all { border-radius: 999px; font-size: 12px; padding: 5px 12px; }
-    .group:has(.card:only-of-type) .done-all { visibility: hidden; }
+    .group[data-count="1"] .done-all { visibility: hidden; }
     .group .card {
       background: none; backdrop-filter: none; border: 0; border-top: 1px solid var(--line);
       box-shadow: none; border-radius: 0; margin: 0; padding: 10px 0; gap: 8px;
@@ -226,6 +226,12 @@
       return ok;
     }
 
+    function updateGroupCount() {
+      // Older WebKit can keep :has(:only-of-type) stale after a row is removed.
+      // Only the header is not a reminder.
+      group.setAttribute("data-count", String(group.children.length - 1));
+    }
+
     function discard(item) {
       if (!active.includes(item)) return;
       active.splice(active.indexOf(item), 1);
@@ -233,6 +239,7 @@
       if (group && item.el) {
         // Keep an existing summary stable even when only one row remains.
         item.el.remove();
+        updateGroupCount();
         if (!active.some(other => other.el)) {
           for (const a of group.getAnimations()) a.cancel();
           group.remove();
@@ -261,6 +268,7 @@
         el.appendChild(dismiss);
       }
       group.appendChild(el);
+      updateGroupCount();
       setBusy(item, !!item.busy);
     }
 
