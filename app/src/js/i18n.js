@@ -47,6 +47,8 @@ export async function initI18n(setting = "system") {
   }
   for (const [key, value] of Object.entries(dict)) {
     if (!key.includes("{")) continue;
+    // A free-form capture before a unit would translate reminder text like "Stretch" as hours.
+    const compactDuration = ["{n}h", "{n}m", "{n}s", "{h}h {m}m"].includes(key);
     const names = [];
     const src = key
       .split(/(\{\w+\})/)
@@ -54,7 +56,7 @@ export async function initI18n(setting = "system") {
         const m = part.match(/^\{(\w+)\}$/);
         if (m) {
           names.push(m[1]);
-          return "(.+?)";
+          return compactDuration ? "(\\d+(?:[.,]\\d+)?)" : "(.+?)";
         }
         return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       })
