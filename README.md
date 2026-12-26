@@ -89,7 +89,8 @@ The setting syncs across your sharing group. When one Mac detects visible playba
 
 - Choose a full-screen break, a gentle overlay, or a notification. Set how easy it is to skip a break, or lock your Mac when a break begins.
 - Run focus sessions alongside eye breaks. Expanse can merge an eye break with a nearby focus break so you step away once.
-- Add reminders to drink water or stretch, and keep them visible until you mark them done. On Mac, clicking **Done** or the smiley face in a blink reminder keeps Settings in the background.
+- Set **Stay until done** separately for blink, posture and custom reminders such as drinking water. A single reminder fades out after its animation unless you keep it visible. In that case, **Done** appears below the graphic. On Mac, clicking **Done** or the blink reminder’s smiley face keeps Settings in the background.
+- Each new reminder plays once in due order. With **Combine due reminders** on, a summary appears only when at least two reminders are pending. Rows without **Stay until done** disappear after five seconds. With grouping off, the animations play first, then you can mark the reminders you kept visible as done one at a time.
 - Automate breaks with links such as `expanse://pause/30` and `expanse://resume`.
 - Use Expanse in English or Simplified Chinese. The Chinese name is **憩眺**.
 

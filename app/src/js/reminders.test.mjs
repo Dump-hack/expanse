@@ -22,10 +22,12 @@ async function openReminders(take, { combine = false, action, playSound, animate
     createElement: () => ({
       children: [],
       parts: new Map(),
+      get classList() {
+        return { add: (...names) => { this.className = [...new Set([...this.className.split(" "), ...names])].join(" "); } };
+      },
       setAttribute(name, value) { this[name] = value; },
       appendChild(el) { this.children.push(el); el.parent = this; },
       querySelector(selector) {
-        if (selector === ".done" && this.className.startsWith("card ")) return this.done ??= {};
         if ([".tube", ".orb", ".shaft", ".chev", ".eye1", ".eye2"].includes(selector)) {
           if (!this.parts.has(selector)) this.parts.set(selector, { owner: this, animate: this.animate });
           return this.parts.get(selector);
@@ -36,7 +38,7 @@ async function openReminders(take, { combine = false, action, playSound, animate
         assert.equal(selector, ".eye");
         return [this.querySelector(".eye1"), this.querySelector(".eye2")];
       },
-      animate: animate ?? (() => ({ finished: combine ? Promise.resolve() : new Promise(() => {}) })),
+      animate: animate ?? (() => ({ finished: Promise.resolve() })),
       getAnimations() { return [this, ...this.parts.values()].map(el => el.animation).filter(Boolean); },
       remove() {
         const list = this.parent?.children ?? cards;
@@ -81,6 +83,9 @@ function stepAnimations() {
       steps.push(step);
       return animation;
     },
+    async custom(el, pin = false) {
+      for (const duration of pin ? [520, 2000] : [520, 2000, 380]) await this.finish(el, duration);
+    },
     async finish(el, duration) {
       assert.ok(steps.length, "expected an animation");
       for (const step of steps.splice(0)) {
@@ -103,9 +108,9 @@ test("a later reminder gets the screen to itself before the pending list returns
     action: async (_, __, { occurrenceId }) => { actions.push(occurrenceId); return true; },
   });
   assert.match(visible().innerHTML, /Water/);
-  await clock.finish(visible());
+  await clock.custom(visible());
   assert.match(visible().innerHTML, /Stretch/);
-  await clock.finish(visible());
+  await clock.custom(visible());
   const group = visible();
   await clock.finish(group, 260);
   items.push(reminder(3, "Walk"));
@@ -118,9 +123,9 @@ test("a later reminder gets the screen to itself before the pending list returns
   const preview = visible();
   assert.notEqual(preview, group);
   assert.match(preview.innerHTML, /Walk/);
-  assert.equal(preview.querySelector(".done").hidden, true);
+  assert.equal(preview.querySelector(".done"), undefined);
   assert.equal(group.hidden, true);
-  await clock.finish(preview);
+  await clock.custom(preview);
   await clock.finish(group, 260);
   assert.equal(visible(), group);
   assert.equal(group.inert, false);
@@ -151,7 +156,7 @@ test("simultaneous arrivals play the full blink, posture and card animations bef
   assert.equal(visible().className, "stage posture");
   for (const duration of [1900, 1100, 800]) await clock.finish(visible(), duration);
   assert.match(visible().innerHTML, /Water/);
-  await clock.finish(visible(), 2900);
+  await clock.custom(visible());
   assert.equal(visible().className, "group");
   await clock.finish(visible(), 260);
   assert.deepEqual(done, []);
@@ -181,7 +186,8 @@ test("a later arrival joins the open bubble and stays out of a previous bulk cli
     },
   });
   await flush();
-  assert.match(cards[0].children[1].innerHTML, /Water/);
+  assert.match(cards[0].innerHTML, /Water/);
+  assert.ok(cards[0].querySelector(".done-pill"));
   items.push(reminder(2, "Stretch"));
   active_ids.push(2);
   await emit("reminders-updated");
@@ -196,9 +202,9 @@ test("a later arrival joins the open bubble and stays out of a previous bulk cli
   await completing;
   await flush();
   assert.deepEqual(done, [1]);
-  assert.equal(cards[0].children.length, 2);
-  assert.match(cards[0].children[1].innerHTML, /Walk/);
-  await cards[0].children[1].querySelector(".done").onclick();
+  assert.match(cards[0].innerHTML, /Walk/);
+  await cards[0].onclick();
+  await flush();
   assert.deepEqual(done, [1, 3]);
   assert.equal(cards.length, 0);
 });
@@ -226,26 +232,155 @@ test("dismissing one row does not credit it, and a failed completion can be retr
   assert.equal(cards.length, 0);
 });
 
-test("a single local reminder animates before its row, and completed rows never reappear", async () => {
-  const items = [reminder(null, "Water")];
+test("a single sticky reminder keeps its own visual and a Done button in either mode", async () => {
+  for (const combine of [false, true]) {
+    for (const id of ["blink", "posture", "Water"]) {
+      const clock = stepAnimations(), actions = [];
+      const r = reminder(id === "Water" ? null : 1, id);
+      const { cards, visible, sizes } = await openReminders(() => ({ items: [r], active_ids: [1] }), {
+        combine, animate: clock.animate,
+        action: async (name, _, args) => { actions.push([name, args.reminderId, args.occurrenceId]); return true; },
+      });
+      const el = visible();
+      assert.equal(el.inert, true);
+      assert.equal(el.querySelector(".done-pill"), undefined);
+      const durations = id === "blink" ? [1000, 1900, 200] : id === "posture" ? [1900, 1100] : [520, 2000];
+      for (const duration of durations) await clock.finish(el, duration);
+      assert.equal(visible(), el);
+      assert.equal(el.inert, false);
+      assert.match(el.className, /still waiting/);
+      assert.match(el.querySelector(".done-pill").innerHTML, /Done/);
+      assert.equal(el.querySelector(".sync-dismiss"), undefined);
+      assert.equal(el.querySelector(".done"), undefined);
+      assert.equal(clock.steps.length, 0);
+      await Promise.all([el.onclick(), el.onclick()]);
+      await clock.finish(el, 180);
+      assert.deepEqual(actions, [["reminder_done", id, r.occurrence_id]]);
+      assert.equal(cards.length, 0);
+      assert.deepEqual(sizes.at(-1), [0, 0]);
+    }
+  }
+});
+
+test("one transient reminder ends with its animation, with no card, click or timer", async () => {
+  for (const combine of [false, true]) {
+    for (const id of ["blink", "posture", "Water"]) {
+      const clock = stepAnimations();
+      const { visible, cards, sizes } = await openReminders(() => ({
+        items: [{ ...reminder(6, id), sticky: false }], active_ids: [6],
+      }), { combine, animate: clock.animate, action: assert.fail, setTimeout: assert.fail });
+      const el = visible();
+      assert.ok(!el.querySelector(".sync-dismiss") && !el.querySelector(".done-pill") && !el.querySelector(".done"));
+      const durations = id === "blink" ? [1000, 1900, 200, 800] : id === "posture" ? [1900, 1100, 800] : [520, 2000, 380];
+      for (const duration of durations) await clock.finish(el, duration);
+      assert.equal(cards.length, 0);
+      assert.deepEqual(sizes.at(-1), [0, 0]);
+    }
+  }
+});
+
+test("separate reminders play every animation before waiting for individual completions", async () => {
+  for (const sticky of [false, true]) {
+    const clock = stepAnimations(), done = [];
+    const items = ["Water", "Walk", "Stretch"].map((id, i) => ({ ...reminder(i + 1, id), sticky }));
+    const { visible, cards, sizes } = await openReminders(() => ({ items, active_ids: [1, 2, 3] }), {
+      animate: clock.animate, action: async (_, __, args) => { done.push(args.occurrenceId); return true; },
+    });
+    for (const r of items) {
+      assert.equal(visible().title, r.title);
+      assert.equal(visible().inert, true);
+      await clock.custom(visible());
+    }
+    assert.deepEqual(done, []);
+    if (sticky) for (const r of items) {
+      const el = visible();
+      assert.equal(el.title, r.title);
+      assert.ok(el.querySelector(".done-pill"));
+      assert.equal(el.querySelector(".sync-dismiss"), undefined);
+      await clock.finish(el, 260);
+      await el.onclick();
+      await clock.finish(el, 180);
+    }
+    assert.deepEqual(done, sticky ? [1, 2, 3] : []);
+    assert.equal(cards.length, 0);
+    assert.deepEqual(sizes.at(-1), [0, 0]);
+  }
+});
+
+test("a newcomer preempts a static reminder and never replays an unfinished reminder", async () => {
+  for (const combine of [false, true]) {
+    const clock = stepAnimations();
+    const items = [reminder(null, "Water")];
+    const { emit, visible } = await openReminders(() => ({ items: items.splice(0), active_ids: [] }),
+      { combine, animate: clock.animate, action: async () => true });
+    const original = visible();
+    await clock.custom(original, true);
+    items.push(reminder(null, "Water"));
+    await emit("reminders-updated");
+    await flush();
+    assert.equal(clock.steps.length, 0);
+    items.push({ ...reminder(null, "Walk"), sticky: combine }, reminder(null, "Water"));
+    await emit("reminders-updated");
+    await clock.finish(original, 180);
+    assert.equal(visible().title, "Walk");
+    await clock.custom(visible());
+    await clock.finish(visible(), 260);
+    if (combine) {
+      assert.deepEqual(visible().children.slice(1).map(el => el.title), ["Water", "Walk"]);
+    } else {
+      assert.equal(visible().title, "Water");
+      assert.ok(visible().querySelector(".done-pill"));
+    }
+    assert.equal(clock.steps.length, 0);
+  }
+});
+
+test("the next delivery uses the new grouping setting without replaying older reminders", async () => {
   const clock = stepAnimations();
-  const { cards, visible, emit } = await openReminders(() => ({ items: items.splice(0), active_ids: [] }), {
-    combine: true, action: async () => true, animate: clock.animate,
-  });
-  assert.match(visible().innerHTML, /Water/);
-  assert.equal(visible().inert, true);
-  await clock.finish(visible());
+  const items = [reminder(null, "Water"), reminder(null, "Tea")];
+  let combine = true;
+  const { emit, visible } = await openReminders(() => ({ items: items.splice(0), active_ids: [], combine }),
+    { animate: clock.animate, action: assert.fail });
+  await clock.custom(visible());
+  await clock.custom(visible());
+  await clock.finish(visible(), 260);
   assert.equal(visible().className, "group");
-  await clock.finish(visible());
-  await visible().children[1].querySelector(".done").onclick();
-  assert.equal(cards.length, 0);
+
+  combine = false;
   items.push(reminder(null, "Stretch"));
   await emit("reminders-updated");
-  assert.match(visible().innerHTML, /Stretch/);
-  await clock.finish(visible());
-  await clock.finish(visible());
-  assert.equal(visible().children.length, 2);
-  assert.match(visible().children[1].innerHTML, /Stretch/);
+  await clock.finish(visible(), 180);
+  assert.equal(visible().title, "Stretch");
+  await clock.custom(visible());
+  await clock.finish(visible(), 260);
+  assert.equal(visible().title, "Water");
+  assert.ok(visible().querySelector(".done-pill"));
+
+  combine = true;
+  items.push(reminder(null, "Walk"));
+  await emit("reminders-updated");
+  await clock.finish(visible(), 180);
+  assert.equal(visible().title, "Walk");
+  await clock.custom(visible());
+  await clock.finish(visible(), 260);
+  assert.deepEqual(visible().children.slice(1).map(row => row.title), ["Water", "Tea", "Stretch", "Walk"]);
+  assert.equal(clock.steps.length, 0);
+});
+
+test("an expired shared single fades out without sending a completion", async () => {
+  const clock = stepAnimations();
+  const items = [reminder(12, "Water")];
+  let active_ids = [12];
+  const { cards, sizes, emit, visible } = await openReminders(() => ({ items: items.splice(0), active_ids }),
+    { combine: true, animate: clock.animate, action: assert.fail });
+  const single = visible();
+  await clock.custom(single, true);
+  assert.ok(single.querySelector(".done-pill"));
+  active_ids = [];
+  await emit("sync-reminders", active_ids);
+  await clock.finish(single, 180);
+  assert.equal(cards.length, 0);
+  assert.deepEqual(sizes.at(-1), [0, 0]);
 });
 
 test("arrivals during playback join the tail and repeat notifications do not replay any occurrence", async () => {
@@ -263,7 +398,7 @@ test("arrivals during playback join the tail and repeat notifications do not rep
   assert.equal(visible(), first);
   for (const r of [water, walk, stretch]) {
     assert.ok(visible().innerHTML.includes(r.title));
-    await clock.finish(visible());
+    await clock.custom(visible());
   }
   const group = visible();
   await clock.finish(group);
@@ -281,19 +416,20 @@ test("remote completion cancels the current animation and skips invalid queued o
   const { visible, emit, sizes, cards } = await openReminders(() => ({ items: items.splice(0), active_ids }), {
     combine: true, animate: clock.animate,
   });
-  await clock.finish(visible());
+  await clock.custom(visible());
   assert.equal(visible().className, "stage blink");
   await clock.finish(visible(), 1000);
   active_ids = [4];
   await emit("sync-reminders", active_ids);
   await flush();
   assert.match(visible().innerHTML, /Walk/);
-  await clock.finish(visible());
-  await clock.finish(visible());
-  assert.deepEqual(visible().children.slice(1).map(el => el.title), ["Walk"]);
+  await clock.custom(visible(), true);
+  assert.equal(visible().title, "Walk");
+  assert.ok(visible().querySelector(".done-pill"));
   assert.ok(sizes.every(([, h]) => h > 0));
   active_ids = [];
   await emit("sync-reminders", active_ids);
+  await clock.finish(visible(), 180);
   assert.equal(cards.length, 0);
   assert.deepEqual(sizes.at(-1), [0, 0]);
 });
@@ -305,18 +441,17 @@ test("retiring the last row during fade-out does not lose the next arrival", asy
   const { visible, emit, sizes } = await openReminders(() => ({ items: items.splice(0), active_ids }), {
     combine: true, animate: clock.animate,
   });
-  await clock.finish(visible());
-  await clock.finish(visible());
+  await clock.custom(visible(), true);
   active_ids.push(2);
   items.push(reminder(2, "Walk"));
   await emit("reminders-updated");
   active_ids = [2];
   await emit("sync-reminders", active_ids);
-  await flush();
+  await clock.finish(visible(), 180);
   assert.match(visible().innerHTML, /Walk/);
-  await clock.finish(visible());
-  await clock.finish(visible());
-  assert.deepEqual(visible().children.slice(1).map(el => el.title), ["Walk"]);
+  await clock.custom(visible(), true);
+  assert.equal(visible().title, "Walk");
+  assert.ok(visible().querySelector(".done-pill"));
   assert.ok(sizes.every(([, h]) => h > 0));
 });
 
@@ -330,15 +465,15 @@ test("reduced motion holds a static card and transient rows only time out after 
     setTimeout: (fn, duration) => timers.push({ fn, duration }),
   });
   for (const title of ["posture", "Walk"]) {
-    assert.match(visible().className, /^card /);
-    assert.ok(visible().innerHTML.includes(title));
+    assert.match(visible().className, /still/);
+    assert.equal(visible().title, title);
     assert.equal(clock.steps[0].frames.some(frame => "transform" in frame), false);
     assert.equal(timers.length, 0);
     await clock.finish(visible(), 1400);
   }
   await clock.finish(visible(), 1);
   assert.equal(timers.length, 1);
-  assert.equal(timers[0].duration, 9000);
+  assert.equal(timers[0].duration, 5000);
   timers[0].fn();
   assert.deepEqual(visible().children.slice(1).map(el => el.title), ["Walk"]);
 });
@@ -346,30 +481,55 @@ test("reduced motion holds a static card and transient rows only time out after 
 test("a new animation does not reset a transient row's timeout or count auto-close as done", async () => {
   const clock = stepAnimations();
   const timers = [], actions = [];
-  const items = [{ ...reminder(null, "Water"), sticky: false }];
+  const items = [{ ...reminder(null, "Water"), sticky: false }, reminder(null, "Stretch")];
   const { cards, sizes, visible, emit } = await openReminders(() => ({ items: items.splice(0), active_ids: [] }), {
     combine: true, animate: clock.animate,
     setTimeout: (fn, duration) => timers.push({ fn, duration }),
-    action: name => actions.push(name),
+    action: async name => { actions.push(name); return true; },
   });
-  await clock.finish(visible());
-  await clock.finish(visible());
-  assert.equal(timers[0].duration, 9000);
+  await clock.custom(visible());
+  await clock.custom(visible());
+  await clock.finish(visible(), 260);
+  assert.equal(timers[0].duration, 5000);
   items.push({ ...reminder(null, "Walk"), sticky: false, size: "large" });
   await emit("reminders-updated");
   await clock.finish(visible());
   const second = visible();
   timers[0].fn();
   assert.equal(visible(), second);
-  await clock.finish(second);
-  await clock.finish(visible());
-  assert.deepEqual(visible().children.slice(1).map(el => el.title), ["Walk"]);
-  assert.equal(timers.length, 2);
-  assert.equal(timers[1].duration, 14000);
+  await clock.custom(second);
+  await clock.finish(visible(), 260);
+  assert.deepEqual(visible().children.slice(1).map(el => el.title), ["Stretch", "Walk"]);
+  assert.deepEqual(timers.map(t => t.duration), [5000, 5000]);
   timers[1].fn();
+  await flush();
+  assert.deepEqual(visible().children.slice(1).map(el => el.title), ["Stretch"]);
+  await visible().children[1].querySelector(".done").onclick();
+  await flush();
   assert.equal(cards.length, 0);
   assert.deepEqual(sizes.at(-1), [0, 0]);
-  assert.deepEqual(actions, []);
+  assert.deepEqual(actions, ["reminder_done"]);
+});
+
+test("a full transient summary fades away five seconds after reveal, independent of size", async () => {
+  const clock = stepAnimations(), timers = [];
+  const items = ["Water", "Tea"].map((id, i) => ({ ...reminder(i + 1, id), sticky: false, size: i ? "large" : "small" }));
+  const { visible, cards, sizes } = await openReminders(() => ({ items, active_ids: [1, 2] }), {
+    combine: true, animate: clock.animate, action: assert.fail,
+    setTimeout: (fn, ms) => timers.push({ fn, ms }),
+  });
+  for (const r of items) {
+    assert.equal(visible().title, r.title);
+    await clock.custom(visible());
+  }
+  assert.equal(timers.length, 0);
+  const panel = visible();
+  await clock.finish(panel, 260);
+  assert.deepEqual(timers.map(t => t.ms), [5000]);
+  timers[0].fn();
+  await clock.finish(panel, 180);
+  assert.equal(cards.length, 0);
+  assert.deepEqual(sizes.at(-1), [0, 0]);
 });
 
 test("a hidden window presents sticky reminders without waiting for a paint frame or ID event", async () => {
@@ -386,14 +546,17 @@ test("stale ID notifications cannot remove new cards, and completion advances th
   let active_ids = [18, 19];
   const { cards, sizes, emit } = await openReminders(() => ({ items: items.splice(0), active_ids }));
   await emit("sync-reminders", []);
+  await flush();
   assert.match(cards[0].innerHTML, /Water/);
   await emit("sync-reminders", [18, 19]);
   active_ids = [19];
   await emit("sync-reminders", [19]);
+  await flush();
   assert.equal(cards.length, 1);
   assert.match(cards[0].innerHTML, /Stretch/);
   active_ids = [];
   await emit("sync-reminders", []);
+  await flush();
   assert.equal(cards.length, 0);
   assert.deepEqual(sizes.at(-1), [0, 0]);
 });
@@ -423,6 +586,7 @@ test("an old empty hint immediately followed by a genuine empty state dismisses 
   assert.equal(cards.length, 1);
   active_ids = [];
   await emit("sync-reminders", []);
+  await flush();
   assert.equal(cards.length, 0);
 });
 

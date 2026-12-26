@@ -30,14 +30,14 @@ function actionFeedback(message, timed = true) {
   if (message && timed) messageTimer = setTimeout(() => { feedback.hidden = true; }, 5000);
 }
 
-export async function action(name, arg = null, { breakId, occurrenceId } = {}) {
+export async function action(name, arg = null, { breakId, occurrenceId, reminderId } = {}) {
   const shared = !!(snapshot?.break_id || snapshot?.sync || breakId || occurrenceId);
   if (shared) {
     pendingActions++;
     if (name !== "reminder_done") actionFeedback(t("Processing…"), false);
   }
   try {
-    await requestAction(name, arg, { breakId, occurrenceId });
+    await requestAction(name, arg, { breakId, occurrenceId, reminderId });
     if (shared && pendingActions === 1) actionFeedback("");
     return true;
   } catch (e) {
@@ -54,9 +54,9 @@ export async function action(name, arg = null, { breakId, occurrenceId } = {}) {
   }
 }
 
-export function requestAction(name, arg = null, { breakId, occurrenceId, trayContext } = {}) {
+export function requestAction(name, arg = null, { breakId, occurrenceId, reminderId, trayContext } = {}) {
   if (!trayContext && ["skip", "skip_held", "end_break"].includes(name)) breakId ??= snapshot?.break_id;
-  return invoke("action", { name, arg, breakId, occurrenceId, trayContext });
+  return invoke("action", { name, arg, breakId, occurrenceId, reminderId, trayContext });
 }
 
 export function applyTheme(theme) {

@@ -233,10 +233,6 @@ pub struct Engine {
     planned_clock_sample: Option<(i64, i64)>,
     reminder_elapsed: HashMap<String, u64>,
     pending_reminders: Vec<Reminder>,
-    /// Counts reminders shown; `reminder_shown_at[id]` is the count when `id` last showed
-    /// (missing: never), so the smallest one has waited longest.
-    reminder_seq: u64,
-    reminder_shown_at: HashMap<String, u64>,
     msg_index: usize,
     stats_dirty_secs: u32,
     // Work duration at the start of the current shared or offline fallback cycle.
@@ -274,10 +270,6 @@ pub struct OfflineCadence {
     typing_wait: u32,
     #[serde(default)]
     natural_counted: bool,
-    #[serde(default)]
-    reminder_seq: u64,
-    #[serde(default)]
-    reminder_shown_at: HashMap<String, u64>,
 }
 
 mod pause_state {
@@ -355,6 +347,8 @@ pub struct Core {
     pub settings: Settings,
     pub stats: Stats,
     pub e: Engine,
+    /// The live window (or the host's occurrences) owns this set. Never persist it.
+    pub(crate) visible_reminders: HashSet<String>,
     pub group_zone: Option<String>,
     pub group_now: Option<i64>,
     offline_schedule_zone: Option<String>,
@@ -373,6 +367,7 @@ impl Core {
             settings,
             stats,
             e: Engine::default(),
+            visible_reminders: HashSet::new(),
             group_zone: None,
             group_now: None,
             offline_schedule_zone: None,
@@ -405,8 +400,6 @@ impl Core {
             reminder_elapsed: self.e.reminder_elapsed.clone(),
             typing_wait: self.e.typing_wait,
             natural_counted: self.e.natural_counted,
-            reminder_seq: self.e.reminder_seq,
-            reminder_shown_at: self.e.reminder_shown_at.clone(),
         }
     }
 
@@ -436,8 +429,6 @@ impl Core {
             self.e.reminder_elapsed.clone_from(&cadence.reminder_elapsed);
             self.e.typing_wait = cadence.typing_wait;
             self.e.natural_counted = cadence.natural_counted;
-            self.e.reminder_seq = cadence.reminder_seq;
-            self.e.reminder_shown_at.clone_from(&cadence.reminder_shown_at);
             cadence.pause_remaining
         } else {
             // A previously paired host may not send the optional cadence yet.
@@ -1381,7 +1372,8 @@ impl Core {
             // A hold can outlive a settings edit. Keep delivery order, but use the
             // current content and options and drop deleted or disabled reminders.
             let configured = self.settings.all_reminders();
-            let mut list: Vec<_> = self.e.pending_reminders.drain(..)
+            let list: Vec<_> = self.e.pending_reminders.drain(..)
+                .filter(|pending| !self.visible_reminders.contains(&pending.id))
                 .filter_map(|pending| configured.iter().copied()
                     .find(|r| r.id == pending.id && r.enabled && r.interval_mins > 0)
                     .cloned())
@@ -1389,26 +1381,9 @@ impl Core {
             if list.is_empty() {
                 return;
             }
-            // A combined bubble plays every new item in delivery order. Separate
-            // popups keep all sticky items and the longest-waiting transient one.
-            if !self.settings.wellness.combine {
-                let shown_at = |r: &Reminder| self.e.reminder_shown_at.get(&r.id).copied().unwrap_or(0);
-                if let Some(keep) = list.iter().filter(|r| !r.sticky).min_by_key(|r| shown_at(r)).map(|r| r.id.clone()) {
-                    list.retain(|r| r.sticky || r.id == keep);
-                }
-            }
-            for r in &list {
-                self.e.reminder_seq += 1;
-                self.e.reminder_shown_at.insert(r.id.clone(), self.e.reminder_seq);
-            }
+            // Preserve due order. Combining controls the summary, never delivery.
             self.day_at(now_epoch()).reminders_shown += list.len() as u32;
-            if self.settings.wellness.combine {
-                fx.push(Effect::ShowReminders(list));
-            } else {
-                for r in list {
-                    fx.push(Effect::ShowReminders(vec![r]));
-                }
-            }
+            fx.push(Effect::ShowReminders(list));
         }
     }
 

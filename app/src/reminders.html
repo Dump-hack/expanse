@@ -32,16 +32,26 @@
     .orb .shaft { stroke-dasharray: 1; stroke-dashoffset: 1; }
     .orb .chev { opacity: 0; }
     .eye { transform-box: fill-box; transform-origin: center; }
-    .stage.clickable { cursor: pointer; }
+    .still .tube { top: 24px; width: 64px; height: 64px; opacity: 1; }
+    .still.posture .tube { top: 14px; }
+    .still .orb { transform: none; opacity: 1; }
+    .still .shaft { stroke-dashoffset: 0; }
+    .still .chev { opacity: 1; }
+    .waiting { cursor: pointer; }
+    .stage.waiting { height: 122px; }
+    .stage.posture.still { height: 112px; }
     .done-pill {
-      position: absolute; left: 50%; bottom: -2px; transform: translateX(-50%); opacity: 0;
+      position: absolute; left: 50%; bottom: 0; transform: translateX(-50%);
       border: 0; border-radius: 999px; padding: 4px 11px; font-size: 11.5px; font-weight: 650; white-space: nowrap;
       color: #fff; background: rgba(7, 30, 34, .62); backdrop-filter: blur(12px);
-      display: inline-flex; align-items: center; gap: 4px; transition: opacity .3s;
+      display: inline-flex; align-items: center; gap: 4px;
     }
-    .stage.waiting .done-pill { opacity: 1; }
-    .sync-dismiss { border: 0; border-radius: 999px; cursor: pointer; padding: 4px 8px; font-size: 12px; color: var(--ink); background: var(--panel); }
-    .stage .sync-dismiss { position: absolute; right: 0; top: 0; }
+    .card.waiting { margin-bottom: 40px; }
+    .card .done-pill { bottom: -34px; }
+    @media (prefers-reduced-motion: no-preference) {
+      .done-pill { animation: reveal .2s ease-out; }
+      @keyframes reveal { from { opacity: 0; } }
+    }
 
     /* ---------- pill card for custom reminders */
     .card {
@@ -50,10 +60,10 @@
       border: 1px solid var(--line); border-radius: 999px; box-shadow: 0 6px 14px rgba(0,0,0,.16);
       padding: 8px 10px 8px 8px; max-width: 380px; transform-origin: top center;
     }
-    .card .icon { width: 38px; height: 38px; border-radius: 50%; flex: none; display: grid; place-items: center; background: var(--orb); color: #fff; }
+    .card .icon { width: 38px; height: 38px; border-radius: 50%; flex: none; display: grid; place-items: center; background: var(--orb); color: var(--ink-on-orb); }
     .card .t { font-weight: 650; }
     .card .b { color: var(--ink-2); font-size: 12px; }
-    .card .txt { flex: 1; min-width: 0; padding-right: 4px; }
+    .card .txt { flex: 1; min-width: 0; padding-right: 4px; overflow-wrap: anywhere; }
     .card .done { border-radius: 999px; padding: 5px 12px; font-size: 12px; display: inline-flex; align-items: center; gap: 4px; }
     .card.small { padding: 5px 12px 5px 5px; } .card.small .icon { width: 30px; height: 30px; } .card.small .b { display: none; }
     .card.large { border-radius: 24px; padding: 14px 16px 14px 14px; max-width: 420px; }
@@ -73,19 +83,11 @@
       box-shadow: none; border-radius: 0; margin: 0; padding: 10px 0; gap: 8px;
     }
     .group .icon { width: 33px; height: 33px; }
-    .group .icon, .card[inert] .icon { color: var(--ink-on-orb); }
-    .group .txt { overflow-wrap: anywhere; }
     .group .t, .group .b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
     .group .done { color: var(--accent); background: var(--accent-soft); padding: 5px 9px; border: 0; }
-    .group .sync-dismiss { padding: 5px; color: var(--ink-2); background: none; }
+    .group .sync-dismiss { border: 0; border-radius: 50%; padding: 5px; color: var(--ink-2); background: none; }
     .group .sync-dismiss:hover { background: var(--line); }
 
-    /* ---------- waiting reminders collect in a small orb */
-    .stack {
-      width: 40px; height: 40px; border-radius: 50%; background: var(--orb); color: #fff; font-weight: 750; margin: 6px;
-      display: grid; place-items: center; cursor: pointer; border: 1px solid rgba(255,255,255,.5);
-      box-shadow: 0 6px 20px rgba(232,135,90,.4), inset 0 0 12px rgba(255,255,255,.4);
-    }
   </style>
 </head>
 <body>
@@ -101,18 +103,17 @@
     applyTheme(settings.theme);
     const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
     const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const EASE = "cubic-bezier(.62,0,.18,1)";
     const SPRING = "cubic-bezier(.3,1.5,.5,1)";
     const run = (el, frames, ms, opts = {}) =>
       el.animate(frames, { duration: reduce ? 1 : ms, fill: "forwards", easing: "linear", ...opts }).finished;
 
-    const combine = settings.wellness?.combine;
-    let active = []; // A standalone reminder or the unfinished rows in a group.
+    let combine = settings.wellness?.combine;
+    const active = []; // In delivery order, including the current animation.
+    let single = null;
     let group = null;
     let presenting = false;
-    let queue = []; // {r, sound}: due reminders waiting for the current one to finish
-    let folded = [];
+    let queue = [];
     let listening = false;
     let pulling = false;
     let pullAgain = false;
@@ -120,8 +121,8 @@
 
     const fit = () => {
       if (!listening || pulling) return;
-      if (presenting && !active.length) return;
-      if (!active.length && !queue.length && !folded.length) {
+      if (presenting && !active.length && !single) return;
+      if (!active.length && !queue.length && !single) {
         return invoke("fit_window", { width: 0, height: 0 });
       }
       // The native window starts hidden. Its first show must not need a paint frame.
@@ -149,7 +150,7 @@
         run(chev, [{ opacity: 0, offset: 0 }, { opacity: 0, offset: .32 }, { opacity: 1, offset: .42 }, { opacity: 1, offset: 1 }], 1900),
         run(shaft, [{ strokeDashoffset: 1, offset: 0 }, { strokeDashoffset: 1, offset: .55, easing: EASE }, { strokeDashoffset: 0, offset: .88 }, { strokeDashoffset: 0, offset: 1 }], 1900),
       ]);
-      await hold(1100);
+      if (await hold(1100)) return;
       await Promise.all([
         run(orb, [{ transform: "scale(1)", opacity: 1, easing: EASE }, { transform: "scale(.4)", opacity: 0, offset: .45 }, { transform: "scale(.4)", opacity: 0 }], 800),
         run(tube, [
@@ -174,7 +175,7 @@
         { transform: "scaleY(1)", offset: .66 }, { transform: "scaleY(1)", offset: 1 },
       ];
       await Promise.all(Array.from(eyes, e => run(e, blinkFrames, 1900)));
-      await hold(200);
+      if (await hold(200)) return;
       await Promise.all([
         run(orb, [{ transform: "scale(1)", opacity: 1, easing: EASE }, { transform: "scale(.4)", opacity: 0, offset: .45 }, { transform: "scale(.4)", opacity: 0 }], 800),
         run(tube, [{ ...T(24, 64), offset: 0 }, { ...T(24, 64), offset: .25 }, { ...T(38, 36), offset: .6 }, { ...T(52, 8, 0), offset: 1 }], 800),
@@ -186,172 +187,81 @@
       <path class="stroke" d="M19 32 Q25 36 31 32" style="stroke-width:3"/></svg>`;
 
     function widget(r) {
-      const kind = r.id === "posture" ? "posture" : "blink";
       const el = document.createElement("div");
-      el.className = `stage ${kind}`;
+      el.className = "stage " + r.id;
       el.title = tr(r.title);
-      el.innerHTML = `<div class="tube"><div class="orb">${kind === "posture" ? ARROW : FACE}</div></div>
-        ${r.sticky ? `<button class="done-pill">${icon("check", 13)} ${esc(t("Done"))}</button>` : ""}`;
+      el.innerHTML = `<div class="tube"><div class="orb">${r.id === "posture" ? ARROW : FACE}</div></div>`;
       return el;
     }
 
-    async function playWidget(item) {
-      const { r, el } = item;
-      const waitForTap = async (holdMs) => {
-        if (!r.sticky) return sleep(holdMs);
-        el.classList.add("waiting", "clickable");
-        do {
-          if (!current(item, el)) return;
-          await new Promise(resolve => {
-            item.release = resolve;
-            el.addEventListener("click", resolve, { once: true });
-          });
-          if (!current(item, el)) return;
-        } while (!await respond(item, "reminder_done"));
-        el.classList.remove("waiting");
-      };
-      await (r.id === "posture" ? posture : blink)(el, waitForTap);
-      if (current(item, el)) finish(item);
-    }
-
-    function card(r) {
+    // A custom reminder's own icon and text are its visual, even outside a group.
+    function card(r, row = false) {
       const el = document.createElement("div");
-      el.className = `card ${r.size || "medium"}`;
-      el.innerHTML = `<div class="icon">${icon(r.icon, r.size === "large" ? 28 : 20)}</div>
-        <div class="txt"><div class="t">${esc(tr(r.title))}</div>${r.body ? `<div class="b">${esc(tr(r.body))}</div>` : ""}</div>
-        <button class="btn done">${r.sticky ? icon("check", 14) + " " + esc(t("Done")) : esc(t("OK"))}</button>`;
+      const size = row ? "medium" : r.size || "medium";
+      el.className = "card " + size;
+      el.title = [tr(r.title), tr(r.body)].filter(Boolean).join("\n");
+      el.innerHTML = `<div class="icon">${icon(r.icon, size === "large" ? 28 : 20)}</div>
+        <div class="txt"><div class="t">${esc(tr(r.title))}</div>${r.body ? `<div class="b">${esc(tr(r.body))}</div>` : ""}</div>`;
       return el;
     }
 
-    async function playCard(item) {
-      const { r, el } = item;
-      await run(el, [{ opacity: 0, transform: "translateY(-14px) scale(.9)", filter: "blur(6px)" }, { opacity: 1, transform: "none", filter: "blur(0)", easing: SPRING }], 520);
-      if (!current(item, el)) return;
-      await new Promise((res) => {
-        item.release = res;
-        const done = el.querySelector(".done");
-        done.onclick = async () => {
-          if (await respond(item, "reminder_done")) res();
-        };
-        if (!r.sticky) setTimeout(res, r.size === "large" ? 14000 : 9000);
-      });
-      if (!current(item, el)) return;
-      await run(el, [{ opacity: 1, transform: "none", filter: "blur(0)" }, { opacity: 0, transform: "translateY(-10px) scale(.95)", filter: "blur(4px)", easing: EASE }], 380);
-      if (current(item, el)) finish(item);
+    function visual(r) {
+      return r.id === "posture" || r.id === "blink" ? widget(r) : card(r);
     }
-
-    // A synced reminder can be retired during an animation or click.
-    const current = (item, el) => active.includes(item) && item.el === el;
 
     function setBusy(item, busy) {
       item.busy = busy;
-      const done = item.el.querySelector(".done");
-      if (done) done.disabled = busy;
-      const dismiss = item.el.querySelector(".sync-dismiss");
-      if (dismiss) dismiss.disabled = busy;
+      for (const selector of [".done", ".done-pill", ".sync-dismiss"]) {
+        const button = item.el?.querySelector(selector);
+        if (button) button.disabled = busy;
+      }
     }
 
-    async function respond(item, name) {
+    async function respond(item, name = "reminder_done") {
       if (item.busy || !active.includes(item)) return false;
       setBusy(item, true);
-      const ok = await action(name, null, { occurrenceId: item.r.occurrence_id });
+      const ok = await action(name, null, { occurrenceId: item.r.occurrence_id, reminderId: item.r.id });
       if (!ok) setBusy(item, false);
-      else if (group || name === "reminder_dismiss") discard(item);
+      else discard(item);
       return ok;
     }
 
-    function finish(item) {
-      if (!active.includes(item)) return;
-      item.el.remove();
-      active = active.filter((a) => a !== item);
-      if (group && !active.length) {
-        for (const animation of group.getAnimations()) animation.cancel();
-        group.remove();
-        group = null;
-      }
-      if (!combine) {
-        if (!active.some((a) => a.r.sticky) && folded.length) show(folded.splice(0), true);
-        next();
-        renderStack();
-      }
-      fit();
-    }
-
     function discard(item) {
-      item.release?.();
-      for (const a of (item.preview ?? item.el).getAnimations({ subtree: true })) a.cancel();
-      finish(item);
-    }
-
-    function renderStack() {
-      wrap.querySelector(".stack")?.remove();
-      if (!folded.length) return;
-      const s = document.createElement("div");
-      s.className = "stack";
-      s.title = folded.map((r) => r.title).join(", ");
-      s.textContent = folded.length;
-      s.onclick = () => show(folded.splice(0), true);
-      wrap.prepend(s);
-    }
-
-    function show(list, quiet = false) {
-      if (combine) {
-        // An occurrence can be in the bubble, on screen, or still waiting to play.
-        const seen = new Set([...active, ...queue].map(item => item.r.occurrence_id));
-        list = list.filter(r => {
-          if (r.occurrence_id == null) return true;
-          if (seen.has(r.occurrence_id)) return false;
-          seen.add(r.occurrence_id);
-          return true;
-        });
-        if (!list.length) return;
-      }
-      const s = !quiet && settings.sound_enabled ? list.find((r) => r.sound && r.sound !== "none")?.sound : null;
-      if (combine) {
-        queue.push(...list.map(r => ({ r })));
-        if (!presenting) {
-          if (s) playSound(s, settings.volume);
-          void presentGroup();
+      if (!active.includes(item)) return;
+      active.splice(active.indexOf(item), 1);
+      for (const a of item.preview?.getAnimations({ subtree: true }) ?? []) a.cancel();
+      if (group && item.el) {
+        // Keep an existing summary stable even when only one row remains.
+        item.el.remove();
+        if (!active.some(other => other.el)) {
+          for (const a of group.getAnimations()) a.cancel();
+          group.remove();
+          group = null;
         }
-        return;
       }
-      // While a reminder waits to be ticked off, newcomers collect in a small orb.
-      if (active.some((a) => a.r.sticky)) {
-        folded.push(...list);
-        renderStack();
-        fit();
-        return;
-      }
-      queue.push(...list.map((r, i) => ({ r, sound: i === 0 ? s : null })));
-      next();
-      renderStack();
-      fit();
-    }
-
-    function addDismiss(item) {
-      if (item.r.occurrence_id == null) return;
-      const dismiss = document.createElement("button");
-      dismiss.className = "sync-dismiss";
-      dismiss.title = t("Dismiss reminder");
-      if (group) {
-        dismiss.innerHTML = icon("close", 16);
-        dismiss.setAttribute("aria-label", dismiss.title);
-      } else dismiss.textContent = dismiss.title;
-      dismiss.onclick = event => {
-        event.stopPropagation();
-        return respond(item, "reminder_dismiss");
-      };
-      item.el.appendChild(dismiss);
+      if (!pulling && !presenting) void present();
     }
 
     function addRow(item) {
       const { r } = item;
-      item.el = card({ ...r, size: "medium" });
-      item.el.title = [tr(r.title), tr(r.body)].filter(Boolean).join("\n");
-      item.el.querySelector(".done").onclick = () => respond(item, "reminder_done");
-      addDismiss(item);
-      group.appendChild(item.el);
-      active.push(item);
+      const el = item.el = card(r, true);
+      const done = document.createElement("button");
+      done.className = "btn done";
+      done.innerHTML = r.sticky ? icon("check", 14) + " " + esc(t("Done")) : esc(t("OK"));
+      done.onclick = () => respond(item);
+      el.appendChild(done);
+      // Only a shared row has a separate, non-crediting cross-device close action.
+      if (r.occurrence_id != null) {
+        const dismiss = document.createElement("button");
+        dismiss.className = "sync-dismiss";
+        dismiss.title = t("Dismiss reminder");
+        dismiss.innerHTML = icon("close", 16);
+        dismiss.setAttribute("aria-label", dismiss.title);
+        dismiss.onclick = () => respond(item, "reminder_dismiss");
+        el.appendChild(dismiss);
+      }
+      group.appendChild(el);
+      setBusy(item, !!item.busy);
     }
 
     function createGroup() {
@@ -367,8 +277,8 @@
         if (all.disabled) return;
         all.disabled = true;
         // Only acknowledge the rows the user saw at click time.
-        for (const item of [...active]) {
-          if (!item.busy && active.includes(item) && !await respond(item, "reminder_done")) break;
+        for (const item of active.filter(item => item.el)) {
+          if (!item.busy && active.includes(item) && !await respond(item)) break;
         }
         all.disabled = false;
       };
@@ -377,104 +287,157 @@
       wrap.appendChild(group);
     }
 
-    async function transitionGroup(bubble, opening) {
+    async function transition(el, opening) {
       const small = { opacity: 0, transform: "translateY(-8px) scale(.96)" };
       const full = { opacity: 1, transform: "none" };
-      bubble.inert = !opening;
+      el.inert = !opening;
       if (opening) {
-        bubble.hidden = false;
+        el.hidden = false;
         fit();
       }
       try {
-        await run(bubble, opening ? [small, full] : [full, small], opening ? 260 : 180,
+        await run(el, opening ? [small, full] : [full, small], opening ? 260 : 180,
           { easing: opening ? "ease-out" : "ease-in", fill: "none" });
       } catch (err) {
         if (err.name !== "AbortError") console.error(err);
       }
-      if (!opening) bubble.hidden = true;
+      if (!opening) el.hidden = true;
+    }
+
+    // A single sticky reminder can stop in its final pose without disappearing.
+    // Returning to an older one only fades in that pose, never the motion or sound.
+    function waitForDone(item, el) {
+      single = item;
+      item.el = el;
+      el.inert = false;
+      el.classList.add("still", "waiting");
+      const done = document.createElement("button");
+      done.className = "done-pill";
+      done.innerHTML = icon("check", 13) + " " + esc(t("Done"));
+      el.appendChild(done);
+      el.onclick = () => respond(item);
+      setBusy(item, !!item.busy);
+      fit();
     }
 
     async function preview(item) {
       const { r } = item;
-      const motion = r.id === "posture" ? posture : r.id === "blink" ? blink : null;
-      const el = motion && !reduce ? widget({ ...r, sticky: false }) : card(r);
+      const el = item.preview = visual(r);
       el.inert = true;
-      const done = el.querySelector(".done");
-      if (done) done.hidden = true;
-      item.preview = el;
+      if (reduce) el.className += " still";
       wrap.appendChild(el);
       fit();
-      // The hold is cancellable too, so a remote completion advances immediately.
-      const hold = duration => el.animate([{ opacity: 1 }, { opacity: 1 }], { duration }).finished;
+      let keep = false;
+      const hold = async duration => {
+        await el.animate([{ opacity: 1 }, { opacity: 1 }], { duration }).finished;
+        keep = r.sticky && !queue.length && !group && active.length === 1 && active[0] === item;
+        return keep;
+      };
       try {
         if (reduce) await hold(1400);
-        else if (motion) await motion(el, hold);
-        else await run(el, [
-          { opacity: 0, transform: "translateY(-14px) scale(.9)", offset: 0, easing: SPRING },
-          { opacity: 1, transform: "none", offset: .18 },
-          { opacity: 1, transform: "none", offset: .87, easing: EASE },
-          { opacity: 0, transform: "translateY(-10px) scale(.95)", offset: 1 },
-        ], 2900);
+        else if (r.id === "posture") await posture(el, hold);
+        else if (r.id === "blink") await blink(el, hold);
+        else {
+          await run(el, [{ opacity: 0, transform: "translateY(-14px) scale(.9)" },
+            { opacity: 1, transform: "none" }], 520, { easing: SPRING, fill: "none" });
+          if (!await hold(2000)) {
+            await run(el, [{ opacity: 1, transform: "none" },
+              { opacity: 0, transform: "translateY(-10px) scale(.95)" }], 380, { easing: EASE });
+          }
+        }
       } catch (err) {
         if (err.name !== "AbortError") console.error(err);
       } finally {
-        el.remove();
         item.preview = null;
+        if (keep && active.includes(item)) waitForDone(item, el);
+        else el.remove();
       }
     }
 
-    // Only deliveries enter the playback queue. Keep the old rows intact and
-    // keep taking updates while each new reminder has the screen to itself.
-    async function presentGroup() {
+    async function hidePending() {
+      if (single) {
+        const old = single;
+        await transition(old.el, false);
+        old.el.remove();
+        old.el = single = null;
+      }
+      if (group && !group.hidden) await transition(group, false);
+      if (group && !combine) {
+        group.remove();
+        group = null;
+        for (const item of active) item.el = null;
+      }
+    }
+
+    async function showPending() {
+      if (combine && (group || active.length >= 2)) {
+        if (!group) createGroup();
+        for (const item of active) if (!item.el) addRow(item);
+        if (group.hidden) await transition(group, true);
+        // Only the first reveal starts a row's five seconds. New arrivals never
+        // reset older rows, and automatic removal never sends a completion.
+        const timed = active.filter(item => !item.r.sticky && !item.timed);
+        if (timed.length) {
+          for (const item of timed) item.timed = true;
+          setTimeout(() => {
+            for (const item of timed) item.expired = true;
+            if (!presenting && !pulling && timed.some(item => active.includes(item))) void present();
+          }, 5000);
+        }
+        return;
+      }
+      for (const item of [...active]) if (!item.r.sticky) discard(item);
+      if (!single && active.length) {
+        const el = visual(active[0].r);
+        wrap.appendChild(el);
+        waitForDone(active[0], el);
+        await transition(el, true);
+      }
+    }
+
+    // One playback queue for both modes. Only new deliveries enter it. Waiting
+    // for a user click never holds the queue or prevents a remote cancellation.
+    async function present() {
+      if (presenting) return;
       presenting = true;
       try {
-        while (queue.length) {
-          if (group) await transitionGroup(group, false);
+        do {
+          if (queue.length || (single && !active.includes(single)) ||
+              (group && active.every(item => item.expired))) await hidePending();
           while (queue.length) {
             const item = queue.shift();
-            if (!group) createGroup();
-            addRow(item);
+            active.push(item);
             await preview(item);
           }
-          if (!group) break;
-          for (const item of active) {
-            if (item.r.sticky || item.timeout) continue;
-            item.timeout = setTimeout(() => finish(item), item.r.size === "large" ? 14000 : 9000);
-          }
-          await transitionGroup(group, true);
-        }
+          // Timers can expire behind a newer animation. Re-evaluate the number
+          // of rows before deciding whether there is still a group to show.
+          for (const item of [...active]) if (item.expired) discard(item);
+          await showPending();
+        } while (queue.length || active.some(item => item.expired) || (single && !active.includes(single)));
       } finally {
         presenting = false;
         fit();
       }
     }
 
-    function next() {
-      if (active.length || !queue.length) return;
-      const { r, sound } = queue.shift();
-      if (sound) playSound(sound, settings.volume);
-      const isWidget = r.id === "posture" || r.id === "blink";
-      const el = isWidget ? widget(r) : card(r);
-      const item = { r, el };
-      addDismiss(item);
-      wrap.appendChild(el);
-      active.push(item);
-      (isWidget ? playWidget(item) : playCard(item)).catch(err => {
-        if (current(item, el)) { console.error(err); finish(item); }
-      });
-    }
-
-    function reconcile({ items, active_ids }) {
+    function reconcile(delivery) {
+      const { items, active_ids } = delivery;
       appliedIds = active_ids.join(",");
-      const validOccurrences = new Set(active_ids);
-      const isValid = r => r.occurrence_id == null || validOccurrences.has(r.occurrence_id);
-      queue = queue.filter(({r}) => isValid(r));
-      folded = folded.filter(isValid);
-      for (const item of [...active]) {
-        if (!isValid(item.r)) discard(item);
-      }
-      if (items.length) show(items);
-      renderStack();
+      const valid = new Set(active_ids);
+      const isLive = r => r.occurrence_id == null || valid.has(r.occurrence_id);
+      queue = queue.filter(({ r }) => isLive(r));
+      for (const item of [...active]) if (!isLive(item.r)) discard(item);
+      const seen = new Set([...active, ...queue].map(({ r }) => r.id));
+      const fresh = items.filter(r => {
+        if (!isLive(r) || seen.has(r.id)) return false;
+        seen.add(r.id);
+        return true;
+      });
+      if (!fresh.length) return;
+      combine = delivery.combine ?? combine;
+      const sound = fresh.find(r => r.sound && r.sound !== "none")?.sound;
+      if (settings.sound_enabled && !presenting && sound) playSound(sound, settings.volume);
+      queue.push(...fresh.map(r => ({ r })));
     }
 
     async function pull() {
@@ -489,7 +452,7 @@
       } finally {
         pulling = false;
       }
-      fit();
+      void present();
     }
     // Events can arrive after a newer queue delivery. Re-read current IDs and
     // cards together so an old notification cannot discard a newly due card.

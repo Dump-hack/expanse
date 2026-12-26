@@ -346,13 +346,13 @@ impl HostClient {
 #[derive(Default)]
 struct ReminderPreviews {
     until: i64,
-    bubble_secs: HashMap<u64, i64>,
+    transient: HashSet<u64>,
 }
 
 impl ReminderPreviews {
     fn enqueue(&mut self, now: i64, id: u64, r: &crate::settings::Reminder) {
         if self.until <= now {
-            self.bubble_secs.clear();
+            self.transient.clear();
             self.until = now;
         }
         // Round up the 3.8 s / 3.9 s widgets and 2.9 s cards in reminders.html.
@@ -361,16 +361,16 @@ impl ReminderPreviews {
             _ => 3,
         };
         if !r.sticky {
-            self.bubble_secs.insert(id, if r.size == "large" { 14 } else { 9 });
+            self.transient.insert(id);
         }
     }
 
-    fn allow_playback(&self, now: i64, occurrences: &mut [Occurrence]) {
+    fn allow_playback(&self, now: i64, occurrences: &mut [Occurrence], combine: bool) {
+        // Include delivery and whole-second rounding, plus the optional summary.
+        let end = self.until + 2 + if combine { 5 } else { 0 };
         for o in occurrences.iter_mut().filter(|o| o.expires_at > now) {
-            if let Some(hold) = self.bubble_secs.get(&o.id) {
-                // The bubble timer starts after the last preview. Allow two more
-                // seconds for delivery, window creation and whole-second timestamps.
-                o.expires_at = o.expires_at.max(self.until + hold + 2);
+            if self.transient.contains(&o.id) {
+                o.expires_at = o.expires_at.max(end);
             }
         }
     }
@@ -2975,6 +2975,11 @@ impl LanApp {
         let interval_start = end_utc - 1;
         let interval_day = group_day(&group.time_zone, interval_start);
         let old_screen_secs = core.stats.days.get(&interval_day).map_or(0, |day| day.screen_secs);
+        // Suppress repeats only while the previous occurrence is actionable.
+        // An occurrence expiring on this tick must not block its next interval.
+        core.visible_reminders.clear();
+        core.visible_reminders.extend(group.occurrences.iter()
+            .filter(|o| o.expires_at > end_utc).map(|o| o.reminder_id.clone()));
         let mut effects = core.tick_group_at(
             sample,
             protect.map(|p| i18n::tr(lang, p.label(), &[])),
@@ -3074,13 +3079,9 @@ impl LanApp {
                             expires_at: now + if r.sticky { 120 } else { 15 },
                         });
                         group.event("reminder_shown", id);
-                        if core.settings.wellness.combine {
-                            runtime.reminder_previews.enqueue(now, id, r);
-                        }
+                        runtime.reminder_previews.enqueue(now, id, r);
                     }
-                    if core.settings.wellness.combine {
-                        runtime.reminder_previews.allow_playback(now, &mut group.occurrences);
-                    }
+                    runtime.reminder_previews.allow_playback(now, &mut group.occurrences, core.settings.wellness.combine);
                     changed = true;
                 }
                 Effect::SaveStats => changed = true,
@@ -4030,13 +4031,13 @@ mod tests {
     }
 
     #[test]
-    fn combined_reminder_expiry_allows_the_whole_queue_and_bubble() {
+    fn reminder_expiry_allows_the_whole_queue_with_or_without_a_bubble() {
         let dir = tempfile::tempdir().unwrap();
         let app = LanApp::new(dir.path().into(), &dir.path().join("settings.json"));
-        for split in [false, true] {
+        for (split, combine) in [(false, false), (false, true), (true, false), (true, true)] {
             let mut runtime = Runtime::new();
             let mut settings = Settings::default();
-            settings.wellness.combine = true;
+            settings.wellness.combine = combine;
             settings.wellness.blink.sticky = true;
             settings.wellness.custom = (0..5).map(|i| crate::settings::Reminder {
                 id: format!("custom-{i}"), ..Default::default()
@@ -4060,10 +4061,11 @@ mod tests {
                 deliver(items)
             };
             let lifetime = |i: usize| group.occurrences[i].expires_at - started;
-            // 3.8 + 3.9 + 5 × 2.9 seconds of previews, then 9 or 14 seconds on screen.
-            assert!(lifetime(0) >= 32);
+            // 3.8 + 3.9 + 5 × 2.9 seconds of playback, plus a possible 5 s summary.
+            let minimum = if combine { 30 } else { 25 };
+            assert!(lifetime(0) >= minimum);
             assert_eq!(lifetime(1), 120);
-            assert!(lifetime(6) >= 37);
+            assert!(lifetime(6) >= minimum);
             assert_eq!(group.events.len(), 7);
         }
     }

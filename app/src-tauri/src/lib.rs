@@ -1667,6 +1667,7 @@ async fn action(
     arg: Option<i64>,
     break_id: Option<u64>,
     occurrence_id: Option<u64>,
+    reminder_id: Option<String>,
     tray_context: Option<lan_app::TrayActionContext>,
 ) -> Result<Option<lan_app::TrayActionContext>, String> {
     if window.label() == "popover" {
@@ -1684,11 +1685,17 @@ async fn action(
             }
             return state(&app).lan.lock_break_screens(&app, break_id).map(|_| None);
         }
-        if let Some(result) = state(&app).lan.timer_action(&app, &name, arg, break_id, occurrence_id, true, tray_context.as_ref()) {
-            return result;
+        let result = state(&app).lan.timer_action(&app, &name, arg, break_id, occurrence_id, true, tray_context.as_ref())
+            .unwrap_or_else(|| {
+                run_local_action(&app, &name, arg);
+                Ok(None)
+            });
+        if result.is_ok() && name == "reminder_done" && occurrence_id.is_none() && window.label() == "reminders" {
+            if let Some(id) = reminder_id {
+                state(&app).core.lock().unwrap().visible_reminders.remove(&id);
+            }
         }
-        run_local_action(&app, &name, arg);
-        Ok(None)
+        result
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -1953,6 +1960,7 @@ fn remove_custom_sound_settings(s: &mut Settings, id: &str) {
 struct ReminderDelivery {
     items: Vec<lan_app::PresentedReminder>,
     active_ids: Vec<u64>,
+    combine: bool,
 }
 
 #[tauri::command]
@@ -1961,13 +1969,20 @@ async fn take_reminders(app: AppHandle) -> ReminderDelivery {
     let mut items = std::mem::take(&mut *st.reminder_queue.lock().unwrap());
     let active_ids = st.lan.active_reminder_ids();
     items.retain(|r| r.occurrence_id.is_none_or(|id| active_ids.contains(&id)));
-    ReminderDelivery { items, active_ids }
+    let mut core = st.core.lock().unwrap();
+    core.visible_reminders.extend(items.iter()
+        .filter(|item| item.occurrence_id.is_none() && item.reminder.sticky)
+        .map(|item| item.reminder.id.clone()));
+    ReminderDelivery { items, active_ids, combine: core.settings.wellness.combine }
 }
 
 #[tauri::command]
 async fn fit_window(window: WebviewWindow, width: f64, height: f64, align: Option<String>) {
     let app = window.app_handle().clone();
     if height <= 0.0 {
+        if window.label() == "reminders" {
+            state(&app).core.lock().unwrap().visible_reminders.clear();
+        }
         let _ = window.destroy();
         return;
     }

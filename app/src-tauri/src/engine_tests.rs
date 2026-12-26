@@ -1650,10 +1650,10 @@ fn a_break_counts_its_last_second_for_continuous_reminders() {
 }
 
 #[test]
-fn combined_reminders_deliver_every_due_item_in_order_even_without_sticky_rows() {
-    for shared in [false, true] {
+fn reminders_deliver_every_due_item_in_order_even_without_sticky_rows() {
+    for (shared, combine) in [(false, false), (false, true), (true, false), (true, true)] {
         let mut s = wellness_settings();
-        s.wellness.combine = true;
+        s.wellness.combine = combine;
         s.wellness.posture.sticky = false;
         s.wellness.blink.sticky = false;
         s.wellness.custom[0].sticky = false;
@@ -1675,22 +1675,55 @@ fn combined_reminders_deliver_every_due_item_in_order_even_without_sticky_rows()
 }
 
 #[test]
-fn separate_reminders_due_together_show_the_one_that_waited_longest() {
-    let mut s = test_settings();
+fn separate_reminders_keep_every_due_item_across_overlapping_intervals() {
+    let mut s = wellness_settings();
     s.wellness.combine = false;
-    s.work_mins = 120;
-    s.wellness.posture.enabled = true;
-    s.wellness.posture.interval_mins = 2;
-    s.wellness.blink.enabled = true;
+    s.wellness.posture.interval_mins = 3;
     s.wellness.blink.interval_mins = 1;
+    s.wellness.custom[0].interval_mins = 5;
+    s.wellness.posture.sticky = false;
+    s.wellness.blink.sticky = false;
+    s.wellness.custom[0].sticky = false;
     let mut c = core(s);
-    // minute 1: blink alone
+    for minute in 1..=15 {
+        let mut due = Vec::new();
+        if minute % 3 == 0 { due.push("posture"); }
+        due.push("blink");
+        if minute % 5 == 0 { due.push("water"); }
+        assert_eq!(shown_ids(&tick_n(&mut c, 60, 0)), due, "minute {minute}");
+    }
+    assert_eq!(c.stats.today().reminders_shown, 23);
+    assert_eq!(c.stats.today().reminders_done, 0);
+}
+
+#[test]
+fn held_reminders_retain_due_order_when_not_combined() {
+    let mut s = wellness_settings();
+    s.wellness.combine = false;
+    s.smart.cooldown_secs = 0;
+    s.wellness.posture.interval_mins = 3;
+    s.wellness.blink.interval_mins = 1;
+    s.wellness.custom[0].interval_mins = 2;
+    s.wellness.blink.sticky = false;
+    s.wellness.custom[0].sticky = false;
+    let mut c = core(s);
+    assert!(shown_ids(&tick_smart(&mut c, 180)).is_empty());
+    assert_eq!(shown_ids(&c.tick(0, None)), ["blink", "water", "posture"]);
+}
+
+#[test]
+fn an_unfinished_reminder_does_not_replay_or_credit_extra_displays() {
+    let mut s = wellness_settings();
+    s.wellness.blink.interval_mins = 1;
+    s.wellness.custom[0].interval_mins = 2;
+    let mut c = core(s);
     assert_eq!(shown_ids(&tick_n(&mut c, 60, 0)), ["blink"]);
-    // minute 2: both due; blink showed a minute ago, so only posture appears
-    assert_eq!(shown_ids(&tick_n(&mut c, 60, 0)), ["posture"]);
-    // minute 3: blink alone again, then minute 4 is posture's turn once more
-    assert_eq!(shown_ids(&tick_n(&mut c, 60, 0)), ["blink"]);
-    assert_eq!(shown_ids(&tick_n(&mut c, 60, 0)), ["posture"]);
+    c.visible_reminders.insert("blink".into());
+    assert_eq!(shown_ids(&tick_n(&mut c, 60, 0)), ["water"]);
+    assert_eq!(c.stats.today().reminders_shown, 2);
+    c.visible_reminders.remove("blink");
+    assert!(shown_ids(&tick_n(&mut c, 59, 0)).is_empty());
+    assert_eq!(shown_ids(&c.tick(0, None)), ["blink"]);
 }
 
 #[test]
