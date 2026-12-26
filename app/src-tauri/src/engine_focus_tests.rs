@@ -255,7 +255,7 @@ fn snoozing_a_merged_focus_break_keeps_the_eye_break_from_firing_early() {
 }
 
 #[test]
-fn snoozing_focus_from_a_preview_never_moves_an_upcoming_break_earlier() {
+fn early_cli_snooze_never_moves_a_focus_break_earlier() {
     let mut c = focus_core(200);
     tick_n(&mut c, 45, 0);
     c.snooze(1);

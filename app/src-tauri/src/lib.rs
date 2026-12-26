@@ -1676,7 +1676,7 @@ async fn action(
     reminder_id: Option<String>,
     tray_context: Option<lan_app::TrayActionContext>,
 ) -> Result<Option<lan_app::TrayActionContext>, String> {
-    if window.label() == "popover" {
+    if matches!(window.label(), "popover" | "prebreak") {
         if tray_context.is_none() {
             return Err("State updated".into());
         }

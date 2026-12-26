@@ -29,6 +29,8 @@ flowchart TD
 
 **托盘和正式预告卡片共用计时动作。** 托盘发送 `take_break`。当发起设备上的 `prebreak` 窗口可见时，Tauri 将它转为预告使用的 `start_now`，提前执行计划休息。其他情况下保留手动短休息。设置预览使用独立的 `prebreak-preview` 窗口，鼠标旁提示使用 `cursor`。两者都不会触发托盘切换。[窗口创建](../app/src-tauri/src/lib.rs#L427) · [操作入口](../app/src-tauri/src/lib.rs#L1694)
 
+两个入口用 `extend_break_countdown` 累加剩余时间，用 `skip` 跳过本轮。正式卡片携带显示时的计时上下文，单机和离线接续由本机校验，共享时由主机确认并执行。引擎用 `HidePrebreak` 收起预告，保证加时后仍在预告范围内的卡片可以继续操作。[计时路由](../app/src-tauri/src/lan_app.rs#L2167) · [加时逻辑](../app/src-tauri/src/engine.rs#L728)
+
 引擎返回 `Effect::StartBreak` 后，主模块为每块显示器打开加载 `break.html` 的窗口。该页通过 `get_state` 取初始快照，之后监听 `state` 更新倒计时。选择「仅通知」样式时，主模块改发系统通知。[休息页渲染](../app/src/js/break.js)
 
 ## 2. 桌面界面

@@ -736,7 +736,7 @@ impl Core {
             self.extend_merged_focus_to(target);
         } else {
             self.extend_eye_by(target - remaining);
-            // Tray extensions preserve the selected break type.
+            // Both cards preserve the selected break type when adding time.
             let merge_window = self.settings.focus.merge_window_mins as i64 * 60;
             self.extend_focus_to(target.saturating_add(merge_window).saturating_add(1));
         }
@@ -1654,8 +1654,8 @@ impl Core {
         self.advance_tray_cycle();
         self.reset_hold();
         self.hide_prebreak(&mut fx);
-        // Suppress an immediate repeat, but don't consume a future warning
-        // when a preview was snoozed well before the scheduled heads-up.
+        // A CLI snooze near the deadline suppresses an immediate repeat.
+        // Earlier snoozes must leave the scheduled warning armed.
         if self.next_break().0 <= i64::from(self.settings.prebreak_secs) + 5 {
             self.e.prebreak_shown = true;
         }

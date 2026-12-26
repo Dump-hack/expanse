@@ -401,6 +401,51 @@ fn prebreak_fires_lead_secs_before_break() {
 }
 
 #[test]
+fn heads_up_extensions_keep_work_and_reminders_and_warn_again_at_the_deadline() {
+    for (minutes, left) in [(1, 115), (5, 355), (15, 955)] {
+        for focus in [false, true] {
+            let mut settings = wellness_settings();
+            settings.prebreak_secs = 60;
+            let mut c = core(settings);
+            if focus {
+                c.start_focus_for(Some(50));
+            }
+            assert_eq!(shows(&tick_n(&mut c, 2945, 0)), 1);
+            let before = c.snapshot();
+            let health = c.e.reminder_elapsed.clone();
+            assert_eq!(before.next_break_in, 55);
+            assert_eq!(hides(&crate::timer_action_on(&mut c, "extend_break_countdown", Some(minutes))), 1);
+            let after = c.snapshot();
+            assert_eq!(after.next_break_in, left);
+            assert_eq!(after.next_break_kind, before.next_break_kind);
+            assert_eq!(after.work_secs, before.work_secs);
+            assert_eq!(c.e.reminder_elapsed, health);
+            let fx = tick_n(&mut c, left as u32 - 61, 0);
+            assert_eq!((shows(&fx), starts(&fx)), (0, 0));
+            assert_eq!(shows(&c.tick(0, None)), 1);
+            assert_eq!(c.snapshot().next_break_in, 60);
+            assert_eq!(starts(&tick_n(&mut c, 59, 0)), 0);
+            assert_eq!(starts(&c.tick(0, None)), 1);
+            assert_eq!(c.e.brk.as_ref().unwrap().kind, if focus { "focus" } else { "short" });
+        }
+    }
+}
+
+#[test]
+fn heads_up_inside_a_long_warning_stays_until_an_extension_crosses_its_lead() {
+    let mut settings = wellness_settings();
+    settings.prebreak_secs = 120;
+    let mut c = core(settings);
+    assert_eq!(shows(&tick_n(&mut c, 2940, 0)), 1);
+    assert_eq!(hides(&c.extend_break_countdown(1)), 0);
+    assert_eq!(c.snapshot().next_break_in, 120);
+    assert_eq!(shows(&c.tick(0, None)), 0);
+    assert_eq!(hides(&c.extend_break_countdown(5)), 1);
+    assert_eq!(c.snapshot().next_break_in, 419);
+    assert_eq!(shows(&tick_n(&mut c, 299, 0)), 1);
+}
+
+#[test]
 fn prebreak_can_be_disabled() {
     let mut s = test_settings();
     s.prebreak_enabled = false;
@@ -716,7 +761,7 @@ fn snooze_pushes_next_break_five_minutes_from_now() {
 }
 
 #[test]
-fn short_snooze_from_an_early_preview_keeps_the_scheduled_warning() {
+fn early_cli_snooze_keeps_the_scheduled_warning() {
     let mut settings = test_settings();
     settings.work_mins = 3;
     settings.prebreak_secs = 60;

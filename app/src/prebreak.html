@@ -40,6 +40,7 @@
     }
     .pill:hover { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.26); }
     .pill:active { transform: scale(.96); }
+    .pill:disabled { opacity: .45; cursor: default; }
     .pill.main { background: rgba(255,255,255,.13); border-color: transparent; }
     .pill.main:hover { background: rgba(255,255,255,.2); }
     .skip { margin-left: 2px; border: 0; background: none; color: var(--fg-2); font-size: 12.5px; font-weight: 600; padding: 0 6px; height: 34px; border-radius: 999px; }
@@ -83,8 +84,9 @@
     applyI18n(document);
     $("badge").innerHTML = clockBadge(44);
     if (settings.skip_difficulty === "hardcore") document.querySelectorAll("[data-snooze],#skip").forEach((b) => b.remove());
-
+    const extensions = document.querySelectorAll("[data-snooze]");
     const preview = window.__TAURI__.window.getCurrentWindow().label === "prebreak-preview";
+
     const MESSAGES = [
       "Almost time. Wrap up your thought.",
       "Finish your sentence. Your eyes are next.",
@@ -132,9 +134,15 @@
 
     const lead = Math.max(1, settings.prebreak_secs);
     let finalShown = false;
+    let trayContext;
     const pad = (n) => String(n).padStart(2, "0");
     const render = (s) => {
       if (s.phase === "break") return;
+      // Starting focus can change the cycle while this card stays on screen.
+      if (!preview) trayContext = s.tray?.context;
+      for (const button of extensions) {
+        button.disabled = !s.can_extend_break || !s.tray?.can_act;
+      }
       const left = Math.max(0, s.next_break_in);
       $("count").textContent = `${pad(Math.floor(left / 60))}:${pad(left % 60)}`;
       // the hand sweeps once around as the break approaches
@@ -161,22 +169,24 @@
     let previewTimer = preview ? setTimeout(close, 9000) : null;
     if (settings.sound_enabled) playSound("pop", settings.volume * 0.6);
 
-    // A settings preview has no scheduled HidePrebreak event. Wait for the
-    // action receipt before closing, and allow a retry if the host refused it.
+    // The engine closes scheduled cards when an extension leaves the warning
+    // window. A settings preview closes itself after confirmation.
     let pending = false;
     const submit = (name, arg) => async (event) => {
       event.stopPropagation();
       if (pending) return;
       pending = true;
       clearTimeout(previewTimer);
-      if (await action(name, arg)) return close();
+      const accepted = await action(name, arg, { trayContext });
+      if (accepted && preview) return close();
+      if (accepted && name !== "extend_break_countdown") return;
       pending = false;
       if (preview) previewTimer = setTimeout(close, 9000);
     };
     $("now").onclick = submit("start_now");
     $("skip")?.addEventListener("click", submit("skip"));
-    document.querySelectorAll("[data-snooze]").forEach(b => {
-      b.onclick = submit("snooze", Number(b.dataset.snooze));
+    extensions.forEach(b => {
+      b.onclick = submit("extend_break_countdown", Number(b.dataset.snooze));
     });
     fit();
   </script>

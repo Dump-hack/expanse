@@ -54,7 +54,7 @@ If you use a sharing group, the card shows how many devices are online and when 
 - **Statistics** shows your daily screen score, break completion, and screen time.
 - **Calendar** opens from Statistics so you can browse past days and see each day's score.
 
-Before the heads-up card appears, starting a break from the tray gives you a manual short break. While the card is visible, either button starts the scheduled break early, including a long break or a focus break.
+Before the heads-up card appears, starting a break from the tray gives you a manual short break. While the card is visible, either button starts the scheduled break early, including a long break or a focus break. Both cards add time to the current countdown. With 55 seconds left, adding 5 minutes gives you 5 minutes and 55 seconds.
 
 *Screenshots show the English interface with example devices and activity.*
 
